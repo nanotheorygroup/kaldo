@@ -247,9 +247,9 @@ def test_unsupported_scalar_cases_keep_legacy_values_or_errors(forceconstants, m
         reference_error = type(error)
     projection = Mock(side_effect=AssertionError("unsupported pair projection"))
     legacy = Mock(wraps=phonons._project_amorphous)
-    packing = Mock(wraps=forceconstants.third._gamma_pair_csr)
+    packing = Mock(wraps=_amorphous_projection.pack_gamma_pairs)
     monkeypatch.setattr(_amorphous_projection, "_project", projection)
-    monkeypatch.setattr(forceconstants.third, "_gamma_pair_csr", packing)
+    monkeypatch.setattr(_amorphous_projection, "pack_gamma_pairs", packing)
     monkeypatch.setattr(phonons, "_project_amorphous", legacy)
 
     if reference_error is not None:
@@ -281,7 +281,7 @@ def test_float64_source_representations_stay_eligible(forceconstants, monkeypatc
 def test_unsupported_packing_falls_back(forceconstants, monkeypatch, error_type):
     phonons = _phonons(forceconstants)
     expected = _legacy_result(phonons)
-    monkeypatch.setattr(forceconstants.third, "_gamma_pair_csr", Mock(side_effect=error_type("packing")))
+    monkeypatch.setattr(_amorphous_projection, "pack_gamma_pairs", Mock(side_effect=error_type("packing")))
     projection = Mock(side_effect=AssertionError("unsupported pair projection"))
     monkeypatch.setattr(_amorphous_projection, "_project", projection)
 
@@ -293,9 +293,8 @@ def test_unsupported_packing_falls_back(forceconstants, monkeypatch, error_type)
 def test_fast_execution_failures_are_not_hidden(forceconstants, monkeypatch, stage):
     phonons = _phonons(forceconstants)
     error_type = MemoryError if stage == "packing" else RuntimeError
-    target = forceconstants.third if stage == "packing" else _amorphous_projection
-    name = "_gamma_pair_csr" if stage == "packing" else "_project"
-    monkeypatch.setattr(target, name, Mock(side_effect=error_type("real execution failure")))
+    name = "pack_gamma_pairs" if stage == "packing" else "_project"
+    monkeypatch.setattr(_amorphous_projection, name, Mock(side_effect=error_type("real execution failure")))
 
     with pytest.raises(error_type, match="real execution failure"):
         phonons._ps_and_gamma

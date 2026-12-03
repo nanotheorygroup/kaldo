@@ -16,8 +16,9 @@ from threadpoolctl import threadpool_limits
 
 from kaldo.controllers.anharmonic import GAMMA_TO_THZ
 from kaldo.controllers.dirac_kernel import gaussian_delta
+from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
-from kaldo.observables.thirdorder import _GammaPairCSR, ThirdOrder as _ThirdOrder
+from kaldo.observables.thirdorder import ThirdOrder as _ThirdOrder
 
 _logging = get_logger()
 _COLUMN_BLOCK = 512
@@ -63,7 +64,7 @@ def _try_project(
         return None
     _logging.info("Projection started (amorphous pair-first)")
     try:
-        layout = third._gamma_pair_csr()
+        layout = pack_gamma_pairs(third)
     except (TypeError, ValueError):
         return None
     return _project(layout, eigenvectors, omega, physical, sigma, population, hbar_factor, n_workers)[0]
@@ -88,7 +89,7 @@ def _is_eligible(omega: np.ndarray, physical: np.ndarray, sigma: float) -> bool:
     return bool(np.isfinite(threshold))
 
 
-def _block_sizes(layout: _GammaPairCSR, workers: int) -> tuple[int, int]:
+def _block_sizes(layout: GammaPairCSR, workers: int) -> tuple[int, int]:
     """Budget float64 scratch bytes against free memory and CSR/eigenvectors.
 
     The input-relative ceiling permits the minimum feasible block sizes.
@@ -215,7 +216,7 @@ def _load_tile_reducer() -> Callable[..., tuple[np.ndarray, np.ndarray]]:
 
 
 def _project(
-    layout: _GammaPairCSR, eigenvectors: np.ndarray, omega: np.ndarray, physical: np.ndarray,
+    layout: GammaPairCSR, eigenvectors: np.ndarray, omega: np.ndarray, physical: np.ndarray,
     sigma: float, population: np.ndarray, hbar_factor: float = 1.0, n_workers: int | None = 1,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Project Gamma IFC3 to ``(n,2)`` phase-space/THz and channel counts.

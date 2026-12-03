@@ -12,7 +12,8 @@ from sparse import COO
 from kaldo.controllers import anharmonic
 from kaldo.grid import SupercellGrid, TranslationSupport
 from kaldo.observables.harmonic_with_q_temp import CLASSICAL_HBAR_SCALE, HarmonicWithQTemp
-from kaldo.observables.thirdorder import ThirdOrder, _PAIR_CHUNK_ENTRIES
+from kaldo.controllers.gamma_pairs import _PAIR_CHUNK_ENTRIES, pack_gamma_pairs
+from kaldo.observables.thirdorder import ThirdOrder
 from kaldo.tests.test_amorphous_projection import _dense_projection_reference, _projection_input
 
 
@@ -54,7 +55,7 @@ def _unpack(layout) -> np.ndarray:
 
 
 def test_pair_first_private_entry_points_exist():
-    assert callable(getattr(ThirdOrder, "_gamma_pair_csr", None))
+    assert callable(pack_gamma_pairs)
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
     assert callable(projection._project)
 
@@ -118,7 +119,7 @@ def test_pair_layout_preserves_source_and_folds_literal_translations(rank, is_de
     before = source.copy()
     third = _third(source, translations)
 
-    layout = third._gamma_pair_csr()
+    layout = pack_gamma_pairs(third)
 
     assert layout.n_modes == 6
     assert layout.pair_i.dtype == np.int32
@@ -136,14 +137,14 @@ def test_pair_layout_preserves_source_and_folds_literal_translations(rank, is_de
             source.flat[0] += 7
         else:
             source.data[0] += 7
-        updated = third._gamma_pair_csr()
+        updated = pack_gamma_pairs(third)
         assert updated is not layout
         assert not np.array_equal(_unpack(updated), _unpack(layout))
         np.testing.assert_array_equal(_unpack(layout), expected)
 
 
 def test_pair_layout_sparse_batches_and_chunks_do_not_split_pair_rows(monkeypatch):
-    module = importlib.import_module("kaldo.observables.thirdorder")
+    module = importlib.import_module("kaldo.controllers.gamma_pairs")
     monkeypatch.setattr(module, "_PAIR_BATCH_ENTRIES", 7)
     monkeypatch.setattr(module, "_PAIR_CHUNK_ENTRIES", 9)
     values = np.arange(1, 217, dtype=float).reshape((6,) * 3)
@@ -152,7 +153,7 @@ def test_pair_layout_sparse_batches_and_chunks_do_not_split_pair_rows(monkeypatc
     monkeypatch.setattr(COO, "reshape", lambda *args: pytest.fail("rank-three COO must not be reshaped"))
     monkeypatch.setattr(COO, "todense", lambda *args: pytest.fail("sparse packing must not densify"))
 
-    layout = _third(source)._gamma_pair_csr()
+    layout = pack_gamma_pairs(_third(source))
 
     np.testing.assert_array_equal(_unpack(layout), values)
     assert len(layout.chunks) > 1
@@ -170,7 +171,7 @@ def test_pair_layout_sparse_batches_and_chunks_do_not_split_pair_rows(monkeypatc
 def test_pair_layout_promotes_float32_source_without_changing_its_values():
     values = np.random.default_rng(603).normal(size=(3,) * 3).astype(np.float32)
     source = COO.from_numpy(values)
-    layout = _third(source)._gamma_pair_csr()
+    layout = pack_gamma_pairs(_third(source))
     np.testing.assert_array_equal(_unpack(layout), values.astype(np.float64))
     assert source.dtype == np.float32
 
@@ -180,7 +181,7 @@ def test_pair_layout_sums_float32_literal_values_in_float64(is_dense):
     values = np.zeros((1, 3, 2, 1, 3, 2, 1, 3), dtype=np.float32)
     values[0, 0, :, 0, 0, :, 0, 0] = [[2 ** 24, 1], [-2 ** 24, 1]]
     source = values if is_dense else COO.from_numpy(values)
-    layout = _third(source, translations=2)._gamma_pair_csr()
+    layout = pack_gamma_pairs(_third(source, translations=2))
     assert _unpack(layout)[0, 0, 0] == 2
 
 
@@ -190,7 +191,7 @@ def test_pair_layout_rejects_nonfinite_fold_of_finite_literal_values(is_dense):
     values[0, 0, :, 0, 0, 0, 0, 0] = 1e308
     source = values if is_dense else COO.from_numpy(values)
     with np.errstate(over="ignore"), pytest.raises(ValueError, match="finite IFC3"):
-        _third(source, translations=2)._gamma_pair_csr()
+        pack_gamma_pairs(_third(source, translations=2))
 
 
 @pytest.mark.parametrize("case", ["shape", "complex", "fill"])
@@ -204,7 +205,7 @@ def test_pair_layout_rejects_unsupported_source_without_mutation(case):
     else:
         third.value = COO(np.empty((3, 0), dtype=int), np.empty(0), shape=(3,) * 3, fill_value=1)
     with pytest.raises((ValueError, TypeError)):
-        third._gamma_pair_csr()
+        pack_gamma_pairs(third)
 
 
 @pytest.mark.parametrize("workers", [1, 2])
@@ -231,7 +232,7 @@ def test_single_asymmetric_pair_matches_dense_reference(workers, projection_back
     expected = anharmonic.calculate_ps_and_gamma(phases, potentials, population, False, 6, True, hbar_factor=1.0)
 
     actual, _ = projection._project(
-        _third(COO.from_numpy(values))._gamma_pair_csr(), phonons._rescaled_eigenvectors[0],
+        pack_gamma_pairs(_third(COO.from_numpy(values))), phonons._rescaled_eigenvectors[0],
         2 * np.pi * phonons.frequency[0], phonons.physical_mode[0], phonons.third_bandwidth,
         population, 1.0, workers,
     )
@@ -269,7 +270,7 @@ def test_pair_first_matches_dense_reference_with_tail_blocks(
     ])
 
     actual, counts = projection._project(
-        _third(COO.from_numpy(values))._gamma_pair_csr(), phonons._rescaled_eigenvectors[0],
+        pack_gamma_pairs(_third(COO.from_numpy(values))), phonons._rescaled_eigenvectors[0],
         2 * np.pi * phonons.frequency[0], phonons.physical_mode[0], phonons.third_bandwidth,
         population, hbar_factor, workers,
     )
@@ -290,7 +291,7 @@ def test_pair_first_empty_cases_write_defined_outputs(case, projection_backend):
         omega = np.array([5.0, 7.0, 9.0])
 
     actual, counts = projection._project(
-        _third(COO.from_numpy(values))._gamma_pair_csr(), np.eye(3), omega, physical,
+        pack_gamma_pairs(_third(COO.from_numpy(values))), np.eye(3), omega, physical,
         sigma, np.ones(3), 1.0, None,
     )
 
@@ -309,7 +310,7 @@ def test_pair_first_float32_width_keeps_float64_semantics_under_weak_promotion(p
         pytest.skip("NumPy promotion-state helpers are unavailable")
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
     values = np.random.default_rng(606).normal(size=(3,) * 3)
-    layout = _third(COO.from_numpy(values))._gamma_pair_csr()
+    layout = pack_gamma_pairs(_third(COO.from_numpy(values)))
     arguments = (layout, np.eye(3), np.arange(1., 4.), np.ones(3, dtype=bool))
     width = np.float32(.12)
     population = np.array([1.4, .8, .2])
@@ -354,7 +355,7 @@ def test_pair_first_cutoff_selects_inside_but_excludes_boundary_and_outside(monk
             expected_counts[initial, channel] = row.size
 
     actual, counts = projection._project(
-        _third(COO.from_numpy(values))._gamma_pair_csr(), np.eye(6), omega,
+        pack_gamma_pairs(_third(COO.from_numpy(values))), np.eye(6), omega,
         np.ones(6, dtype=bool), 1 / (2 * np.pi), population,
     )
 
@@ -458,6 +459,6 @@ def test_pair_first_rejects_invalid_worker_counts(workers):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
     with pytest.raises(ValueError, match="worker count"):
         projection._project(
-            _third(COO.from_numpy(np.ones((3,) * 3)))._gamma_pair_csr(), np.eye(3),
+            pack_gamma_pairs(_third(COO.from_numpy(np.ones((3,) * 3)))), np.eye(3),
             np.arange(1.0, 4.0), np.ones(3, dtype=bool), 0.1, np.ones(3), n_workers=workers,
         )
