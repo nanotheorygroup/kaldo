@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#Complie-LAMMPS-as-shared-library-of-python-(\sim-10-min)" class="md-skip">
+        <a href="#Install-LAMMPS-as-shared-library-of-python" class="md-skip">
           Skip to content
         </a>
       
@@ -497,20 +497,30 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#Complie-LAMMPS-as-shared-library-of-python-(\sim-10-min)" class="md-nav__link">
+  <a href="#Install-LAMMPS-as-shared-library-of-python" class="md-nav__link">
     
     <span class="md-ellipsis">
-      <span title="/docsource/crystal_presentation.ipynb#complie-lammps-as-shared-library-of-python-(\sim-10-min) (reference label)"><span>Complie LAMMPS as shared-<wbr>library of python <wbr>(\sim 10 min)</span></span>
+      <span title="/docsource/crystal_presentation.ipynb#install-lammps-as-shared-library-of-python (reference label)"><span>Install LAMMPS as shared-<wbr>library of python</span></span>
     </span>
   </a>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#pip-install-\kappaALDo" class="md-nav__link">
+  <a href="#Config-LAMMPS's-symlink" class="md-nav__link">
     
     <span class="md-ellipsis">
-      <span title="/docsource/crystal_presentation.ipynb#pip-install-\kappaaldo (reference label)"><span>pip install \kappa<wbr>ALDo</span></span>
+      <span title="/docsource/crystal_presentation.ipynb#config-lammps&#39;s-symlink (reference label)"><span>Config LAMMPS’s symlink</span></span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#Install-\kappaALDo" class="md-nav__link">
+    
+    <span class="md-ellipsis">
+      <span title="/docsource/crystal_presentation.ipynb#install-\kappaaldo (reference label)"><span>Install \kappa<wbr>ALDo</span></span>
     </span>
   </a>
   
@@ -1049,20 +1059,30 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#Complie-LAMMPS-as-shared-library-of-python-(\sim-10-min)" class="md-nav__link">
+  <a href="#Install-LAMMPS-as-shared-library-of-python" class="md-nav__link">
     
     <span class="md-ellipsis">
-      <span title="/docsource/crystal_presentation.ipynb#complie-lammps-as-shared-library-of-python-(\sim-10-min) (reference label)"><span>Complie LAMMPS as shared-<wbr>library of python <wbr>(\sim 10 min)</span></span>
+      <span title="/docsource/crystal_presentation.ipynb#install-lammps-as-shared-library-of-python (reference label)"><span>Install LAMMPS as shared-<wbr>library of python</span></span>
     </span>
   </a>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#pip-install-\kappaALDo" class="md-nav__link">
+  <a href="#Config-LAMMPS's-symlink" class="md-nav__link">
     
     <span class="md-ellipsis">
-      <span title="/docsource/crystal_presentation.ipynb#pip-install-\kappaaldo (reference label)"><span>pip install \kappa<wbr>ALDo</span></span>
+      <span title="/docsource/crystal_presentation.ipynb#config-lammps&#39;s-symlink (reference label)"><span>Config LAMMPS’s symlink</span></span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#Install-\kappaALDo" class="md-nav__link">
+    
+    <span class="md-ellipsis">
+      <span title="/docsource/crystal_presentation.ipynb#install-\kappaaldo (reference label)"><span>Install \kappa<wbr>ALDo</span></span>
     </span>
   </a>
   
@@ -1164,55 +1184,33 @@
 <p><a class="reference external" href="https://colab.research.google.com/github/nanotheorygroup/kaldo/blob/master/docs/docsource/crystal_presentation.ipynb"><img alt="Open in Colab" src="https://colab.research.google.com/assets/colab-badge.svg" /></a></p>
 <p>In Colab, you can enable the GPU acceleration from <code class="docutils literal notranslate"><span class="pre">Edit</span></code> &gt; <code class="docutils literal notranslate"><span class="pre">Notebook</span> <span class="pre">Settings</span></code> &gt; <code class="docutils literal notranslate"><span class="pre">Accelerator</span></code> &gt; <code class="docutils literal notranslate"><span class="pre">GPU</span></code>.</p>
 <h1 id="Silicon-diamond-tutorial">Silicon diamond tutorial<a class="headerlink" href="#Silicon-diamond-tutorial" title="Link to this heading">¶</a></h1>
-<h2 id="Complie-LAMMPS-as-shared-library-of-python-(\sim-10-min)">Complie <a class="reference external" href="https://github.com/lammps/lammps">LAMMPS</a> as shared-library of python (<span class="math notranslate nohighlight">\(\sim\)</span> 10 min)<a class="headerlink" href="#Complie-LAMMPS-as-shared-library-of-python-(\sim-10-min)" title="Link to this heading">¶</a></h2>
+<h2 id="Install-LAMMPS-as-shared-library-of-python">Install <a class="reference external" href="https://github.com/lammps/lammps">LAMMPS</a> as shared-library of python<a class="headerlink" href="#Install-LAMMPS-as-shared-library-of-python" title="Link to this heading">¶</a></h2>
 <div class="nbinput nblast docutils container">
 <div class="prompt highlight-none notranslate"><div class="highlight"><pre><span></span><code>[ ]:
 </code></pre></div>
 </div>
 <div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><code><span class="o">%%</span><span class="n">capture</span>
-<span class="c1"># Sudo apt-get softwares</span>
-<span class="err">!</span> <span class="n">apt</span><span class="o">-</span><span class="n">get</span> <span class="n">update</span>
-<span class="err">!</span> <span class="n">apt</span> <span class="n">install</span> <span class="o">-</span><span class="n">y</span> <span class="n">cmake</span> <span class="n">build</span><span class="o">-</span><span class="n">essential</span> <span class="n">git</span> <span class="n">ccache</span> <span class="n">openmpi</span><span class="o">-</span><span class="nb">bin</span> <span class="n">libopenmpi</span><span class="o">-</span><span class="n">dev</span> <span class="n">python3</span><span class="mf">.11</span><span class="o">-</span><span class="n">venv</span> <span class="n">virtualenv</span>
-<span class="err">!</span> <span class="n">echo</span> <span class="s2">&quot;Sudo apt-get finishes!&quot;</span>
-
-<span class="c1"># Upgrade python packages</span>
-<span class="err">!</span> <span class="n">pip</span> <span class="n">install</span> <span class="o">--</span><span class="n">upgrade</span> <span class="n">pip</span>
-<span class="err">!</span> <span class="n">echo</span> <span class="s2">&quot;Python packages installation finishes!&quot;</span>
-
-<span class="c1"># Build lammps with cmake</span>
-<span class="o">%</span><span class="n">cd</span> <span class="o">/</span><span class="n">content</span>
-<span class="err">!</span> <span class="n">rm</span> <span class="o">-</span><span class="n">rf</span> <span class="n">lammps</span> <span class="n">sample_data</span>
-<span class="err">!</span> <span class="n">git</span> <span class="n">clone</span> <span class="n">https</span><span class="p">:</span><span class="o">//</span><span class="n">github</span><span class="o">.</span><span class="n">com</span><span class="o">/</span><span class="n">lammps</span><span class="o">/</span><span class="n">lammps</span><span class="o">.</span><span class="n">git</span>
-<span class="o">%</span><span class="n">cd</span> <span class="o">/</span><span class="n">content</span><span class="o">/</span><span class="n">lammps</span>
-<span class="err">!</span> <span class="n">rm</span> <span class="o">-</span><span class="n">rf</span> <span class="n">build</span>
-<span class="err">!</span> <span class="n">mkdir</span> <span class="n">build</span>
-<span class="o">%</span><span class="n">cd</span> <span class="n">build</span>
-<span class="err">!</span> <span class="n">cmake</span> <span class="o">../</span><span class="n">cmake</span> <span class="o">-</span><span class="n">DLAMMPS_EXCEPTIONS</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DBUILD_SHARED_LIBS</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DMLIAP_ENABLE_PYTHON</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DPKG_PYTHON</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DPKG_MANYBODY</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DPKG_KSPACE</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DPKG_PHONON</span><span class="o">=</span><span class="n">yes</span> \
-               <span class="o">-</span><span class="n">DPYTHON_EXECUTABLE</span><span class="p">:</span><span class="n">FILEPATH</span><span class="o">=</span><span class="err">`</span><span class="n">which</span> <span class="n">python</span><span class="err">`</span>
-
-<span class="c1"># Complie lammps as share-libary of python</span>
-<span class="err">!</span> <span class="n">make</span> <span class="o">-</span><span class="n">j</span> <span class="mi">2</span>
-<span class="err">!</span> <span class="n">make</span> <span class="n">install</span><span class="o">-</span><span class="n">python</span>
-<span class="err">!</span> <span class="n">echo</span> <span class="s2">&quot;LAMMPS compilation done!&quot;</span>
-
-<span class="c1"># Redirect back to main folder</span>
-<span class="o">%</span><span class="n">cd</span> <span class="o">/</span><span class="n">content</span><span class="o">/</span>
+<span class="err">!</span> <span class="n">uv</span> <span class="n">pip</span> <span class="n">install</span> <span class="n">lammps</span><span class="p">[</span><span class="n">mpi</span><span class="p">]</span>
 </code></pre></div>
 </div>
 </div>
-<h2 id="pip-install-\kappaALDo">pip install <span class="math notranslate nohighlight">\(\kappa\)</span>ALDo<a class="headerlink" href="#pip-install-\kappaALDo" title="Link to this heading">¶</a></h2>
+<h2 id="Config-LAMMPS's-symlink">Config LAMMPS’s symlink<a class="headerlink" href="#Config-LAMMPS's-symlink" title="Link to this heading">¶</a></h2>
+<div class="nbinput nblast docutils container">
+<div class="prompt highlight-none notranslate"><div class="highlight"><pre><span></span><code>[ ]:
+</code></pre></div>
+</div>
+<div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">ctypes</span>
+<span class="n">ctypes</span><span class="o">.</span><span class="n">CDLL</span><span class="p">(</span><span class="s2">&quot;/usr/local/lib/libmpi.so.12&quot;</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">ctypes</span><span class="o">.</span><span class="n">RTLD_GLOBAL</span><span class="p">)</span>
+</code></pre></div>
+</div>
+</div>
+<h2 id="Install-\kappaALDo">Install <span class="math notranslate nohighlight">\(\kappa\)</span>ALDo<a class="headerlink" href="#Install-\kappaALDo" title="Link to this heading">¶</a></h2>
 <div class="nbinput nblast docutils container">
 <div class="prompt highlight-none notranslate"><div class="highlight"><pre><span></span><code>[ ]:
 </code></pre></div>
 </div>
 <div class="input_area highlight-python notranslate"><div class="highlight"><pre><span></span><code><span class="o">%%</span><span class="n">capture</span>
-<span class="err">!</span> <span class="n">pip</span> <span class="n">install</span> <span class="n">kaldo</span>
+<span class="err">!</span> <span class="n">uv</span> <span class="n">pip</span> <span class="n">install</span> <span class="n">kaldo</span>
 </code></pre></div>
 </div>
 </div>
