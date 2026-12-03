@@ -135,6 +135,17 @@ class _Plotter:
     def _create_k_and_symmetry_space(atoms, n_k_points=300, symprec=1e-05, manually_defined_path=None):
         """Create k-point path and symmetry labels for band structure plotting.
 
+        See ``_create_k_path_with_axis`` for parameters. Returns
+        ``(kpath, points_positions, points_names)``.
+        """
+        kpath, _, points_positions, points_names = _Plotter._create_k_path_with_axis(
+            atoms, n_k_points=n_k_points, symprec=symprec, manually_defined_path=manually_defined_path)
+        return kpath, points_positions, points_names
+
+    @staticmethod
+    def _create_k_path_with_axis(atoms, n_k_points=300, symprec=1e-05, manually_defined_path=None):
+        """Create k-point path, its linear axis, and symmetry labels for band structure plotting.
+
         Parameters
         ----------
         atoms : ase.Atoms
@@ -150,6 +161,9 @@ class _Plotter:
         -------
         kpath : ndarray
             K-point coordinates
+        kpoint_positions : ndarray
+            Normalized cumulative path length of each k-point, on the same
+            scale as ``points_positions``
         points_positions : ndarray
             Normalized positions of high-symmetry points
         points_names : list
@@ -196,11 +210,16 @@ class _Plotter:
             previous_point_position = point_position
 
         points_positions = np.array(points_positions)
-        points_positions /= points_positions.max()
+        path_length = points_positions.max()
+        points_positions /= path_length
+        # Place each k-point at its path-length coordinate rather than at its index:
+        # segments are sampled with rounded point counts, so index spacing drifts
+        # away from the high-symmetry label positions.
+        kpoint_positions = kpoint_axis[0] / path_length
         for i in range(len(points_names)):
             if points_names[i] == 'GAMMA':
                 points_names[i] = '$\\Gamma$'
-        return kpath, points_positions, points_names
+        return kpath, kpoint_positions, points_positions, points_names
 
     @staticmethod
     def _set_fig_properties(ax_list, panel_color_str='black', line_width=2):
@@ -280,9 +299,8 @@ class _Plotter:
             point_names = ['$\\Gamma$', 'X']
         else:
             try:
-                k_list, Q, point_names = self._create_k_and_symmetry_space(
+                k_list, q, Q, point_names = self._create_k_path_with_axis(
                     atoms, n_k_points=n_k_points, symprec=symprec, manually_defined_path=manually_defined_path)
-                q = np.linspace(0, 1, k_list.shape[0])
             except seekpath.hpkot.SymmetryDetectionError as err:
                 logging.warning(f"Symmetry detection error: {err}. Using default path.")
                 q = np.linspace(0, 0.5, n_k_points)
@@ -1298,6 +1316,14 @@ def plot_dispersion(phonons, p_atoms_list=None, p_atoms_labels=None, bandwidth=.
         Output folder
     figsize : tuple
         Figure size (width, height) in inches. Default: (8, 6)
+
+    Examples
+    --------
+    Plot wurtzite GaN along a hand-picked hexagonal path. ``npoints`` is the
+    total number of k-points; ASE spreads them over the segments by length.
+
+    >>> path = phonons.atoms.cell.bandpath('GMKGALHA', npoints=300)
+    >>> plot_dispersion(phonons, manually_defined_path=path, is_showing=False)
     """
     plotter = _Plotter(phonons)
     plotter.plot_dispersion(p_atoms_list, p_atoms_labels, bandwidth, n_points,
