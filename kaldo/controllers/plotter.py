@@ -217,7 +217,7 @@ class _Plotter:
         # away from the high-symmetry label positions.
         kpoint_positions = kpoint_axis[0] / path_length
         for i in range(len(points_names)):
-            if points_names[i] == 'GAMMA':
+            if points_names[i] in ('G', 'GAMMA'):
                 points_names[i] = '$\\Gamma$'
         return kpath, kpoint_positions, points_positions, points_names
 
