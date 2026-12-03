@@ -18,26 +18,30 @@ def si_forceconstants():
 
 
 @pytest.fixture(scope="module")
-def serial_phonons(si_forceconstants):
-    """Compute projection serially (baseline)."""
+def serial_phonons(si_forceconstants, tmp_path_factory):
+    """Compute projection serially (baseline).
+
+    Folders live under pytest's temporary directory: a sparse cache left by an
+    earlier run would otherwise be reloaded instead of projected.
+    """
     return Phonons(
         forceconstants=si_forceconstants,
         kpts=(3, 3, 3),
         temperature=300,
         is_classic=True,
-        folder="test_serial_projection",
+        folder=str(tmp_path_factory.mktemp("serial_projection")),
         n_workers=1,
     )
 
 
-def test_parallel_projection_matches_serial(si_forceconstants, serial_phonons):
+def test_parallel_projection_matches_serial(si_forceconstants, serial_phonons, tmp_path):
     """Parallel projection (2 workers) must match serial at rtol=1e-7."""
     parallel = Phonons(
         forceconstants=si_forceconstants,
         kpts=(3, 3, 3),
         temperature=300,
         is_classic=True,
-        folder="test_parallel_projection",
+        folder=str(tmp_path / "parallel_projection"),
         n_workers=2,
     )
 
@@ -88,7 +92,7 @@ def test_projection_output_dir_with_resume(si_forceconstants, serial_phonons, tm
         kpts=(3, 3, 3),
         temperature=300,
         is_classic=True,
-        folder="test_output_dir_proj",
+        folder=str(tmp_path / "output_dir_projection"),
         n_workers=2,
         projection_output_dir=output_dir,
     )

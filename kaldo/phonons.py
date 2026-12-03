@@ -569,6 +569,7 @@ class Phonons(Storable):
         '_eigensystem': 'numpy',
         '_ps_and_gamma': 'numpy',
         '_ps_gamma_and_gamma_tensor': 'numpy',
+        '_sparse_phase_and_potential': 'numpy',
         '_generalized_diffusivity': 'numpy'
     }
 
@@ -1528,8 +1529,12 @@ class Phonons(Storable):
     def _load_property(self, property_name, folder, format='formatted'):
         """
         Override to handle custom loading for sparse tensors.
+
+        ``_save_property`` writes ``_sparse_phase_and_potential`` as per-mode
+        NumPy records whatever disk ``format`` is requested, so it is read back
+        the same way for every disk format. ``'memory'`` never touches disk.
         """
-        if property_name == '_sparse_phase_and_potential' and format == 'numpy':
+        if property_name == '_sparse_phase_and_potential' and format != 'memory':
             # Custom loading for sparse tensors from per-mu numpy arrays
             base_name = folder + '/' + property_name
             
