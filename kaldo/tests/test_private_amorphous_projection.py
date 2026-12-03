@@ -60,6 +60,54 @@ def test_pair_first_private_entry_points_exist():
     assert callable(projection._project)
 
 
+@pytest.mark.parametrize("n_modes", [96, 648])
+@pytest.mark.parametrize("symmetric", [False, True])
+def test_adaptive_row_tiles_reduce_padding_without_changing_selected_pairs(monkeypatch, n_modes, symmetric):
+    projection = importlib.import_module("kaldo.controllers._amorphous_projection")
+    omega = np.floor(np.arange(n_modes, dtype=float) / 2)
+    physical = np.ones(n_modes, dtype=bool)
+    physical[:3] = False
+    physical[::17] = False
+    active = np.flatnonzero(physical)
+    modes = active[[5, len(active)//2, -2]]
+    threshold = 1.
+    tiles = projection._plan_tiles(modes, omega, physical, threshold, symmetric)
+    with monkeypatch.context() as coarse:
+        coarse.setattr(projection, "_SMALL_ROW_BLOCK", projection._ROW_BLOCK)
+        coarse_tiles = projection._plan_tiles(modes, omega, physical, threshold, symmetric)
+    for slot, initial in enumerate(modes):
+        for channel in (0, 1):
+            expected = np.abs(omega[initial] + (2*channel-1)*omega[:, None] - omega[None, :]) < threshold
+            expected &= physical[:, None] & physical[None, :]
+            if symmetric and channel:
+                expected &= np.arange(n_modes)[:, None] >= initial
+            seen = np.zeros((n_modes, n_modes), dtype=np.int16)
+            for _, _, _, first, last, left, right in tiles[(tiles[:, 0] == slot) & (tiles[:, 2] == channel)]:
+                selected = np.abs(
+                    omega[initial] + (2*channel-1)*omega[first:last, None] - omega[None, left:right]
+                ) < threshold
+                selected &= physical[first:last, None] & physical[None, left:right]
+                seen[first:last, left:right] += selected
+            np.testing.assert_array_equal(seen, expected)
+    area = np.sum((tiles[:, 4]-tiles[:, 3]) * (tiles[:, 6]-tiles[:, 5]))
+    coarse_area = np.sum((coarse_tiles[:, 4]-coarse_tiles[:, 3]) * (coarse_tiles[:, 6]-coarse_tiles[:, 5]))
+    if n_modes == 96:
+        np.testing.assert_array_equal(tiles, coarse_tiles)
+    else:
+        assert area < coarse_area
+
+
+@pytest.mark.parametrize("n_modes", [2048, 19440])
+def test_large_system_tile_rows_retain_128_row_cap(n_modes):
+    projection = importlib.import_module("kaldo.controllers._amorphous_projection")
+    omega = np.arange(n_modes, dtype=float)
+    physical = np.ones(n_modes, dtype=bool)
+    physical[:3] = False
+    tiles = projection._plan_tiles(np.array([n_modes // 4]), omega, physical, 1., False)
+    # Consecutive physical rows make the tile span equal its row count.
+    assert np.max(tiles[:, 4] - tiles[:, 3]) == 128
+
+
 @pytest.mark.parametrize("rank", [3, 8])
 @pytest.mark.parametrize("is_dense", [False, True])
 @pytest.mark.parametrize("translations", [1, 2])

@@ -26,6 +26,7 @@ _logging = get_logger()
 _COLUMN_BLOCK = 512
 _MODE_BLOCK = 256
 _ROW_BLOCK = 128
+_SMALL_ROW_BLOCK = 32
 _STAGE1_COLUMNS = 128
 _WORKSPACE_FRACTION = 0.25
 _WORKSPACE_MULTIPLIER = 8
@@ -179,6 +180,11 @@ def _plan_tiles(
     omitted: the reducer credits each such pair from the lower mode.
     """
     plans = []
+    # Small cells have narrow windows and mostly empty square output tiles.
+    # Retain the large-system cap; avoid padding most of a small mode space.
+    row_block = _ROW_BLOCK if omega.size <= _ROW_BLOCK else min(
+        _ROW_BLOCK, max(_SMALL_ROW_BLOCK, (omega.size // 256) * 16),
+    )
     padding = threshold * 1e-6 + 1e-12
     for slot, initial in enumerate(modes):
         for channel in (0, 1):
@@ -188,9 +194,9 @@ def _plan_tiles(
             rows = np.flatnonzero((upper > lower) & physical)
             if symmetric and channel:
                 rows = rows[rows >= initial]
-            for offset in range(0, rows.size, _ROW_BLOCK):
+            for offset in range(0, rows.size, row_block):
                 row_start = rows[offset]
-                row_stop = rows[min(offset + _ROW_BLOCK, rows.size) - 1] + 1
+                row_stop = rows[min(offset + row_block, rows.size) - 1] + 1
                 column_start = min(lower[row_start], lower[row_stop - 1])
                 column_stop = max(upper[row_start], upper[row_stop - 1])
                 plans.append((slot, initial, channel, row_start, row_stop, column_start, column_stop))
