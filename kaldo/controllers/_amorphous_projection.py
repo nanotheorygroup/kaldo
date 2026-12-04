@@ -17,7 +17,7 @@ from sparse import COO as _COO
 from threadpoolctl import threadpool_limits
 
 from kaldo.controllers.anharmonic import three_phonon_prefactor
-from kaldo.controllers.dirac_kernel import gaussian_delta
+from kaldo.controllers.dirac_kernel import gaussian_delta, resolve_broadening_cutoff
 from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
 from kaldo.observables.thirdorder import ThirdOrder as _ThirdOrder
@@ -36,6 +36,7 @@ _MIN_WORKSPACE_BYTES = 128 * 1024 ** 2
 def is_eligible(
     third: _ThirdOrder, eigenvectors: np.ndarray, frequency: np.ndarray, physical: np.ndarray,
     sigma: float | None, population: np.ndarray, broadening_shape: str, is_balanced: bool,
+    broadening_cutoff: float,
 ) -> bool:
     """Decide, before any work, whether :func:`project_scalar` supports a request.
 
@@ -44,8 +45,9 @@ def is_eligible(
     with zero fill, real float64 eigenvectors ``(n,n)`` before mass
     rescaling, float64 frequency ``(1,n)`` in THz sorted ascending and
     positive on the boolean physical mask ``(n,)``, a scalar width in THz
-    whose cutoff is finite, and finite float64 population ``(n,)`` on
-    physical modes. Ineligible requests use the established projector.
+    whose window ``broadening_cutoff * 2*pi*sigma`` (resolved cutoff, see
+    ``dirac_kernel.resolve_broadening_cutoff``) is finite, and finite float64
+    population ``(n,)`` on physical modes. Ineligible requests use the established projector.
     Non-finite IFC3 is defective input, not a reason to change route: the
     caller rejects it on every route with
     :meth:`~kaldo.observables.thirdorder.ThirdOrder.check_finite`.
@@ -68,7 +70,7 @@ def is_eligible(
         return False
     physical = physical.reshape(-1)
     return (
-        _spectrum_supported(2 * np.pi * frequency.reshape(-1), physical, sigma)
+        _spectrum_supported(2 * np.pi * frequency.reshape(-1), physical, sigma, broadening_cutoff)
         and _all_finite(eigenvectors) and bool(np.all(np.isfinite(population[physical])))
     )
 
@@ -76,6 +78,7 @@ def is_eligible(
 def project_scalar(
     third: _ThirdOrder, eigenvectors: np.ndarray, frequency: np.ndarray, physical: np.ndarray,
     sigma: float, population: np.ndarray, hbar_factor: float, n_workers: int | None,
+    broadening_cutoff: float,
 ) -> np.ndarray:
     """Return scalar ``(n,2)`` phase space and linewidth in THz for an eligible request.
 
@@ -93,7 +96,10 @@ def project_scalar(
     _logging.info("Projection started (amorphous pair-first)")
     layout = pack_gamma_pairs(third)
     physical = np.asarray(physical).reshape(-1)
-    return _project(layout, eigenvectors, omega, physical, sigma, population, hbar_factor, n_workers)[0]
+    return _project(
+        layout, eigenvectors, omega, physical, sigma, population, hbar_factor, n_workers,
+        broadening_cutoff=broadening_cutoff,
+    )[0]
 
 
 def _all_finite(array: np.ndarray, rows: int = 1024) -> bool:
@@ -101,10 +107,11 @@ def _all_finite(array: np.ndarray, rows: int = 1024) -> bool:
     return all(np.isfinite(array[start:start + rows]).all() for start in range(0, array.shape[0], rows))
 
 
-def _spectrum_supported(omega: np.ndarray, physical: np.ndarray, sigma: float) -> bool:
-    """Check sorted angular frequencies ``(n,)`` in rad/ps and width in THz.
+def _spectrum_supported(omega: np.ndarray, physical: np.ndarray, sigma: float, broadening_cutoff: float) -> bool:
+    """Check sorted angular frequencies ``(n,)`` in rad/ps, width in THz, and a finite window.
 
-    ``physical`` is the dimensionless boolean ``(n,)`` physical-mode mask.
+    ``physical`` is the dimensionless boolean ``(n,)`` physical-mode mask;
+    the window is ``broadening_cutoff * 2*pi*sigma`` in rad/ps.
     """
     if not (
         omega.ndim == physical.ndim == 1 and omega.shape == physical.shape
@@ -116,7 +123,7 @@ def _spectrum_supported(omega: np.ndarray, physical: np.ndarray, sigma: float) -
         return False
     with np.errstate(over="ignore", invalid="ignore"):
         angular_sigma = 2 * np.pi * np.float64(sigma)
-        threshold = 2 * angular_sigma
+        threshold = broadening_cutoff * angular_sigma
     return bool(np.isfinite(threshold))
 
 
@@ -255,6 +262,7 @@ def _load_tile_reducer() -> Callable[..., tuple[np.ndarray, np.ndarray]]:
 def _project(
     layout: GammaPairCSR, eigenvectors: np.ndarray, omega: np.ndarray, physical: np.ndarray,
     sigma: float, population: np.ndarray, hbar_factor: float = 1.0, n_workers: int | None = 1,
+    *, broadening_cutoff: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Project Gamma IFC3 to ``(n,2)`` phase-space/THz and channel counts.
 
@@ -262,12 +270,15 @@ def _project(
     ``(n,n)`` are float64, angular frequencies ``(n,)`` are rad/ps, and
     ``physical`` is boolean ``(n,)``. ``sigma`` is a Gaussian width in THz.
     ``population`` is the package's dimensionless ``(n,)`` occupation, with
-    its classical hbar compensation supplied separately. A worker count of
-    None honors CPU affinity. BLAS thread limits are process-global contexts.
+    its classical hbar compensation supplied separately. Triplets with
+    ``|delta omega| >= broadening_cutoff * 2*pi*sigma`` are excluded; ``None``
+    selects the Gaussian default of ``dirac_kernel.DEFAULT_BROADENING_CUTOFFS``.
+    A worker count of None honors CPU affinity. BLAS thread limits are process-global contexts.
     Concurrent projections can therefore interfere with each other's limits.
     """
     n_modes = layout.n_modes
-    if not _spectrum_supported(omega, physical, sigma):
+    broadening_cutoff = resolve_broadening_cutoff("gauss", broadening_cutoff)
+    if not _spectrum_supported(omega, physical, sigma, broadening_cutoff):
         raise ValueError("pair-first projection requires sorted finite positive physical frequencies")
     sigma = float(sigma)
     if (
@@ -289,7 +300,7 @@ def _project(
     mode_indices = np.flatnonzero(physical)
     blocks = [mode_indices[start:start + mode_block] for start in range(0, mode_indices.size, mode_block)]
     angular_sigma = 2 * np.pi * sigma
-    threshold = 2 * angular_sigma
+    threshold = broadening_cutoff * angular_sigma
     tables = [_plan_tiles(block, omega, physical, threshold) for block in blocks]
     if not any(table.size for table in tables):
         return reduced, counts

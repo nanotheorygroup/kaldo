@@ -379,7 +379,7 @@ def test_pair_first_cutoff_selects_inside_but_excludes_boundary_and_outside(monk
 ])
 def test_pair_first_spectrum_support(omega, physical, sigma, expected):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
-    assert projection._spectrum_supported(np.array(omega), np.array(physical), sigma) == expected
+    assert projection._spectrum_supported(np.array(omega), np.array(physical), sigma, 2.0) == expected
 
 
 def test_pair_first_workspace_budget_reduces_blocks_and_rejects_impossible_budget(monkeypatch):

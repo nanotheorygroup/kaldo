@@ -48,8 +48,9 @@ growing in steps of 16 per 256 modes up to that cap. Mask holes can make
 the enclosing row span larger. Cells with at most 128 modes retain their
 original tiling.
 This reduces empty output padding without changing the
-strict selection. The exact existing selection
-`abs(delta_omega) < 2*sigma` is applied inside each tile using angular units.
+strict selection. The same selection as the established projector,
+`abs(delta_omega) < broadening_cutoff * 2*pi*sigma` in rad/ps (default
+`broadening_cutoff` 2 for Gaussian broadening), is applied inside each tile.
 The reduced float64 array has shape `(n, 2)`: phase space followed by
 linewidth in THz. Public scalar properties retain shape `(1, n)`.
 Phase space has inverse-angular-frequency units, or ps with dimensionless

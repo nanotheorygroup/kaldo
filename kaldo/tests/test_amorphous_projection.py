@@ -36,6 +36,7 @@ def _projection_input(values: np.ndarray, bandwidth: float = 0.12) -> SimpleName
         physical_mode=np.ones((1, n_modes), dtype=bool),
         third_bandwidth=bandwidth,
         broadening_shape="gauss",
+        _broadening_cutoff=2.0,
     )
 
 
@@ -78,6 +79,7 @@ def _dense_projection_reference(
                 tf.constant(phonons.third_bandwidth, dtype=tf.float64),
                 phonons.broadening_shape,
                 phonons.n_phonons,
+                phonons._broadening_cutoff,
             )
             phases[-1].append(phase)
             if phase is None:

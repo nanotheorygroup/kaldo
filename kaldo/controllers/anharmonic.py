@@ -199,13 +199,16 @@ def calculate_dirac_delta_crystal(
     is_plus,
     n_k_points,
     n_modes,
-    default_delta_threshold=2
+    broadening_cutoff,
 ):
     """
     Calculate the Dirac delta function for crystalline materials.
 
     Args:
         (various): Parameters describing the phonon properties and material
+        broadening_cutoff: resolved cutoff in multiples of the angular width
+            (see ``dirac_kernel.resolve_broadening_cutoff``); triplets with
+            ``|delta omega| >= broadening_cutoff * 2*pi*sigma`` are excluded.
 
     Returns:
         tuple: Dirac delta function and related indices
@@ -228,7 +231,7 @@ def calculate_dirac_delta_crystal(
     )
 
     condition = (
-        (omegas_difference < default_delta_threshold * 2 * np.pi * sigma_tf)
+        (omegas_difference < broadening_cutoff * 2 * np.pi * sigma_tf)
         & (physical_mode[:, :, np.newaxis])
         & (physical_mode[index_kpp_full, np.newaxis, :])
     )
@@ -273,23 +276,21 @@ def calculate_dirac_delta_amorphous(
     sigma_tf,
     broadening_shape,
     n_phonons,
-    default_delta_threshold=2):
+    broadening_cutoff):
     """
     Calculate the Dirac delta function for amorphous materials.
 
     Args:
         (various): Parameters describing the phonon properties and material
+        broadening_cutoff: resolved cutoff in multiples of the angular width
+            (see ``dirac_kernel.resolve_broadening_cutoff``); triplets with
+            ``|delta omega| >= broadening_cutoff * 2*pi*sigma`` are excluded.
 
     Returns:
         tuple: Dirac delta function and related indices
     """
     if not physical_mode[0, mu]:
         return None
-
-    if broadening_shape == "triangle":
-        delta_threshold = 1
-    else:
-        delta_threshold = default_delta_threshold
 
     if broadening_shape == "gauss":
         broadening_function = gaussian_delta
@@ -304,7 +305,7 @@ def calculate_dirac_delta_amorphous(
     second_sign = int(is_plus) * 2 - 1
     omegas_difference = np.abs(omega[0, mu] + second_sign * omega[0, :, np.newaxis] - omega[0, np.newaxis, :])
     condition = (
-        (omegas_difference < delta_threshold * 2 * np.pi * sigma_tf)
+        (omegas_difference < broadening_cutoff * 2 * np.pi * sigma_tf)
         & (physical_mode[0, :, np.newaxis])
         & (physical_mode[0, np.newaxis, :])
     )

@@ -20,6 +20,8 @@ from kaldo.observables.harmonic_with_q import (
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
+from kaldo.controllers.dirac_kernel import DEFAULT_BROADENING_CUTOFFS, resolve_broadening_cutoff, \
+    validate_broadening_cutoff
 from kaldo.controllers import _amorphous_projection
 import tensorflow as tf
 import kaldo.controllers.isotopic as isotopic
@@ -38,7 +40,7 @@ logging = get_logger()
 # Constants
 GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
 THZ_TO_MEV = units.J * units._hbar * 2 * np.pi * 1e15
-_SPARSE_LABEL = '<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>'
+_SPARSE_LABEL = '<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<use_q_symmetry>'
 
 
 def _get_ir_kgrid_data(atoms, kpts, grid_type='C'):
@@ -213,6 +215,7 @@ def _compute_kpoint_projection(
     cell_inv,
     kpts,
     broadening_shape,
+    broadening_cutoff,
     broadening_kernel,
     sigma_mode_np,
     third_bandwidth,
@@ -284,7 +287,7 @@ def _compute_kpoint_projection(
 
             dirac_delta_result = aha.calculate_dirac_delta_crystal(
                 omega, physical_mode, sigma_tf, broadening_shape,
-                index_kpp_full, index_k, mu, is_plus, n_k_points, n_modes,
+                index_kpp_full, index_k, mu, is_plus, n_k_points, n_modes, broadening_cutoff,
             )
             if not dirac_delta_result:
                 phase_list.append(None)
@@ -420,6 +423,17 @@ class Phonons(Storable):
         energy conservation rules for three-phonon scattering.
         Options: 'gauss', 'lorentz' and 'triangle'.
         Default: ``'gauss'``
+    broadening_cutoff : float, optional
+        Truncates the energy-conservation delta: triplets whose energy
+        mismatch ``|omega ± omega' - omega''|`` (rad/ps) is at or above
+        ``broadening_cutoff * 2 * pi * sigma`` are excluded, with ``sigma``
+        the width in THz. A convergence parameter, dimensionless, finite and
+        positive. ``None`` uses 2 for ``'gauss'`` and ``'lorentz'`` and 1 for
+        ``'triangle'`` (whose support ends at one width). A 2-width cut
+        discards 0.47% of a Gaussian's weight but 15.6% of a Lorentzian's, so
+        Lorentzian results should be checked for convergence in this cutoff.
+        A non-default value gets its own cache folder.
+        Default: ``None``
     broadening_kernel : string
         Chooses how the adaptive σ of the energy-conservation δ is computed
         when ``third_bandwidth`` is ``None``.
@@ -584,6 +598,7 @@ class Phonons(Storable):
                  max_frequency: float | None = None,
                  third_bandwidth: float | None = None,
                  broadening_shape: str = "gauss",
+                 broadening_cutoff: float | None = None,
                  broadening_kernel: str = "shengbte",
                  smearing_prefactor: float = 1.0,
                  folder: str = FOLDER_NAME,
@@ -638,6 +653,7 @@ class Phonons(Storable):
         self.min_frequency = min_frequency
         self.max_frequency = max_frequency
         self.broadening_shape = broadening_shape
+        self.broadening_cutoff = validate_broadening_cutoff(broadening_cutoff)
         valid_kernels = ("shengbte", "tdep")
         if broadening_kernel not in valid_kernels:
             raise ValueError(
@@ -826,6 +842,15 @@ class Phonons(Storable):
         # caches stay at the same paths.
         if '<broadening_shape>' in label and self.broadening_shape != 'gauss':
             components.append('br_' + str(self.broadening_shape))
+
+        # The energy-conservation cutoff truncates the broadened delta. Emit a
+        # component only when it differs from the per-shape default, so caches
+        # written before the option existed keep their paths.
+        if (
+            '<broadening_cutoff>' in label
+            and self._broadening_cutoff != DEFAULT_BROADENING_CUTOFFS.get(self.broadening_shape)
+        ):
+            components.append('bc_' + repr(self._broadening_cutoff))
 
         # broadening_kernel (and its smearing prefactor) change the adaptive
         # sigma whenever third_bandwidth is None. Only emit a component for
@@ -1280,7 +1305,7 @@ class Phonons(Storable):
         return zpe_cell / self.n_k_points
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>')
     def bandwidth(self):
         """
         Calculate the phonons bandwidth, the inverse of the lifetime, for each k point in k_points and each mode.
@@ -1323,7 +1348,7 @@ class Phonons(Storable):
             return isotopic_bw
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def anharmonic_bandwidth(self):
         """
         Calculate the phonons bandwidth, the inverse of the lifetime, for each k point in k_points and each mode.
@@ -1337,7 +1362,7 @@ class Phonons(Storable):
         return gamma
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def phase_space(self):
         """
         Calculate the 3-phonons-processes phase_space, for each k point in k_points and each mode.
@@ -1384,11 +1409,11 @@ class Phonons(Storable):
         return eigenvectors
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def _ps_and_gamma(self):
         store_format = self._store_formats.get('_ps_gamma_and_gamma_tensor', 'numpy') \
             if self.storage == 'formatted' else self.storage
-        if is_calculated('_ps_gamma_and_gamma_tensor', self, '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>', \
+        if is_calculated('_ps_gamma_and_gamma_tensor', self, '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>', \
                          format=store_format):
             ps_and_gamma = self._ps_gamma_and_gamma_tensor[:, :2]
         else:
@@ -1396,7 +1421,7 @@ class Phonons(Storable):
         return ps_and_gamma
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def _ps_gamma_and_gamma_tensor(self):
         ps_gamma_and_gamma_tensor = self._select_algorithm_for_phase_space_and_gamma(is_gamma_tensor_enabled=True)
         return ps_gamma_and_gamma_tensor
@@ -1671,6 +1696,11 @@ class Phonons(Storable):
 
 
     @property
+    def _broadening_cutoff(self):
+        """Resolved energy-conservation cutoff, in multiples of the angular width ``2*pi*sigma``."""
+        return resolve_broadening_cutoff(self.broadening_shape, self.broadening_cutoff)
+
+    @property
     def _is_amorphous(self):
         is_amorphous = (
             np.array_equal(self.kpts, (1, 1, 1))
@@ -1814,11 +1844,13 @@ class Phonons(Storable):
             if sparse_projection is None and _amorphous_projection.is_eligible(
                 self.forceconstants.third, self.eigenvectors[0], self.frequency, self.physical_mode,
                 self.third_bandwidth, population_flat, self.broadening_shape, self.is_balanced,
+                self._broadening_cutoff,
             ):
                 self.forceconstants.third.check_finite()
                 return _amorphous_projection.project_scalar(
                     self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
                     self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
+                    self._broadening_cutoff,
                 )
         if sparse_projection is None:
             sparse_projection = self._sparse_phase_and_potential
@@ -1933,7 +1965,8 @@ class Phonons(Storable):
                     continue
 
                 dirac_delta_result = aha.calculate_dirac_delta_amorphous(is_plus, nu_single, omega, physical_mode, sigma_tf,
-                                                                     broadening_shape, n_phonons)
+                                                                     broadening_shape, n_phonons,
+                                                                     self._broadening_cutoff)
                 if not dirac_delta_result:
                     sparse_phase[nu_single].append(None)
                     sparse_potential[nu_single].append(None)
@@ -2061,6 +2094,7 @@ class Phonons(Storable):
             third_sparse_data=third_sparse_data, chi_k_np=chi_k_np,
             velocity_np=velocity_np, cell_inv=cell_inv, kpts=kpts,
             broadening_shape=self.broadening_shape,
+            broadening_cutoff=self._broadening_cutoff,
             broadening_kernel=self.broadening_kernel,
             sigma_mode_np=sigma_mode_np,
             third_bandwidth=self.third_bandwidth,

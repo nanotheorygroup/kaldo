@@ -179,7 +179,7 @@ cases the :doc:`Introduction <introduction>` section.
      - projection_output_dir
      - use_q_symmetry
    * - nac_bvk_supercell_matrix
-     -
+     - broadening_cutoff
      -
      -
 
