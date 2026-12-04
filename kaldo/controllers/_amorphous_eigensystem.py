@@ -35,6 +35,8 @@ _ALLOCATION_FRACTION = 0.9
 _ALIGNMENT = 64
 _PR_BLOCK = 256
 BACKEND_VARIABLE = "KALDO_GAMMA_LAPACK"
+# MKL LAPACK reports an internal allocation failure as info = -1011.
+_MKL_MEMORY_ERROR = -1011
 _BACKENDS = ("auto", "scipy", "mkl")
 
 
@@ -222,6 +224,8 @@ class _MKL:
                 call(_aligned_empty(int(query[0])), _aligned_empty(int(iquery[0]), np.int64))
         finally:
             self.set_threads(previous)
+        if info.value == _MKL_MEMORY_ERROR:
+            raise MemoryError(f"MKL dsy{driver} could not allocate internal workspace (info={info.value})")
         if info.value != 0:
             raise np.linalg.LinAlgError(f"MKL dsy{driver} failed with info={info.value}")
         if driver == "evr":

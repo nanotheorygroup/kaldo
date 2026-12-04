@@ -244,18 +244,27 @@ import sys
 import numpy as np
 from kaldo.forceconstants import ForceConstants
 from kaldo.controllers import _amorphous_eigensystem
+
+
+def mapped():
+    return {line.split()[-1].rsplit("/", 1)[-1] for line in open("/proc/self/maps") if "mkl" in line or "iomp5" in line}
+
+
 second = ForceConstants.from_folder(folder=sys.argv[1], format="numpy", supercell=(1, 1, 1),
                                     is_acoustic_sum=True, only_second=True).second
+before = mapped()
 _amorphous_eigensystem.gamma_eigensystem(second, n_workers=1)
-print(sorted({line.split()[-1].rsplit("/", 1)[-1] for line in open("/proc/self/maps")
-              if "mkl" in line or "iomp5" in line}))
+print(sorted(mapped() - before))
 """
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/maps")
 @pytest.mark.parametrize("choice", ["scipy", "auto"])
 def test_backend_variable_controls_which_runtime_is_loaded(choice):
-    """``scipy`` never maps MKL or Intel OpenMP into the process; ``auto`` maps MKL when it is installed."""
+    """With ``scipy`` the solve maps no MKL or Intel OpenMP library; ``auto`` maps MKL when it is installed.
+
+    Only libraries loaded by the solve count: NumPy or SciPy may be linked to MKL themselves.
+    """
     environment = dict(os.environ, **{_amorphous_eigensystem.BACKEND_VARIABLE: choice})
     completed = subprocess.run(
         [sys.executable, "-c", _MAPPED_LIBRARIES, str(_FIXTURE)], env=environment, capture_output=True,
@@ -264,8 +273,13 @@ def test_backend_variable_controls_which_runtime_is_loaded(choice):
     mapped = completed.stdout.strip().splitlines()[-1]
     if choice == "scipy":
         assert mapped == "[]"
-    elif _REAL_MKL is not None:
+    elif _REAL_MKL is not None and "libmkl_rt" not in str(_numpy_mapped_libraries()):
         assert "libmkl_rt" in mapped
+
+
+def _numpy_mapped_libraries() -> set:
+    """MKL or Intel OpenMP libraries already mapped into this process (for example by NumPy)."""
+    return {line.split()[-1] for line in open("/proc/self/maps") if "mkl" in line or "iomp5" in line}
 
 
 @pytest.fixture
@@ -357,6 +371,19 @@ def test_mkl_lapack_failure_propagates(forceconstants, monkeypatch, driver):
         _amorphous_eigensystem, "_select_driver", lambda n, vectors, lp64, resident_bytes=0: driver,
     )
     with pytest.raises(np.linalg.LinAlgError, match=f"MKL dsy{driver} failed with info=3"):
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+
+
+def test_mkl_internal_allocation_failure_is_a_memory_error(forceconstants, monkeypatch):
+    def out_of_memory(*args):
+        args[-1]._obj.value = -1011
+
+    library = SimpleNamespace(
+        dsyevd_64=out_of_memory, dsyevr_64=out_of_memory, MKL_Set_Num_Threads_Local=Mock(return_value=0),
+    )
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, "mkl")
+    monkeypatch.setattr(_amorphous_eigensystem._MKL, "_instance", _amorphous_eigensystem._MKL(library))
+    with pytest.raises(MemoryError, match=r"MKL dsyevd for n=96 .* allocation budget"):
         _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
 
 

@@ -5,7 +5,9 @@ diagonalize a single real dynamical matrix at Gamma. kALDo assembles that
 matrix once, directly in the float64 buffer that will hold the eigensystem,
 and diagonalizes it in place with a multithreaded LAPACK divide-and-conquer
 driver. No complex Fourier matrix, derivative kernels or TensorFlow tensor is
-created on this route.
+created on this route, and it runs on the CPU even when a GPU is available.
+It needs only kALDo's required dependencies (NumPy, SciPy, Numba and
+threadpoolctl); oneMKL is optional.
 
 ## When the route is selected
 
@@ -59,8 +61,8 @@ than SciPy's bundled OpenBLAS, and SciPy has not been benchmarked above
 `KALDO_GAMMA_LAPACK` chooses explicitly, and is read at every solve:
 
 - unset, empty, or `auto`: MKL when it can be loaded, otherwise SciPy;
-- `scipy`: SciPy only; neither MKL nor its OpenMP runtime (`libiomp5`) is
-  loaded into the process;
+- `scipy`: SciPy only; kALDo loads neither MKL nor its OpenMP runtime
+  (`libiomp5`), though NumPy or SciPy may themselves be linked to MKL;
 - `mkl`: MKL required; an `ImportError` is raised if it cannot be loaded.
 
 Any other value raises `ValueError`. The log reports the backend, driver and
@@ -76,9 +78,11 @@ each solve, including after a failure.
 An eigensystem that is still referenced, for example by `Phonons._eigensystem`
 under memory storage, is shared with later Gamma requests on the same IFC2
 and masses, so frequencies, participation ratios and flux operators do not
-diagonalize again. The share is keyed on the IFC2 contents and the masses:
+diagonalize again. The reuse ignores `n_workers` and the backend of the later
+request. The share is keyed on the IFC2 contents and the masses:
 replacing `second.value` or changing the masses (`atoms.set_masses`) gives a
-new solve. Editing the IFC2 array in place is not detected; assign a new
+new solve, and also refreshes the mass-weighted matrix and the Fourier
+interpolation plan used by the flux operators. Editing the IFC2 array in place is not detected; assign a new
 array instead. Only a weak reference is kept, so the eigensystem is freed
 with its last user. Shared arrays are borrowed: take a copy, for example
 `np.array(phonons.eigenvectors)`, before modifying one.
@@ -95,9 +99,15 @@ folder read all three from disk without diagonalizing.
 
 Results are reproducible at three levels.
 
-1. **Bitwise repeatability.** The same inputs, `n_workers`, LAPACK backend,
-   and allocation give bitwise-identical eigenvalues and eigenvectors from
-   run to run, with either backend. MKL can select different code paths on
+1. **Bitwise repeatability.** Running the same script again with the same
+   inputs, `n_workers`, LAPACK backend and allocation gives bitwise-identical
+   eigenvalues and eigenvectors, with either backend. "The same script"
+   includes the order of requests: `frequency` requested before any
+   eigenvector property comes from an eigenvalue-only solve, whose
+   eigenvalues differ from those of the full solve at roundoff (about
+   `1e-11` (rad/ps)^2 on a 32-atom cell). It also includes other live objects:
+   a shared eigensystem (below) is reused whatever the `n_workers` or backend
+   of the later request. MKL can select different code paths on
    different processors; to fix its code path across machines, set
    `MKL_CBWR` (MKL's Conditional Numerical Reproducibility control, for
    example `MKL_CBWR=COMPATIBLE`, at some cost in speed) before starting

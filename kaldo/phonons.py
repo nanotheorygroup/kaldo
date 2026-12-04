@@ -529,10 +529,11 @@ class Phonons(Storable):
         Thread limits are set process-wide while those threaded steps run,
         so two kALDo calculations must not run concurrently in one process.
         Eigensolver rounding depends on the thread count, so results at
-        different ``n_workers`` agree to roundoff rather than bitwise; at a
-        fixed ``n_workers`` and LAPACK backend (environment variable
-        ``KALDO_GAMMA_LAPACK``) they repeat bitwise. See the amorphous
-        documentation for nearly degenerate modes.
+        different ``n_workers`` agree to roundoff rather than bitwise. The
+        same script run again with the same ``n_workers``, LAPACK backend
+        (environment variable ``KALDO_GAMMA_LAPACK``) and memory allocation
+        repeats bitwise. See the amorphous documentation for the conditions
+        and for nearly degenerate modes.
         Default: 1
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
