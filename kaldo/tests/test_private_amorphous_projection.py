@@ -459,7 +459,7 @@ def test_pair_first_workspace_soft_cap_does_not_reject_feasible_minimum(monkeypa
 @pytest.mark.parametrize("workers", [0, -1, 1.5])
 def test_pair_first_rejects_invalid_worker_counts(workers):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
-    with pytest.raises(ValueError, match="worker count"):
+    with pytest.raises(ValueError, match="n_workers"):
         projection._project(
             pack_gamma_pairs(_third(COO.from_numpy(np.ones((3,) * 3)))), np.eye(3),
             np.arange(1.0, 4.0), np.ones(3, dtype=bool), 0.1, np.ones(3), n_workers=workers,

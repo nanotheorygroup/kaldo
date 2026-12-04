@@ -517,10 +517,15 @@ class Phonons(Storable):
         partially periodic IFC interpolation is not currently implemented.
         Default: False
     n_workers : int, optional
-        Number of worker processes used for per-q projection calculations.
-        Set to 1 for serial execution. For amorphous Gamma calculations it is
-        also the CPU thread count of the real dense eigensolver and the scalar
-        third-order projection; ``None`` uses the CPU affinity count.
+        Parallelism of the projection and eigensolver steps, with two
+        meanings. For crystals (and other per-q work) it is the number of
+        worker *processes*. For amorphous Gamma calculations it is the number
+        of *threads* of the real dense eigensolver and of the scalar
+        third-order projection, which run in this process. ``None`` uses the
+        CPUs available to this process (its affinity mask, e.g. a scheduler
+        allocation), via :func:`kaldo.parallel.worker_count`; 1 is serial.
+        Thread limits are set process-wide while those threaded steps run,
+        so two kALDo calculations must not run concurrently in one process.
         Default: 1
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is

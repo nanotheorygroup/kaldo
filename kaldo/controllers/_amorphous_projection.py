@@ -9,7 +9,6 @@ failure raises. This module does not change the sparse output contract.
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 import functools
-import os
 
 import numpy as np
 from psutil import virtual_memory
@@ -20,6 +19,7 @@ from kaldo.controllers.anharmonic import three_phonon_prefactor
 from kaldo.controllers.dirac_kernel import gaussian_delta, resolve_broadening_cutoff
 from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
+from kaldo.parallel import worker_count
 from kaldo.observables.thirdorder import ThirdOrder as _ThirdOrder
 
 _logging = get_logger()
@@ -291,11 +291,7 @@ def _project(
     counts = np.zeros((n_modes, 2), dtype=np.int64)
     if sigma == 0 or not np.any(physical):
         return reduced, counts
-    workers = n_workers
-    if workers is None:
-        workers = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    if not isinstance(workers, (int, np.integer)) or workers <= 0:
-        raise ValueError("pair-first projection worker count must be positive")
+    workers = worker_count(n_workers)
     column_block, mode_block = _block_sizes(layout, workers)
     mode_indices = np.flatnonzero(physical)
     blocks = [mode_indices[start:start + mode_block] for start in range(0, mode_indices.size, mode_block)]

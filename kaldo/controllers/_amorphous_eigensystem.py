@@ -22,6 +22,7 @@ from scipy.linalg import lapack
 from threadpoolctl import threadpool_limits
 
 from kaldo.helpers.logger import get_logger
+from kaldo.parallel import worker_count
 
 _logging = get_logger()
 _EV_TO_TENJOVERMOL = units.mol / (10 * units.J)
@@ -39,15 +40,6 @@ def is_eligible(second, distance_threshold, is_nac) -> bool:
         and value.dtype == np.float64 and value.ndim == 6 and value.shape[0] == 1
         and value.shape[1:3] == value.shape[4:6] and value.shape[2] == 3
     )
-
-
-def _resolve_workers(n_workers) -> int:
-    workers = n_workers
-    if workers is None:
-        workers = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    if not isinstance(workers, (int, np.integer)) or workers <= 0:
-        raise ValueError("eigensolver worker count must be positive")
-    return int(workers)
 
 
 @numba.njit(parallel=True, nogil=True)
@@ -269,7 +261,7 @@ def _assemble(second, out, workers):
 
 def gamma_eigensystem(second, n_workers=1) -> np.ndarray:
     """Return ``(n+1, n)``: eigenvalues (rad/ps)^2 above column eigenvectors."""
-    workers = _resolve_workers(n_workers)
+    workers = worker_count(n_workers)
     n = second.value.shape[1] * 3
     eigensystem = np.empty((n + 1, n), dtype=np.float64)
     matrix = eigensystem[1:]
@@ -296,7 +288,7 @@ def participation_ratio(eigenvectors, block=_PR_BLOCK) -> np.ndarray:
 
 def gamma_eigenvalues(second, n_workers=1) -> np.ndarray:
     """Return ascending Gamma eigenvalues ``(n,)`` in (rad/ps)^2."""
-    workers = _resolve_workers(n_workers)
+    workers = worker_count(n_workers)
     n = second.value.shape[1] * 3
     matrix = np.empty((n, n), dtype=np.float64)
     _assemble(second, matrix, workers)

@@ -7,7 +7,6 @@ Relevant code:
 """
 
 import logging as _logging
-import os
 import pickle
 import threading
 from unittest import mock
@@ -16,6 +15,7 @@ import pytest
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
+from kaldo.parallel import worker_count
 from kaldo.parallel.memory import (
     estimate_worker_memory_mb,
     probe_calculator_memory_mb,
@@ -154,7 +154,7 @@ def test_resolve_auto_selects_when_none(caplog):
             )
 
     assert result >= 1
-    assert result <= (os.cpu_count() or 1)
+    assert result <= worker_count(None)
     auto_log = [rec.message for rec in caplog.records if 'Auto-selecting' in rec.message]
     assert auto_log, 'Expected an auto-selection INFO log'
     assert 'n_atoms=4' in auto_log[0]
@@ -178,7 +178,7 @@ def test_resolve_headroom_env_reduces_safe_workers(monkeypatch):
                   use_scratch=True, jat_flush_every=50,
                   calculator=EMT, replicated_atoms=atoms)
     with mock.patch('kaldo.parallel.memory.psutil') as mock_psutil, \
-            mock.patch('kaldo.parallel.memory.os.cpu_count', return_value=64):
+            mock.patch('kaldo.parallel.memory.worker_count', return_value=64):
         mock_psutil.virtual_memory.return_value = _mock_virtual_memory(100_000, 128_000)
         mock_psutil.Process.return_value.memory_info.return_value.rss = 100 * 1024 * 1024
         monkeypatch.delenv('KALDO_MEMORY_HEADROOM', raising=False)

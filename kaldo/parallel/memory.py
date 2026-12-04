@@ -16,6 +16,7 @@ import os
 import pickle
 import psutil
 from kaldo.helpers.logger import get_logger
+from kaldo.parallel.executor import worker_count
 
 logging = get_logger()
 
@@ -170,7 +171,8 @@ def resolve_n_workers(requested_workers, n_atoms, n_replicas, use_scratch,
     ----------
     requested_workers : int or None
         User-requested ``n_workers``. ``None`` means kaldo chooses the
-        largest safe value based on memory profiling and ``cpu_count``.
+        largest safe value based on memory profiling and the CPUs available
+        to this process (:func:`~kaldo.parallel.worker_count`).
     n_atoms : int
         Unit cell atom count.
     n_replicas : int
@@ -219,10 +221,11 @@ def resolve_n_workers(requested_workers, n_atoms, n_replicas, use_scratch,
     safe_workers = max(1, math.floor((usable_mb - PARENT_RESERVE_MB) / estimate_mb))
 
     if requested_workers is None:
-        auto = min(os.cpu_count() or 1, safe_workers)
+        available = worker_count(None)
+        auto = min(available, safe_workers)
         logging.info(
             f'Auto-selecting n_workers={auto} '
-            f'(memory-safe cap={safe_workers}, cpu_count={os.cpu_count() or 1}). '
+            f'(memory-safe cap={safe_workers}, available CPUs={available}). '
             f'n_atoms={n_atoms}, n_replicas={n_replicas}, mode={mode}; '
             f'est. {estimate_mb:.0f} MB/worker; '
             f'{usable_mb:.0f} MB usable of {total_mb:.0f} MB total.'
