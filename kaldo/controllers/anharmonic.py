@@ -25,7 +25,7 @@ HBAR = units._hbar
 THZ_TO_MEV = units.J * HBAR * 2 * np.pi * 1e15
 
 
-def three_phonon_prefactor(omega):
+def _three_phonon_prefactor(omega):
     """Return ``pi*hbar/4 * GAMMA_TO_THZ / omega`` for initial angular frequencies in rad/ps.
 
     Multiplied by ``|V|^2 / (omega' omega'')``, with ``V`` the IFC3 projected
@@ -207,7 +207,7 @@ def calculate_dirac_delta_crystal(
     Args:
         (various): Parameters describing the phonon properties and material
         broadening_cutoff: resolved cutoff in multiples of the angular width
-            (see ``dirac_kernel.resolve_broadening_cutoff``); triplets with
+            (see ``dirac_kernel._resolve_broadening_cutoff``); triplets with
             ``|delta omega| >= broadening_cutoff * 2*pi*sigma`` are excluded.
 
     Returns:
@@ -283,7 +283,7 @@ def calculate_dirac_delta_amorphous(
     Args:
         (various): Parameters describing the phonon properties and material
         broadening_cutoff: resolved cutoff in multiples of the angular width
-            (see ``dirac_kernel.resolve_broadening_cutoff``); triplets with
+            (see ``dirac_kernel._resolve_broadening_cutoff``); triplets with
             ``|delta omega| >= broadening_cutoff * 2*pi*sigma`` are excluded.
 
     Returns:

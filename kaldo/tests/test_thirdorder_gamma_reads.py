@@ -1,9 +1,9 @@
 """Reads of stored IFC3 used before and during projection.
 
-``ThirdOrder.gamma_entries`` and ``gamma_slab`` must reproduce
+``ThirdOrder._gamma_entries`` and ``_gamma_slab`` must reproduce
 :meth:`ThirdOrder.gamma_contracted_value`, the tensor a Gamma-only
 calculation consumes, for every supported storage form.
-``ThirdOrder.check_finite`` must find any NaN or infinity without densifying.
+``ThirdOrder._check_finite`` must find any NaN or infinity without densifying.
 """
 import ast
 import tracemalloc
@@ -65,7 +65,7 @@ def test_gamma_entries_reassemble_the_gamma_tensor(rank, unsigned):
     half = third.value.nnz // 2
     gamma = np.zeros((_N_MODES,) * 3)
     for selection in (slice(0, half), np.arange(half, third.value.nnz)):
-        i, j, k, data = third.gamma_entries(selection)
+        i, j, k, data = third._gamma_entries(selection)
         assert i.dtype == j.dtype == k.dtype == np.int64 and data.dtype == np.float64
         np.add.at(gamma, (i, j, k), data)
     np.testing.assert_allclose(gamma, _expected_gamma(values), rtol=1e-14, atol=1e-14)
@@ -76,7 +76,7 @@ def test_gamma_entries_reports_translation_copies_separately():
     values = np.zeros(_RANK8)
     values[0, 0, 0, 1, 1, 0, 2, 2] = 1.5
     values[0, 0, 1, 1, 1, 1, 2, 2] = 2.5
-    i, j, k, data = _third(COO.from_numpy(values)).gamma_entries(slice(None))
+    i, j, k, data = _third(COO.from_numpy(values))._gamma_entries(slice(None))
     np.testing.assert_array_equal(np.column_stack((i, j, k)), [[0, 4, 8], [0, 4, 8]])
     np.testing.assert_array_equal(np.sort(data), [1.5, 2.5])
 
@@ -93,7 +93,7 @@ def test_gamma_entries_rejects_unsupported_storage(case):
     elif case == "dense":
         source = source.todense()
     with pytest.raises(TypeError if case in ("complex", "dense") else ValueError):
-        _third(source).gamma_entries(slice(None))
+        _third(source)._gamma_entries(slice(None))
 
 
 def _dense_storage(values: np.ndarray, layout: str) -> np.ndarray:
@@ -114,7 +114,7 @@ def test_gamma_slab_matches_gamma_tensor_for_every_memory_order(layout):
     third = _third(_dense_storage(values, layout))
     expected = _expected_gamma(values)
     for partner_j in range(_N_MODES):
-        slab = third.gamma_slab(partner_j)
+        slab = third._gamma_slab(partner_j)
         assert slab.shape == (_N_MODES, _N_MODES) and slab.dtype == np.float64
         assert not np.shares_memory(slab, third.value)
         np.testing.assert_allclose(slab, expected[:, partner_j, :], rtol=1e-14, atol=1e-14)
@@ -128,10 +128,10 @@ def test_gamma_slab_scratch_is_bounded_by_one_slab(fortran):
     if fortran:
         source = np.asfortranarray(source)
     third = _third(source, n_atoms=n_atoms, n_translations=n_translations)
-    third.gamma_slab(0)
+    third._gamma_slab(0)
     tracemalloc.start()
     try:
-        third.gamma_slab(n_modes // 2)
+        third._gamma_slab(n_modes // 2)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -145,7 +145,7 @@ def test_gamma_slab_rejects_sparse_storage_and_out_of_range_partner(case):
     third = _third(COO.from_numpy(values) if case == "sparse" else values)
     partner_j = {"sparse": 0, "below": -1, "above": _N_MODES}[case]
     with pytest.raises(TypeError if case == "sparse" else ValueError):
-        third.gamma_slab(partner_j)
+        third._gamma_slab(partner_j)
 
 
 @pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
@@ -158,7 +158,7 @@ def test_check_finite_finds_any_non_finite_value(monkeypatch, layout, bad_value)
         source = COO.from_numpy(values)
     else:
         source = _dense_storage(values, layout if layout != "rank8" else "rank8-Fortran")
-    _third(source).check_finite()
+    _third(source)._check_finite()
     if layout == "sparse":
         source.data[-1] = bad_value
     elif layout == "sparse-fill":
@@ -166,7 +166,7 @@ def test_check_finite_finds_any_non_finite_value(monkeypatch, layout, bad_value)
     else:
         source[(-1,) * source.ndim] = bad_value
     with pytest.raises(ValueError, match="NaN or infinite"):
-        _third(source).check_finite()
+        _third(source)._check_finite()
 
 
 def test_check_finite_does_not_densify_sparse_storage():
@@ -176,7 +176,7 @@ def test_check_finite_does_not_densify_sparse_storage():
     third = _third(source, n_atoms=40, n_translations=1)
     tracemalloc.start()
     try:
-        third.check_finite()
+        third._check_finite()
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

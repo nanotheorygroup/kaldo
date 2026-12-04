@@ -20,8 +20,8 @@ from kaldo.observables.harmonic_with_q import (
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
-from kaldo.controllers.dirac_kernel import DEFAULT_BROADENING_CUTOFFS, resolve_broadening_cutoff, \
-    validate_broadening_cutoff
+from kaldo.controllers.dirac_kernel import _DEFAULT_BROADENING_CUTOFFS, _resolve_broadening_cutoff, \
+    _validate_broadening_cutoff
 from kaldo.controllers import _amorphous_projection
 import tensorflow as tf
 import kaldo.controllers.isotopic as isotopic
@@ -662,7 +662,7 @@ class Phonons(Storable):
         self.min_frequency = min_frequency
         self.max_frequency = max_frequency
         self.broadening_shape = broadening_shape
-        self.broadening_cutoff = validate_broadening_cutoff(broadening_cutoff)
+        self.broadening_cutoff = _validate_broadening_cutoff(broadening_cutoff)
         valid_kernels = ("shengbte", "tdep")
         if broadening_kernel not in valid_kernels:
             raise ValueError(
@@ -857,7 +857,7 @@ class Phonons(Storable):
         # written before the option existed keep their paths.
         if (
             '<broadening_cutoff>' in label
-            and self._broadening_cutoff != DEFAULT_BROADENING_CUTOFFS.get(self.broadening_shape)
+            and self._broadening_cutoff != _DEFAULT_BROADENING_CUTOFFS.get(self.broadening_shape)
         ):
             components.append('bc_' + repr(self._broadening_cutoff))
 
@@ -1450,7 +1450,7 @@ class Phonons(Storable):
         ValueError
             If the IFC3 contains NaN or infinite values.
         """
-        self.forceconstants.third.check_finite()
+        self.forceconstants.third._check_finite()
         if self._is_amorphous:
             return self._project_amorphous()
         else:
@@ -1707,7 +1707,7 @@ class Phonons(Storable):
     @property
     def _broadening_cutoff(self):
         """Resolved energy-conservation cutoff, in multiples of the angular width ``2*pi*sigma``."""
-        return resolve_broadening_cutoff(self.broadening_shape, self.broadening_cutoff)
+        return _resolve_broadening_cutoff(self.broadening_shape, self.broadening_cutoff)
 
     @property
     def _is_amorphous(self):
@@ -1855,7 +1855,7 @@ class Phonons(Storable):
                 self.third_bandwidth, population_flat, self.broadening_shape, self.is_balanced,
                 self._broadening_cutoff,
             ):
-                self.forceconstants.third.check_finite()
+                self.forceconstants.third._check_finite()
                 return _amorphous_projection.project_scalar(
                     self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
                     self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
@@ -1994,7 +1994,7 @@ class Phonons(Storable):
                 coords = tf.stack((mup_vec, mupp_vec), axis=-1)
                 pot_times_dirac = tf.gather_nd(scaled_potential_tf, coords) ** 2
                 pot_times_dirac /= tf.gather(omega[0], mup_vec) * tf.gather(omega[0], mupp_vec)
-                pot_times_dirac *= aha.three_phonon_prefactor(omega.flatten()[nu_single])
+                pot_times_dirac *= aha._three_phonon_prefactor(omega.flatten()[nu_single])
                 
                 # Convert to sparse tensor using the same indices as sparse_phase
                 sparse_potential_tensor = tf.SparseTensor(

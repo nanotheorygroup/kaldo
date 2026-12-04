@@ -169,7 +169,7 @@ class ThirdOrder(ForceConstant):
             raise TypeError("Gamma IFC3 reads require real values")
         return n_modes
 
-    def gamma_entries(
+    def _gamma_entries(
         self, selection: slice | np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Read selected stored IFC3 entries as Gamma-point Cartesian mode indices.
@@ -195,7 +195,7 @@ class ThirdOrder(ForceConstant):
         """
         value = self.value
         if not isinstance(value, COO):
-            raise TypeError("gamma_entries reads sparse IFC3 storage; use gamma_slab for dense storage")
+            raise TypeError("_gamma_entries reads sparse IFC3 storage; use _gamma_slab for dense storage")
         n_modes = self._gamma_storage_modes()
         if value.fill_value != 0:
             raise ValueError("Gamma IFC3 reads require zero-filled sparse storage")
@@ -207,7 +207,7 @@ class ThirdOrder(ForceConstant):
             return coords[0], coords[1] % n_modes, coords[2] % n_modes, values
         return 3 * coords[0] + coords[1], 3 * coords[3] + coords[4], 3 * coords[6] + coords[7], values
 
-    def gamma_slab(self, partner_j: int) -> np.ndarray:
+    def _gamma_slab(self, partner_j: int) -> np.ndarray:
         """Return the Gamma IFC3 slab ``Phi[:, partner_j, :]`` in eV/Angstrom^3.
 
         Dense storage only. The result is an owned float64 ``(n, n)`` array,
@@ -224,7 +224,7 @@ class ThirdOrder(ForceConstant):
             ``partner_j`` is outside ``[0, n)``.
         """
         if isinstance(self.value, COO):
-            raise TypeError("gamma_slab reads dense IFC3 storage; use gamma_entries for sparse storage")
+            raise TypeError("_gamma_slab reads dense IFC3 storage; use _gamma_entries for sparse storage")
         n_modes = self._gamma_storage_modes()
         if not 0 <= partner_j < n_modes:
             raise ValueError(f"partner index {partner_j} is outside [0, {n_modes})")
@@ -232,7 +232,7 @@ class ThirdOrder(ForceConstant):
         slab = rank8[:, :, :, partner_j // 3, partner_j % 3, :, :, :].sum(axis=(2, 3), dtype=np.float64)
         return slab.reshape(n_modes, n_modes)
 
-    def check_finite(self) -> None:
+    def _check_finite(self) -> None:
         """Raise ``ValueError`` if any IFC3 value is NaN or infinite.
 
         Non-finite force constants are defective input, not an unsupported

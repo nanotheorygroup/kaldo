@@ -4,8 +4,8 @@ The amorphous scalar projection contracts IFC3 one ``(i, j)`` pair row at a
 time. This module packs the Gamma tensor ``Phi[i, j, k]`` into rows ordered by
 ``(j, i)`` with ``k`` as the column, summing translation copies in owned
 float64 data. It reads the source only through
-:meth:`~kaldo.observables.thirdorder.ThirdOrder.gamma_entries` and
-:meth:`~kaldo.observables.thirdorder.ThirdOrder.gamma_slab`, never builds the
+:meth:`~kaldo.observables.thirdorder.ThirdOrder._gamma_entries` and
+:meth:`~kaldo.observables.thirdorder.ThirdOrder._gamma_slab`, never builds the
 folded cube, and never modifies the source.
 """
 
@@ -63,7 +63,7 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
         raise TypeError("pair packing requires int32 Cartesian indices")
     if not isinstance(third.value, COO):
         return _pack_dense(third, n_modes)  # the first slab read validates the storage
-    third.gamma_entries(slice(0, 0))  # validates storage even when there are no entries
+    third._gamma_entries(slice(0, 0))  # validates storage even when there are no entries
     return _pack_sparse(third, third.value.nnz, n_modes)
 
 
@@ -72,7 +72,7 @@ def _pack_dense(third: ThirdOrder, n_modes: int) -> GammaPairCSR:
     pairs, chunks = [], []
     j_ptr = np.zeros(n_modes + 1, dtype=np.int64)
     for partner_j in range(n_modes):
-        slab = third.gamma_slab(partner_j)
+        slab = third._gamma_slab(partner_j)
         if not np.all(np.isfinite(slab)):
             raise ValueError("pair projection requires finite IFC3")
         active = np.flatnonzero(np.any(slab != 0, axis=1)).astype(np.int32)
@@ -95,7 +95,7 @@ def _pack_sparse(third: ThirdOrder, n_entries: int, n_modes: int) -> GammaPairCS
     pair_keys = np.empty(n_entries, dtype=np.int64)
     for start in range(0, n_entries, _PAIR_BATCH_ENTRIES):
         stop = min(start + _PAIR_BATCH_ENTRIES, n_entries)
-        central, partner_j, _, _ = third.gamma_entries(slice(start, stop))
+        central, partner_j, _, _ = third._gamma_entries(slice(start, stop))
         pair_keys[start:stop] = partner_j * n_modes + central
     order = np.argsort(pair_keys, kind="stable")
     pair_ids, row_starts = [], []
@@ -125,7 +125,7 @@ def _pack_sparse(third: ThirdOrder, n_entries: int, n_modes: int) -> GammaPairCS
         data = np.empty(end - offset, dtype=np.float64)
         for position in range(offset, end, _PAIR_BATCH_ENTRIES):
             selection = order[position:min(position + _PAIR_BATCH_ENTRIES, end)]
-            _, _, partner_k, values = third.gamma_entries(selection)
+            _, _, partner_k, values = third._gamma_entries(selection)
             destination = slice(position - offset, position - offset + selection.size)
             indices[destination] = partner_k
             data[destination] = values

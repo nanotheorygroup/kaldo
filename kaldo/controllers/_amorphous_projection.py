@@ -14,8 +14,8 @@ import numpy as np
 from sparse import COO as _COO
 from threadpoolctl import threadpool_limits
 
-from kaldo.controllers.anharmonic import three_phonon_prefactor
-from kaldo.controllers.dirac_kernel import gaussian_delta, resolve_broadening_cutoff
+from kaldo.controllers.anharmonic import _three_phonon_prefactor
+from kaldo.controllers.dirac_kernel import gaussian_delta, _resolve_broadening_cutoff
 from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
 from kaldo.parallel import worker_count
@@ -51,11 +51,11 @@ def is_eligible(
     rescaling, float64 frequency ``(1,n)`` in THz sorted ascending and
     positive on the boolean physical mask ``(n,)``, a scalar width in THz
     whose window ``broadening_cutoff * 2*pi*sigma`` (resolved cutoff, see
-    ``dirac_kernel.resolve_broadening_cutoff``) is finite, and finite float64
+    ``dirac_kernel._resolve_broadening_cutoff``) is finite, and finite float64
     population ``(n,)`` on physical modes. Ineligible requests use the established projector.
     Non-finite IFC3 is defective input, not a reason to change route: the
     caller rejects it on every route with
-    :meth:`~kaldo.observables.thirdorder.ThirdOrder.check_finite`.
+    :meth:`~kaldo.observables.thirdorder.ThirdOrder._check_finite`.
     """
     if broadening_shape != "gauss" or is_balanced:
         return False
@@ -229,7 +229,7 @@ def _run_tiles_numpy(
     ``omega`` is ``(n,)`` in rad/ps; ``sigma`` and ``threshold`` are rad/ps.
     Dimensionless occupations ``(n,)`` and the package hbar conversion yield
     phase space and linewidth in the existing package units and THz.
-    ``scales`` is ``(n,)`` with ``anharmonic.three_phonon_prefactor(omega)``
+    ``scales`` is ``(n,)`` with ``anharmonic._three_phonon_prefactor(omega)``
     on physical modes and zero elsewhere.
     """
     reduced = np.zeros((intermediate.shape[0], 2), dtype=np.float64)
@@ -292,12 +292,12 @@ def _project(
     ``population`` is the package's dimensionless ``(n,)`` occupation, with
     its classical hbar compensation supplied separately. Triplets with
     ``|delta omega| >= broadening_cutoff * 2*pi*sigma`` are excluded; ``None``
-    selects the Gaussian default of ``dirac_kernel.DEFAULT_BROADENING_CUTOFFS``.
+    selects the Gaussian default of ``dirac_kernel._DEFAULT_BROADENING_CUTOFFS``.
     A worker count of None honors CPU affinity. BLAS thread limits are process-global contexts.
     Concurrent projections can therefore interfere with each other's limits.
     """
     n_modes = layout.n_modes
-    broadening_cutoff = resolve_broadening_cutoff("gauss", broadening_cutoff)
+    broadening_cutoff = _resolve_broadening_cutoff("gauss", broadening_cutoff)
     if not _spectrum_supported(omega, physical, sigma, broadening_cutoff):
         raise ValueError("pair-first projection requires sorted finite positive physical frequencies")
     sigma = float(sigma)
@@ -334,7 +334,7 @@ def _project(
     physical = np.ascontiguousarray(physical)
     tile_reducer = _load_tile_reducer()
     scales = np.zeros(n_modes, dtype=np.float64)
-    scales[physical] = three_phonon_prefactor(omega[physical])
+    scales[physical] = _three_phonon_prefactor(omega[physical])
     contracted_buffer = np.empty(layout.pair_i.size * column_block, dtype=np.float64)
     intermediate_buffer = np.empty(mode_block * n_modes * column_block, dtype=np.float64)
     edges = np.linspace(0, n_modes, min(n_modes, workers * 4) + 1, dtype=int)

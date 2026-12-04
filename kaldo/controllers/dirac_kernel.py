@@ -11,10 +11,10 @@ IS_DEFAULT_RESCALING = False
 # of its weight; the Lorentzian of ``lorentz_delta`` (half-width sigma/2) cut at
 # 2 widths discards 1 - (2/pi) arctan(4) = 15.6%. The triangle has compact
 # support at 1 width, so a larger cutoff adds only exact zeros.
-DEFAULT_BROADENING_CUTOFFS = {"gauss": 2.0, "lorentz": 2.0, "triangle": 1.0}
+_DEFAULT_BROADENING_CUTOFFS = {"gauss": 2.0, "lorentz": 2.0, "triangle": 1.0}
 
 
-def validate_broadening_cutoff(broadening_cutoff):
+def _validate_broadening_cutoff(broadening_cutoff):
     """Return ``broadening_cutoff`` as a float, or None to request the per-shape default.
 
     Raises ``TypeError`` for a non-real value and ``ValueError`` unless the
@@ -30,18 +30,18 @@ def validate_broadening_cutoff(broadening_cutoff):
     return cutoff
 
 
-def resolve_broadening_cutoff(broadening_shape, broadening_cutoff=None):
+def _resolve_broadening_cutoff(broadening_shape, broadening_cutoff=None):
     """Return the energy-conservation cutoff in multiples of the angular width.
 
     Triplets with ``|delta omega| >= cutoff * 2*pi*sigma`` are excluded from
-    the broadened delta. ``None`` selects ``DEFAULT_BROADENING_CUTOFFS`` for
+    the broadened delta. ``None`` selects ``_DEFAULT_BROADENING_CUTOFFS`` for
     ``broadening_shape``; an explicit value is validated by
-    :func:`validate_broadening_cutoff`.
+    :func:`_validate_broadening_cutoff`.
     """
-    if broadening_shape not in DEFAULT_BROADENING_CUTOFFS:
+    if broadening_shape not in _DEFAULT_BROADENING_CUTOFFS:
         raise ValueError("Broadening function not implemented")
-    cutoff = validate_broadening_cutoff(broadening_cutoff)
-    return DEFAULT_BROADENING_CUTOFFS[broadening_shape] if cutoff is None else cutoff
+    cutoff = _validate_broadening_cutoff(broadening_cutoff)
+    return _DEFAULT_BROADENING_CUTOFFS[broadening_shape] if cutoff is None else cutoff
 
 
 def gaussian_delta(delta_omega, sigma):
