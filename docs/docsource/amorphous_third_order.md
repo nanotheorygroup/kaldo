@@ -204,3 +204,13 @@ for 32 atoms and 1.0 GiB for 216 atoms on every route.
 The cold 32-atom time is dominated by JIT compilation. Absolute times depend
 on the machine and its load; compare revisions on the same machine with
 interleaved runs.
+
+At production size, on the same workstation, a 1920-atom amorphous carbon
+cell (5760 modes, IFCs from finite differences of a machine-learned
+potential) with `n_workers=32` and width `0.5/4.136` THz at 300 K took
+456–460 s for the cold projection (CSR packing and JIT included; one run per
+statistic). The projection stage raised the
+resident set from 24.0 GiB to a peak of 52.9 GiB. The process peak, 83.6 GiB,
+was set by loading the compressed IFC3, not by the projection. QHGK
+conductivity from the resulting linewidths equalled an earlier production
+run's to the stored float32 precision.
