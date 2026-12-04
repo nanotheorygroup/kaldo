@@ -216,3 +216,28 @@ def test_probe_leaves_the_callers_calculator_picklable(attached):
         atoms.calc = calc
     probe_calculator_memory_mb(None if attached else calc, atoms)
     pickle.dumps(calc)
+
+
+def test_allocation_is_the_smallest_cgroup_limit_on_the_path_or_ram(tmp_path, monkeypatch):
+    """cgroup v2 limits of the process's group and its ancestors bound the allocation; 'max' does not."""
+    from kaldo.parallel import memory
+
+    root = tmp_path / "cgroup"
+    (root / "job" / "step").mkdir(parents=True)
+    (root / "memory.max").write_text("max\n")
+    (root / "job" / "memory.max").write_text(f"{3 * 1024 ** 3}\n")
+    (root / "job" / "step" / "memory.max").write_text("max\n")
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("0::/job/step\n")
+    assert sorted(memory._cgroup_memory_limits(str(proc), str(root))) == [3 * 1024 ** 3]
+
+    v1 = tmp_path / "v1"
+    (v1 / "memory" / "slurm").mkdir(parents=True)
+    (v1 / "memory" / "slurm" / "memory.limit_in_bytes").write_text("2048\n")
+    proc.write_text("5:cpu,cpuacct:/slurm\n4:memory:/slurm\n")
+    assert list(memory._cgroup_memory_limits(str(proc), str(v1))) == [2048]
+
+    monkeypatch.setattr(memory, "_cgroup_memory_limits", lambda: iter([2048, 4096]))
+    assert memory.allocation_bytes() == 2048
+    monkeypatch.setattr(memory, "_cgroup_memory_limits", lambda: iter([]))
+    assert memory.allocation_bytes() == memory.psutil.virtual_memory().total

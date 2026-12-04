@@ -11,7 +11,6 @@ from collections.abc import Callable
 import functools
 
 import numpy as np
-from psutil import virtual_memory
 from sparse import COO as _COO
 from threadpoolctl import threadpool_limits
 
@@ -20,6 +19,7 @@ from kaldo.controllers.dirac_kernel import gaussian_delta, resolve_broadening_cu
 from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
 from kaldo.parallel import worker_count
+from kaldo.parallel.memory import allocation_bytes
 from kaldo.observables.thirdorder import ThirdOrder as _ThirdOrder
 
 _logging = get_logger()
@@ -28,6 +28,11 @@ _MODE_BLOCK = 256
 _ROW_BLOCK = 128
 _SMALL_ROW_BLOCK = 32
 _STAGE1_COLUMNS = 128
+# Reduction jobs per mode block and column block are set by the tile table,
+# never by the worker count: about one job per _REDUCTION_JOB_AREA tile
+# potentials (amortizing per-job overhead), at most _REDUCTION_JOBS.
+_REDUCTION_JOBS = 256
+_REDUCTION_JOB_AREA = 1 << 16
 _WORKSPACE_FRACTION = 0.25
 _WORKSPACE_MULTIPLIER = 8
 _MIN_WORKSPACE_BYTES = 128 * 1024 ** 2
@@ -127,43 +132,59 @@ def _spectrum_supported(omega: np.ndarray, physical: np.ndarray, sigma: float, b
     return bool(np.isfinite(threshold))
 
 
-def _block_sizes(layout: GammaPairCSR, workers: int) -> tuple[int, int]:
-    """Budget float64 scratch bytes against free memory and CSR/eigenvectors.
+def _block_sizes(layout: GammaPairCSR, workers: int) -> tuple[int, int, int]:
+    """Choose column and mode blocks from the problem and the allocation; cap concurrent workers.
 
-    The input-relative ceiling permits the minimum feasible block sizes.
+    Returns ``(columns, modes, concurrent)``. Block sizes decide how each mode's
+    sum is split, so they depend only on ``n``, the CSR size, and the allocation
+    budget (``allocation_bytes() * _WORKSPACE_FRACTION``, capped at
+    ``_WORKSPACE_MULTIPLIER`` times the input), never on ``workers`` or free
+    memory. ``concurrent <= workers`` threads then run as many as the
+    remaining budget holds, which changes timing but not the result.
+
+    Raises
+    ------
+    MemoryError
+        If one worker at one column and one mode exceeds the budget.
     """
     n_modes = layout.n_modes
     columns, modes = min(_COLUMN_BLOCK, n_modes), min(_MODE_BLOCK, n_modes)
     max_chunk = max((stop - start for start, stop, _ in layout.chunks), default=0)
     value_bytes = np.dtype(np.float64).itemsize
 
-    def required_bytes(column_count: int, mode_count: int) -> int:
-        """Estimate float64 contraction scratch in bytes for block dimensions."""
-        entries = (
+    def shared_bytes(column_count: int, mode_count: int) -> int:
+        """Float64 eigenvectors, stage-one, and stage-two buffers shared by all workers."""
+        return value_bytes * (
             2 * n_modes * n_modes + layout.pair_i.size * column_count + mode_count * n_modes * column_count
             + n_modes * (column_count + mode_count)
-            + workers * (
-                max_chunk * min(column_count, _STAGE1_COLUMNS) + n_modes * (mode_count + 16 * column_count)
-            )
         )
-        return int(entries * value_bytes)
+
+    def worker_bytes(column_count: int, mode_count: int) -> int:
+        """Float64 scratch held by one running worker."""
+        return value_bytes * (
+            max_chunk * min(column_count, _STAGE1_COLUMNS) + n_modes * (mode_count + 16 * column_count)
+        )
 
     input_bytes = n_modes * n_modes * value_bytes + sum(
         matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes for _, _, matrix in layout.chunks
     )
+    allocation = allocation_bytes()
     budget = min(
-        int(virtual_memory().available * _WORKSPACE_FRACTION),
-        max(_MIN_WORKSPACE_BYTES, _WORKSPACE_MULTIPLIER * input_bytes, required_bytes(1, 1)),
+        int(allocation * _WORKSPACE_FRACTION),
+        max(_MIN_WORKSPACE_BYTES, _WORKSPACE_MULTIPLIER * input_bytes, shared_bytes(1, 1) + worker_bytes(1, 1)),
     )
-    while True:
-        if required_bytes(columns, modes) <= budget:
-            return columns, modes
+    while shared_bytes(columns, modes) + worker_bytes(columns, modes) > budget:
         if columns > 1:
             columns = max(1, columns // 2)
         elif modes > 1:
             modes = max(1, modes // 2)
         else:
-            raise MemoryError("insufficient available memory for pair-first projection workspace")
+            raise MemoryError(
+                f"pair-first projection needs {shared_bytes(1, 1) + worker_bytes(1, 1)} bytes of workspace; "
+                f"budget {budget} bytes ({_WORKSPACE_FRACTION} of the {allocation}-byte allocation)"
+            )
+    concurrent = min(workers, max(1, (budget - shared_bytes(columns, modes)) // worker_bytes(columns, modes)))
+    return columns, modes, int(concurrent)
 
 
 def _plan_tiles(modes: np.ndarray, omega: np.ndarray, physical: np.ndarray, threshold: float) -> np.ndarray:
@@ -292,7 +313,12 @@ def _project(
     if sigma == 0 or not np.any(physical):
         return reduced, counts
     workers = worker_count(n_workers)
-    column_block, mode_block = _block_sizes(layout, workers)
+    column_block, mode_block, concurrent = _block_sizes(layout, workers)
+    if concurrent < workers:
+        _logging.info(
+            "Amorphous pair-first projection: %d of %d requested workers fit the workspace budget", concurrent, workers,
+        )
+        workers = concurrent
     mode_indices = np.flatnonzero(physical)
     blocks = [mode_indices[start:start + mode_block] for start in range(0, mode_indices.size, mode_block)]
     angular_sigma = 2 * np.pi * sigma
@@ -361,7 +387,10 @@ def _project(
 
                 list(pool.map(contract_partners, zip(edges[:-1], edges[1:])))
                 areas = np.cumsum((tiles[:, 4] - tiles[:, 3]) * (tiles[:, 6] - tiles[:, 5]))
-                jobs = min(tiles.shape[0], workers * 4)
+                # A partition fixed by the tile table: each job's partial sums
+                # are added in job order, so the result does not depend on the
+                # worker count. Jobs hold about _REDUCTION_JOB_AREA potentials.
+                jobs = int(np.clip(areas[-1] // _REDUCTION_JOB_AREA, 1, min(tiles.shape[0], _REDUCTION_JOBS)))
                 cuts = np.unique(np.searchsorted(areas, np.linspace(0, areas[-1], jobs + 1)[1:-1]))
 
                 def reduce_tiles(part: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

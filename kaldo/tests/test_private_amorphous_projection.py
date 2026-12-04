@@ -385,12 +385,13 @@ def test_pair_first_spectrum_support(omega, physical, sigma, expected):
 def test_pair_first_workspace_budget_reduces_blocks_and_rejects_impossible_budget(monkeypatch):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
     layout = SimpleNamespace(n_modes=9, pair_i=np.arange(60), chunks=())
-    monkeypatch.setattr(projection, "virtual_memory", lambda: SimpleNamespace(available=20000))
-    columns, modes = projection._block_sizes(layout, 1)
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 20000)
+    columns, modes, concurrent = projection._block_sizes(layout, 1)
     assert columns < min(9, projection._COLUMN_BLOCK)
     assert modes <= min(9, projection._MODE_BLOCK)
-    monkeypatch.setattr(projection, "virtual_memory", lambda: SimpleNamespace(available=1))
-    with pytest.raises(MemoryError):
+    assert concurrent == 1
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 1)
+    with pytest.raises(MemoryError, match="allocation"):
         projection._block_sizes(layout, 1)
 
 
@@ -421,9 +422,9 @@ def test_pair_first_workspace_blocks_follow_problem_size(
 ):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
     layout = _workspace_layout(n_modes, n_entries, n_pairs)
-    monkeypatch.setattr(projection, "virtual_memory", lambda: SimpleNamespace(available=240 * 1024 ** 3))
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 240 * 1024 ** 3)
 
-    assert projection._block_sizes(layout, workers) == expected
+    assert projection._block_sizes(layout, workers) == (*expected, workers)
 
 
 @pytest.mark.parametrize("n_modes", [5760, 18000])
@@ -431,29 +432,30 @@ def test_pair_first_workspace_blocks_follow_problem_size(
 def test_pair_first_workspace_cap_handles_large_sparse_or_zero_ifc(monkeypatch, n_modes, n_entries, n_pairs):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
     layout = _workspace_layout(n_modes, n_entries, n_pairs)
-    monkeypatch.setattr(projection, "virtual_memory", lambda: SimpleNamespace(available=240 * 1024 ** 3))
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 240 * 1024 ** 3)
 
-    columns, modes = projection._block_sizes(layout, 1)
+    columns, modes, _ = projection._block_sizes(layout, 1)
 
     assert 0 < columns < projection._COLUMN_BLOCK
     assert 0 < modes <= projection._MODE_BLOCK
 
 
-def test_pair_first_workspace_soft_cap_does_not_reject_feasible_minimum(monkeypatch):
+def test_pair_first_workspace_blocks_ignore_workers_and_cap_concurrency(monkeypatch):
+    """Worker count never changes the blocks (hence the summation order); it only runs fewer threads."""
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
-    layout = _workspace_layout(5760, 0, 0)
-    workers = 4096
-    minimum_bytes = 8 * (2 * 5760 ** 2 + 3 * 5760 + workers * 17 * 5760)
-    monkeypatch.setattr(
-        projection, "virtual_memory", lambda: SimpleNamespace(available=4 * minimum_bytes),
-    )
-
-    assert projection._block_sizes(layout, workers) == (1, 1)
-    monkeypatch.setattr(
-        projection, "virtual_memory", lambda: SimpleNamespace(available=4 * minimum_bytes - 4),
-    )
+    n_modes = 5760
+    layout = _workspace_layout(n_modes, 0, 0)
+    shared, per_worker = 8 * (2 * n_modes ** 2 + 3 * n_modes), 8 * 17 * n_modes
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 4 * (shared + per_worker))
+    assert projection._block_sizes(layout, 1) == projection._block_sizes(layout, 4096) == (1, 1, 1)
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 4 * (shared + per_worker) - 4)
     with pytest.raises(MemoryError):
-        projection._block_sizes(layout, workers)
+        projection._block_sizes(layout, 1)
+    monkeypatch.setattr(projection, "allocation_bytes", lambda: 240 * 1024 ** 3)
+    columns, modes, one = projection._block_sizes(layout, 1)
+    assert one == 1 and projection._block_sizes(layout, 2) == (columns, modes, 2)
+    capped = projection._block_sizes(layout, 4096)
+    assert capped[:2] == (columns, modes) and 2 <= capped[2] < 4096
 
 
 @pytest.mark.parametrize("workers", [0, -1, 1.5])

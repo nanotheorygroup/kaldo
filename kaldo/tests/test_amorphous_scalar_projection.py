@@ -399,3 +399,30 @@ def test_public_projection_has_working_numpy_fallback(forceconstants, monkeypatc
 
     _assert_reduced(phonons._ps_and_gamma, expected)
     assert projection.call_count == 1
+
+
+def test_scalar_projection_is_bitwise_reproducible_and_independent_of_workers(forceconstants, monkeypatch):
+    """Fixed blocks and a fixed reduction partition: same bits for repeats and for 1, 2, and 8 workers.
+
+    Harmonic inputs are computed once: ``n_workers`` also sets the eigensolver's
+    LAPACK threads, whose rounding is not bitwise reproducible across thread counts.
+    Two-row tiles and a small job area give each mode many tiles and each
+    block many reduction jobs, so job boundaries split modes' sums.
+    """
+    monkeypatch.setattr(_amorphous_projection, "_ROW_BLOCK", 2)
+    monkeypatch.setattr(_amorphous_projection, "_REDUCTION_JOB_AREA", 64)
+    split = Mock(wraps=np.split)
+    monkeypatch.setattr(_amorphous_projection.np, "split", split)
+    phonons = _phonons(forceconstants)
+    inputs = (
+        forceconstants.third, phonons._rescaled_eigenvectors[0], phonons.frequency, phonons.physical_mode,
+        phonons.third_bandwidth, phonons.population.flatten(), 1.0,
+    )
+    results = {
+        (n_workers, repeat): _amorphous_projection.project_scalar(*inputs, n_workers, phonons._broadening_cutoff)
+        for n_workers in (1, 2, 8) for repeat in (0, 1)
+    }
+    assert max(len(call.args[1]) for call in split.call_args_list) >= 16
+    reference = results[(1, 0)]
+    for key, result in results.items():
+        np.testing.assert_array_equal(result, reference, err_msg=f"n_workers={key[0]}, repeat={key[1]}")

@@ -62,21 +62,33 @@ cannot be compared directly with quantum phase-space magnitudes.
 
 The private planner starts with at most 512 columns and 256 initial modes.
 Its estimated scratch budget in bytes is
-`min(0.25*available_memory, max(128 MiB, 8*(CSR_bytes + 8*n**2), minimum_feasible_scratch))`.
-Here `CSR_bytes` counts CSR data, indices, and row pointers, and
-`minimum_feasible_scratch` is the estimate for one column and one mode with
-the requested workers. Columns are reduced first, then mode blocks; a budget
-too small for the minimum raises `MemoryError`.
+`min(0.25*allocation, max(128 MiB, 8*(CSR_bytes + 8*n**2), minimum_feasible_scratch))`.
+Here `allocation` is physical RAM, or the job's cgroup memory limit when that
+is smaller (as under SLURM or in a container); it is fixed for a node and job,
+unlike free memory. `CSR_bytes` counts CSR data, indices, and row pointers,
+and `minimum_feasible_scratch` is the estimate for one column and one mode
+with one worker. Columns are reduced first, then mode blocks; a budget too
+small for the minimum raises `MemoryError`. Block sizes do not depend on
+`n_workers`: when the requested threads' scratch does not fit beside the
+blocks, fewer threads run, and the log says so.
 This bounds estimated projection scratch, not total process RSS. The source
 IFCs remain resident, and IFC loading, CSR packing, and other retained arrays
 can set the peak. No persistent CSR cache is created.
 
 `n_workers=1` remains the default. On this route, larger values use CPU
-threads, and `None` selects the CPU affinity count when available, otherwise
-the CPU count. It uses neither worker processes nor a GPU. BLAS limits are
+threads, and `None` selects the CPUs available to this process (its affinity
+mask when available, otherwise the CPU count). It uses neither worker processes nor a GPU. BLAS limits are
 managed through `threadpoolctl`; these limits are process-global, so
 simultaneous projections in one process can interfere with each other's
 thread limits.
+
+For fixed harmonic inputs, the scalar projection is bitwise reproducible from
+run to run and bitwise independent of `n_workers`: block sizes and the
+reduction partition depend only on the problem and the allocation, and
+partial sums are added in a fixed order. Through `Phonons`, `n_workers` also
+sets the threads of the Gamma eigensolver, whose LAPACK rounding does vary
+with the thread count; results at different `n_workers` therefore agree to
+roundoff, not bitwise.
 
 The first eligible calculation compiles a Numba reducer and can be slower
 for small systems. If the optional acceleration cannot be imported, including
