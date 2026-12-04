@@ -478,7 +478,11 @@ class HarmonicWithQ(Observable, Storable):
                 self.physical_mode[0, :4] = False
             else:
                 self.physical_mode[0, :3] = False
-        if self.n_modes > MIN_N_MODES_TO_STORE:
+        # Small systems keep per-q results in memory, to avoid one folder per q
+        # point. The real Gamma route has a single folder, and Phonons builds a
+        # new instance per property, so it honours disk storage at every size;
+        # otherwise each property would diagonalize again.
+        if self.n_modes > MIN_N_MODES_TO_STORE or (storage != 'memory' and self._is_real_gamma()):
             self.storage = storage
         else:
             self.storage = 'memory'

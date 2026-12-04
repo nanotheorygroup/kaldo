@@ -90,10 +90,13 @@ with its last user. Shared arrays are borrowed: take a copy, for example
 Requesting `frequency` first performs a separate eigenvalue-only solve;
 request `eigenvectors` first when both are needed. Under disk storage
 (`numpy`, `hdf5`, `formatted`), computed results are written to disk rather
-than kept in memory, so nothing holds the eigensystem alive between
-properties: a first run that requests the eigenvectors, the frequencies and
-the participation ratios diagonalizes once for each. Later runs on the same
-folder read all three from disk without diagonalizing.
+than kept in memory. The per-q-point results of this route (eigensystem,
+frequencies, flux operators) are therefore written too, under `single_q/` in
+the cache folder, at every system size: a first run diagonalizes as it would
+under memory storage, and later runs on the same folder, at any temperature,
+read them without diagonalizing. The folder then holds the eigensystem twice,
+`8 n (n + 1)` bytes each, plus six `8 n^2` arrays for the flux operators and
+dynamical-matrix derivatives and one `8 n^2` array per temperature.
 
 ## Reproducibility and eigenvector gauge
 

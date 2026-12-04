@@ -18,6 +18,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from kaldo.conductivity import Conductivity
 from kaldo.controllers import _amorphous_eigensystem
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables.harmonic_with_q import HarmonicWithQ
@@ -535,6 +536,51 @@ def test_phonons_view_the_gamma_eigensystem(forceconstants):
         phonons.frequency[0], np.sign(eigensystem[0, 0]) * np.sqrt(np.abs(eigensystem[0, 0])) / (2 * np.pi),
         rtol=1e-14, atol=0,
     )
+
+
+def _count_solves(monkeypatch) -> dict:
+    """Count eigenvalue-only and full Gamma solves from here on."""
+    counts = {"eigenvalues": 0, "eigensystem": 0}
+    for name, key in (("gamma_eigenvalues", "eigenvalues"), ("gamma_eigensystem", "eigensystem")):
+        def counted(*args, _original=getattr(_amorphous_eigensystem, name), _key=key, **kwargs):
+            counts[_key] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(_amorphous_eigensystem, name, counted)
+    return counts
+
+
+@pytest.mark.parametrize("storage", ["numpy", "hdf5", "formatted"])
+def test_disk_storage_solves_once_and_later_runs_do_not_solve(storage, tmp_path, monkeypatch):
+    """A first run solves as memory storage does; a later run on the folder, at a new temperature, solves nothing.
+
+    The 96-mode fixture is below the size at which per-q results were previously written to disk, so every
+    property used to diagonalize again (nine solves for this sequence).
+    """
+    monkeypatch.chdir(tmp_path)  # hdf5 storage writes its file beside the folder's first component.
+    forceconstants = ForceConstants.from_folder(
+        folder=str(_FIXTURE), format="numpy", supercell=(1, 1, 1), is_acoustic_sum=True, only_second=True,
+    )
+    counts = _count_solves(monkeypatch)
+    names = ("frequency", "eigenvectors", "participation_ratio", "velocity", "heat_capacity")
+
+    def run(temperature: float) -> dict:
+        phonons = Phonons(forceconstants=forceconstants, kpts=(1, 1, 1), temperature=temperature,
+                          storage=storage, folder="ald")
+        values = {name: np.array(getattr(phonons, name)) for name in names}
+        values["conductivity"] = np.array(Conductivity(
+            phonons=phonons, method="qhgk", diffusivity_bandwidth=0.1, storage=storage).conductivity)
+        return values
+
+    first = run(300.0)
+    assert counts == {"eigenvalues": 1, "eigensystem": 1}
+    assert shared_gamma_eigensystem(forceconstants.second) is None  # Nothing in memory serves the later run.
+    counts.update(eigenvalues=0, eigensystem=0)
+    later = run(400.0)
+    assert counts == {"eigenvalues": 0, "eigensystem": 0}
+    for name in ("frequency", "eigenvectors", "participation_ratio", "velocity"):
+        np.testing.assert_array_equal(later[name], first[name], err_msg=name)
+    assert not np.allclose(later["heat_capacity"], first["heat_capacity"], rtol=1e-6, atol=0)  # 400 K was used.
 
 
 @pytest.mark.parametrize("block", [1, 7, 96, 500])
