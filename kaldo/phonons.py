@@ -38,6 +38,7 @@ logging = get_logger()
 # Constants
 GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
 THZ_TO_MEV = units.J * units._hbar * 2 * np.pi * 1e15
+_SPARSE_LABEL = '<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>'
 
 
 def _get_ir_kgrid_data(atoms, kpts, grid_type='C'):
@@ -1400,7 +1401,7 @@ class Phonons(Storable):
         ps_gamma_and_gamma_tensor = self._select_algorithm_for_phase_space_and_gamma(is_gamma_tensor_enabled=True)
         return ps_gamma_and_gamma_tensor
 
-    @lazy_property(label='<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>')
+    @lazy_property(label=_SPARSE_LABEL)
     def _sparse_phase_and_potential(self):
         """
         Calculate both sparse phase and potential tensors for anharmonic interactions.
@@ -1409,12 +1410,35 @@ class Phonons(Storable):
         -------
         tuple : (sparse_phase, sparse_potential)
             Both sparse tensor data structures
+
+        Raises
+        ------
+        ValueError
+            If the IFC3 contains NaN or infinite values.
         """
-        # Calculate from scratch
+        self.forceconstants.third.check_finite()
         if self._is_amorphous:
             return self._project_amorphous()
         else:
             return self._project_crystal()
+
+    def _load_sparse_projection(self):
+        """Return an existing ``(sparse_phase, sparse_potential)``, or None; never project.
+
+        Looks in memory under ``storage='memory'`` and in this object's cache
+        folder otherwise, at the width, shape, kernel, and q-symmetry of
+        ``_sparse_phase_and_potential``'s label. Disk-backed lazy properties
+        are not kept in memory, so the caller uses the returned value rather
+        than reading the property again.
+        """
+        store_format = self._store_formats.get('_sparse_phase_and_potential', 'numpy') \
+            if self.storage == 'formatted' else self.storage
+        try:
+            return self._load_property(
+                '_sparse_phase_and_potential', self.get_folder_from_label(_SPARSE_LABEL), format=store_format,
+            )
+        except (FileNotFoundError, OSError, KeyError):
+            return None
 
     @staticmethod
     def _sparse_tensor_to_numpy(sparse_tensor):
@@ -1780,20 +1804,29 @@ class Phonons(Storable):
         # by scaling the potential with the matching factor.
         hbar_factor = CLASSICAL_HBAR_SCALE if self.is_classic else 1
 
-        if (
-            self._is_amorphous and not is_gamma_tensor_enabled
-            and not self.is_balanced and self.broadening_shape == "gauss"
-        ):
-            ps_and_gamma = _amorphous_projection._try_project(
-                self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
-                self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
-            )
-            if ps_and_gamma is not None:
-                return ps_and_gamma
+        # Dispatch order: a compatible reduced result was already tried by the
+        # caller; an existing sparse projection is reweighted; an eligible
+        # scalar request streams; everything else uses the sparse projector.
+        # The rescaled eigenvectors (an n^2 copy) are built only for streaming.
+        sparse_projection = None
+        if self._is_amorphous and not is_gamma_tensor_enabled:
+            sparse_projection = self._load_sparse_projection()
+            if sparse_projection is None and _amorphous_projection.is_eligible(
+                self.forceconstants.third, self.eigenvectors[0], self.frequency, self.physical_mode,
+                self.third_bandwidth, population_flat, self.broadening_shape, self.is_balanced,
+            ):
+                self.forceconstants.third.check_finite()
+                return _amorphous_projection.project_scalar(
+                    self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
+                    self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
+                )
+        if sparse_projection is None:
+            sparse_projection = self._sparse_phase_and_potential
+        sparse_phase, sparse_potential = sparse_projection
 
         ps_and_gamma = aha.calculate_ps_and_gamma(
-            self.sparse_phase,
-            self.sparse_potential,
+            sparse_phase,
+            sparse_potential,
             population_flat,
             self.is_balanced,
             self.n_phonons,

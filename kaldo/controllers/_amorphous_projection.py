@@ -1,7 +1,9 @@
 """Private float64 pair-first Gamma projection for scalar Gaussian results.
 
-No permutation symmetry is assumed. Unsupported public options stay on the
-compatible projector; this module does not change its sparse output contract.
+No permutation symmetry is assumed. ``Phonons`` asks :func:`is_eligible`
+before any work and calls :func:`project_scalar` only for eligible requests;
+other requests stay on the established projector. After eligibility every
+failure raises. This module does not change the sparse output contract.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -31,21 +33,30 @@ _WORKSPACE_MULTIPLIER = 8
 _MIN_WORKSPACE_BYTES = 128 * 1024 ** 2
 
 
-def _try_project(
+def is_eligible(
     third: _ThirdOrder, eigenvectors: np.ndarray, frequency: np.ndarray, physical: np.ndarray,
-    sigma: float | None, population: np.ndarray, hbar_factor: float, n_workers: int | None,
-) -> np.ndarray | None:
-    """Return scalar ``(n,2)`` phase space/THz or retain legacy dispatch.
+    sigma: float | None, population: np.ndarray, broadening_shape: str, is_balanced: bool,
+) -> bool:
+    """Decide, before any work, whether :func:`project_scalar` supports a request.
 
-    Source IFC3 is in eV/Angstrom^3. Float64 mass-rescaled eigenvectors
-    ``(n,n)`` have inverse square-root atomic-mass units, frequency ``(1,n)``
-    and Gaussian width are in THz, and the boolean physical mask has ``n``
-    entries. Population ``(n,)`` is dimensionless with the package's hbar
-    compensation passed separately. Packing never changes source buffers.
+    Eligibility describes capability only: Gaussian broadening, unbalanced
+    occupations, float64 IFC3 stored as ``numpy.ndarray`` or ``sparse.COO``
+    with zero fill, real float64 eigenvectors ``(n,n)`` before mass
+    rescaling, float64 frequency ``(1,n)`` in THz sorted ascending and
+    positive on the boolean physical mask ``(n,)``, a scalar width in THz
+    whose cutoff is finite, and finite float64 population ``(n,)`` on
+    physical modes. Ineligible requests use the established projector.
+    Non-finite IFC3 is defective input, not a reason to change route: the
+    caller rejects it on every route with
+    :meth:`~kaldo.observables.thirdorder.ThirdOrder.check_finite`.
     """
+    if broadening_shape != "gauss" or is_balanced:
+        return False
     value = third.value
     if type(value) not in (np.ndarray, _COO) or value.dtype != np.float64:
-        return None
+        return False
+    if type(value) is _COO and value.fill_value != 0:
+        return False
     if (
         any(type(array) is not np.ndarray for array in (eigenvectors, frequency, physical, population))
         or eigenvectors.dtype != np.float64 or frequency.dtype != np.float64
@@ -54,23 +65,43 @@ def _try_project(
         or frequency.shape != (1, eigenvectors.shape[0])
         or physical.size != eigenvectors.shape[0] or population.shape != (eigenvectors.shape[0],)
     ):
-        return None
-    omega = 2 * np.pi * frequency.reshape(-1)
+        return False
     physical = physical.reshape(-1)
-    if (
-        not _is_eligible(omega, physical, sigma) or not np.all(np.isfinite(eigenvectors))
-        or not np.all(np.isfinite(population[physical]))
-    ):
-        return None
+    return (
+        _spectrum_supported(2 * np.pi * frequency.reshape(-1), physical, sigma)
+        and _all_finite(eigenvectors) and bool(np.all(np.isfinite(population[physical])))
+    )
+
+
+def project_scalar(
+    third: _ThirdOrder, eigenvectors: np.ndarray, frequency: np.ndarray, physical: np.ndarray,
+    sigma: float, population: np.ndarray, hbar_factor: float, n_workers: int | None,
+) -> np.ndarray:
+    """Return scalar ``(n,2)`` phase space and linewidth in THz for an eligible request.
+
+    Call only after :func:`is_eligible` accepted the request. Source IFC3 is
+    in eV/Angstrom^3 and is never modified. ``eigenvectors`` are the float64
+    ``(n,n)`` mass-rescaled eigenvectors (inverse square-root atomic-mass
+    units); the other arguments are those given to :func:`is_eligible`, and
+    ``hbar_factor`` is the package's classical hbar compensation. Every
+    failure raises; nothing falls back to another route.
+    """
+    value = third.value
+    if type(value) not in (np.ndarray, _COO) or value.dtype != np.float64:
+        raise TypeError("pair-first projection requires float64 IFC3 as numpy.ndarray or sparse.COO")
+    omega = 2 * np.pi * np.asarray(frequency).reshape(-1)
     _logging.info("Projection started (amorphous pair-first)")
-    try:
-        layout = pack_gamma_pairs(third)
-    except (TypeError, ValueError):
-        return None
+    layout = pack_gamma_pairs(third)
+    physical = np.asarray(physical).reshape(-1)
     return _project(layout, eigenvectors, omega, physical, sigma, population, hbar_factor, n_workers)[0]
 
 
-def _is_eligible(omega: np.ndarray, physical: np.ndarray, sigma: float) -> bool:
+def _all_finite(array: np.ndarray, rows: int = 1024) -> bool:
+    """Check a 2-D array for NaN and infinity with at most ``rows`` rows of boolean scratch."""
+    return all(np.isfinite(array[start:start + rows]).all() for start in range(0, array.shape[0], rows))
+
+
+def _spectrum_supported(omega: np.ndarray, physical: np.ndarray, sigma: float) -> bool:
     """Check sorted angular frequencies ``(n,)`` in rad/ps and width in THz.
 
     ``physical`` is the dimensionless boolean ``(n,)`` physical-mode mask.
@@ -230,7 +261,7 @@ def _project(
     Concurrent projections can therefore interfere with each other's limits.
     """
     n_modes = layout.n_modes
-    if not _is_eligible(omega, physical, sigma):
+    if not _spectrum_supported(omega, physical, sigma):
         raise ValueError("pair-first projection requires sorted finite positive physical frequencies")
     sigma = float(sigma)
     if (

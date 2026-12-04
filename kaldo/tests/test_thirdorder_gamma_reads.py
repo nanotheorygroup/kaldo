@@ -1,7 +1,9 @@
-"""Gamma-point reads of stored IFC3: ``ThirdOrder.gamma_entries`` and ``gamma_slab``.
+"""Reads of stored IFC3 used before and during projection.
 
-Both must reproduce :meth:`ThirdOrder.gamma_contracted_value`, the tensor a
-Gamma-only calculation consumes, for every supported storage form.
+``ThirdOrder.gamma_entries`` and ``gamma_slab`` must reproduce
+:meth:`ThirdOrder.gamma_contracted_value`, the tensor a Gamma-only
+calculation consumes, for every supported storage form.
+``ThirdOrder.check_finite`` must find any NaN or infinity without densifying.
 """
 import ast
 import tracemalloc
@@ -144,6 +146,41 @@ def test_gamma_slab_rejects_sparse_storage_and_out_of_range_partner(case):
     partner_j = {"sparse": 0, "below": -1, "above": _N_MODES}[case]
     with pytest.raises(TypeError if case == "sparse" else ValueError):
         third.gamma_slab(partner_j)
+
+
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("layout", ["sparse", "sparse-fill", "rank3-C", "rank3-Fortran", "rank3-strided", "rank8"])
+def test_check_finite_finds_any_non_finite_value(monkeypatch, layout, bad_value):
+    """One bad value is found in every storage, also when blocks are smaller than the tensor."""
+    monkeypatch.setattr("kaldo.observables.thirdorder._FINITE_CHECK_ENTRIES", 7)
+    values = _random_rank8()
+    if layout.startswith("sparse"):
+        source = COO.from_numpy(values)
+    else:
+        source = _dense_storage(values, layout if layout != "rank8" else "rank8-Fortran")
+    _third(source).check_finite()
+    if layout == "sparse":
+        source.data[-1] = bad_value
+    elif layout == "sparse-fill":
+        source = COO(source.coords, source.data, shape=source.shape, fill_value=bad_value)
+    else:
+        source[(-1,) * source.ndim] = bad_value
+    with pytest.raises(ValueError, match="NaN or infinite"):
+        _third(source).check_finite()
+
+
+def test_check_finite_does_not_densify_sparse_storage():
+    """Boolean scratch is bounded by one block, far below the dense tensor."""
+    shape = (40, 3, 1, 40, 3, 1, 40, 3)
+    source = COO(np.zeros((8, 1), dtype=np.int64), np.ones(1), shape=shape)
+    third = _third(source, n_atoms=40, n_translations=1)
+    tracemalloc.start()
+    try:
+        third.check_finite()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < np.prod(shape) * np.dtype(np.float64).itemsize // 1000
 
 
 def test_controllers_import_no_private_name_from_observables():

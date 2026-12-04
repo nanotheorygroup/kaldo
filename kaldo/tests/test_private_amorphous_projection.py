@@ -375,9 +375,9 @@ def test_pair_first_cutoff_selects_inside_but_excludes_boundary_and_outside(monk
     ([1, 2, 3], [True, True, True], 0.0, True),
     ([1, 2, 3], [True, True, True], None, False),
 ])
-def test_pair_first_frequency_eligibility(omega, physical, sigma, expected):
+def test_pair_first_spectrum_support(omega, physical, sigma, expected):
     projection = importlib.import_module("kaldo.controllers._amorphous_projection")
-    assert projection._is_eligible(np.array(omega), np.array(physical), sigma) == expected
+    assert projection._spectrum_supported(np.array(omega), np.array(physical), sigma) == expected
 
 
 def test_pair_first_workspace_budget_reduces_blocks_and_rejects_impossible_budget(monkeypatch):

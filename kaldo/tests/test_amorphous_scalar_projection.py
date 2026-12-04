@@ -183,12 +183,50 @@ def test_explicit_sparse_outputs_and_cache_survive_fast_scalar(forceconstants, m
     _assert_reduced(fresh._ps_and_gamma, scalar)
 
 
+def _forbid_new_projection(monkeypatch) -> None:
+    """Make packing, eigenvector rescaling, and both projectors raise if called."""
+    forbidden = Mock(side_effect=AssertionError("new projection despite a compatible sparse projection"))
+    monkeypatch.setattr(_amorphous_projection, "pack_gamma_pairs", forbidden)
+    monkeypatch.setattr(_amorphous_projection, "_project", forbidden)
+    monkeypatch.setattr(Phonons, "_project_amorphous", forbidden)
+    monkeypatch.setattr(Phonons, "_rescaled_eigenvectors", property(forbidden))
+
+
+@pytest.mark.parametrize("storage,is_classic", [("memory", False), ("formatted", False), ("formatted", True)])
+def test_compatible_sparse_projection_is_reweighted_before_streaming(
+    forceconstants, monkeypatch, tmp_path, storage, is_classic,
+):
+    """A sparse projection at the same width and shape serves any temperature and statistics.
+
+    In memory the projection precedes the first scalar request on one object;
+    on disk (default storage) a fresh object at another temperature finds it.
+    """
+    monkeypatch.chdir(tmp_path)
+    source = _phonons(forceconstants, storage=storage, folder="cache")
+    phases, potentials = source.sparse_phase, source.sparse_potential
+    if storage == "memory":
+        target = source
+    else:
+        target = _phonons(forceconstants, storage=storage, folder="cache", temperature=600.0, is_classic=is_classic)
+    expected = anharmonic.calculate_ps_and_gamma(
+        phases, potentials, target.population.flatten(), False, target.n_phonons, True, False,
+        CLASSICAL_HBAR_SCALE if is_classic else 1,
+    )
+    _forbid_new_projection(monkeypatch)
+    load = Mock(wraps=target._load_property)
+    monkeypatch.setattr(target, "_load_property", load)
+
+    np.testing.assert_array_equal(target._ps_and_gamma, expected)
+    reads = [call for call in load.call_args_list if call.args[0] == "_sparse_phase_and_potential"]
+    assert len(reads) == 1
+
+
 @pytest.mark.parametrize("case", [
     "triangle", "lorentz", "balanced", "tensor", "none_width", "negative_width", "array_width", "huge_width",
     "unsorted", "nan_frequency", "infinite_frequency", "zero_physical", "negative_physical",
     "float32_frequency", "float32_eigenvectors", "complex_eigenvectors", "nan_eigenvectors",
     "nan_population", "float32_population", "float32_source", "complex_source", "integer_source",
-    "nan_source", "masked_source",
+    "masked_source",
 ])
 def test_unsupported_scalar_cases_keep_legacy_values_or_errors(forceconstants, monkeypatch, case):
     phonons = _phonons(forceconstants)
@@ -216,12 +254,11 @@ def test_unsupported_scalar_cases_keep_legacy_values_or_errors(forceconstants, m
         phonons._lazy__frequency = frequency
     elif case == "float32_frequency":
         phonons._lazy__frequency = phonons.frequency.astype(np.float32)
-    elif case == "float32_eigenvectors":
-        eigenvectors = phonons._rescaled_eigenvectors.astype(np.float32)
-        monkeypatch.setattr(Phonons, "_rescaled_eigenvectors", property(lambda self: eigenvectors))
-    elif case in ("complex_eigenvectors", "nan_eigenvectors"):
-        eigensystem = phonons._eigensystem.astype(complex if case == "complex_eigenvectors" else float)
-        eigensystem[0, 2, 10] = 1j if case == "complex_eigenvectors" else np.nan
+    elif case.endswith("eigenvectors"):
+        dtype = {"float32_eigenvectors": np.float32, "complex_eigenvectors": complex, "nan_eigenvectors": float}[case]
+        eigensystem = phonons._eigensystem.astype(dtype)
+        if case != "float32_eigenvectors":
+            eigensystem[0, 2, 10] = 1j if case == "complex_eigenvectors" else np.nan
         phonons._lazy___eigensystem = eigensystem
     elif case in ("nan_population", "float32_population"):
         population = phonons.population.astype(np.float32 if case == "float32_population" else float)
@@ -234,9 +271,6 @@ def test_unsupported_scalar_cases_keep_legacy_values_or_errors(forceconstants, m
             source = source.astype({
                 "float32_source": np.float32, "complex_source": complex, "integer_source": np.int64,
             }[case])
-        elif case == "nan_source":
-            source = source.copy()
-            source.data[0] = np.nan
         else:
             source = np.ma.array(source.todense(), mask=False)
         monkeypatch.setattr(forceconstants.third, "value", source)
@@ -259,8 +293,7 @@ def test_unsupported_scalar_cases_keep_legacy_values_or_errors(forceconstants, m
         _assert_reduced(phonons._select_algorithm_for_phase_space_and_gamma(tensor), expected)
     assert legacy.call_count == 1
     assert not projection.called
-    if case != "nan_source":
-        assert not packing.called
+    assert not packing.called
 
 
 @pytest.mark.parametrize("is_dense", [False, True])
@@ -278,15 +311,15 @@ def test_float64_source_representations_stay_eligible(forceconstants, monkeypatc
 
 
 @pytest.mark.parametrize("error_type", [TypeError, ValueError])
-def test_unsupported_packing_falls_back(forceconstants, monkeypatch, error_type):
+def test_packing_errors_after_eligibility_propagate_without_fallback(forceconstants, monkeypatch, error_type):
     phonons = _phonons(forceconstants)
-    expected = _legacy_result(phonons)
     monkeypatch.setattr(_amorphous_projection, "pack_gamma_pairs", Mock(side_effect=error_type("packing")))
-    projection = Mock(side_effect=AssertionError("unsupported pair projection"))
-    monkeypatch.setattr(_amorphous_projection, "_project", projection)
+    legacy = Mock(side_effect=AssertionError("fallback after eligibility"))
+    monkeypatch.setattr(Phonons, "_project_amorphous", legacy)
 
-    _assert_reduced(phonons._ps_and_gamma, expected)
-    assert not projection.called
+    with pytest.raises(error_type, match="packing"):
+        phonons._ps_and_gamma
+    assert not legacy.called
 
 
 @pytest.mark.parametrize("stage", ["packing", "projection"])

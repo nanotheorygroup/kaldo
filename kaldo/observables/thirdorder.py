@@ -34,6 +34,9 @@ THIRD_ORDER_FILE_SPARSE = 'third.npz'
 THIRD_ORDER_FILE = 'third.npy'
 
 _IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
+_FINITE_CHECK_ENTRIES = 8_000_000
+
+
 def _ifc3_source_digest(source_value):
     """Content digest of the raw IFC3 tensor, for interpolation caching.
 
@@ -228,6 +231,26 @@ class ThirdOrder(ForceConstant):
         rank8 = _rank8_ifc3(np.asarray(self.value), len(self.atoms), self.n_translations)
         slab = rank8[:, :, :, partner_j // 3, partner_j % 3, :, :, :].sum(axis=(2, 3), dtype=np.float64)
         return slab.reshape(n_modes, n_modes)
+
+    def check_finite(self) -> None:
+        """Raise ``ValueError`` if any IFC3 value is NaN or infinite.
+
+        Non-finite force constants are defective input, not an unsupported
+        option, so every projection rejects them before any work. Sparse
+        storage is checked through its fill value and stored entries, never
+        densified. Values are read in blocks along the first axis, so the
+        boolean scratch stays near ``_FINITE_CHECK_ENTRIES`` bytes (more only
+        when a single first-axis row is larger).
+        """
+        value = self.value
+        if isinstance(value, COO):
+            if not np.isfinite(value.fill_value):
+                raise ValueError("third-order IFC contains NaN or infinite values")
+            value = value.data
+        value = np.asarray(value)
+        rows = max(1, _FINITE_CHECK_ENTRIES * value.shape[0] // max(1, value.size))
+        if not all(np.isfinite(value[start:start + rows]).all() for start in range(0, value.shape[0], rows)):
+            raise ValueError("third-order IFC contains NaN or infinite values")
 
     def get_interpolation(self, mode="auto"):
         """Compile IFC3 for the requested real-space interpolation rule.

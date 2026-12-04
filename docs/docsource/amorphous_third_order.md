@@ -17,13 +17,17 @@ statistics are supported. It requires a finite, nonnegative scalar
 frequencies on physical modes. A zero width or empty physical selection
 returns zeros.
 
-The source IFC3 must be a finite real float64 NumPy array or zero-filled
-`sparse.COO`, with the supported rank-three or rank-eight shape. Eigenvectors,
-frequencies, and populations must use the supported real float64 NumPy
-representations; eigenvectors and physical populations must be finite.
-Other broadening shapes, balanced or collision-tensor calculations,
-unsupported array types or shapes, and non-float64 inputs retain their
-previous projection behavior. The crystal route is unchanged.
+The source IFC3 must be a real float64 NumPy array or zero-filled
+`sparse.COO`. Eigenvectors, frequencies, and populations must use the
+supported real float64 NumPy representations; eigenvectors and physical
+populations must be finite. Eligibility is decided before any work. Other
+broadening shapes, balanced or collision-tensor calculations, unsupported
+array types, and non-float64 inputs use the established projector. Once a
+request is eligible, every error is raised; none reroutes the calculation.
+
+IFC3 containing NaN or infinite values is defective input rather than an
+unsupported option: every projection route, crystal included, raises
+`ValueError` before projecting it.
 
 ## Contraction, shapes, and units
 
@@ -91,8 +95,11 @@ Existing reduced results therefore load before projection is attempted.
 Eligible scalar calculations no longer implicitly populate the per-triplet
 sparse cache. Explicit `sparse_phase` and `sparse_potential` requests retain
 their TensorFlow sparse types, persistence formats, and loading behavior.
-Temperature or statistics sweeps without cached reduced results may repack
-and reproject rather than cheaply reweighting a retained sparse projection.
+When no reduced result exists, an existing sparse projection at the same
+width, broadening shape and kernel (in memory, or on disk under any disk
+storage) is reweighted for the requested temperature and statistics before
+streaming is considered. A temperature sweep therefore projects only once if
+`sparse_phase` is requested first; otherwise each temperature streams anew.
 
 ## Reproducing timings
 
