@@ -432,7 +432,9 @@ class Phonons(Storable):
         ``'triangle'`` (whose support ends at one width). A 2-width cut
         discards 0.47% of a Gaussian's weight but 15.6% of a Lorentzian's, so
         Lorentzian results should be checked for convergence in this cutoff.
-        A non-default value gets its own cache folder.
+        A non-default value gets its own ``Phonons`` and ``Conductivity``
+        cache folders; ``projection_output_dir`` checkpoints are not
+        separated by it.
         Default: ``None``
     broadening_kernel : string
         Chooses how the adaptive σ of the energy-conservation δ is computed
@@ -530,6 +532,8 @@ class Phonons(Storable):
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
+        Checkpoints are keyed by the force constants only: use a separate
+        directory for each width, broadening shape, cutoff, and kernel.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.

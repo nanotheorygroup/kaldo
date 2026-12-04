@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from kaldo.conductivity import Conductivity
 from kaldo.controllers import _amorphous_projection
 from kaldo.forceconstants import ForceConstants
 from kaldo.phonons import Phonons
@@ -127,3 +128,18 @@ def test_sparse_cache_at_one_cutoff_is_not_reused_at_another(amorphous_forcecons
     monkeypatch.setattr(second, "_project_amorphous", projection)
     second.sparse_phase
     assert projection.call_count == 1
+
+
+def test_conductivity_cache_at_one_cutoff_is_not_reused_at_another(amorphous_forceconstants, monkeypatch, tmp_path):
+    """A conductivity stored at the default cutoff must not be returned for another cutoff."""
+    monkeypatch.chdir(tmp_path)
+
+    def conductivity(storage: str, **options) -> np.ndarray:
+        phonons = _phonons(amorphous_forceconstants, "amorphous", storage=storage, folder="cache", **options)
+        return Conductivity(phonons=phonons, method="qhgk", storage=storage).conductivity.sum(axis=0)
+
+    conductivity("numpy")
+    cached = conductivity("numpy", broadening_cutoff=0.5)
+    fresh = conductivity("memory", broadening_cutoff=0.5)
+    np.testing.assert_allclose(cached, fresh, rtol=1e-12, atol=1e-12)
+    assert not np.allclose(fresh, conductivity("memory"), rtol=1e-3)
