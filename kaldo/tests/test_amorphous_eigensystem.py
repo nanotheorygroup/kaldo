@@ -5,11 +5,16 @@ assembled by the historical Fourier plan, and the historical TensorFlow route
 reached by a non-binding ``distance_threshold``. Eigenvalues are in (rad/ps)^2.
 """
 
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 import tracemalloc
 
 from ase import Atoms
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 
@@ -203,7 +208,7 @@ def _solve(forceconstants, monkeypatch, backend, driver, n_workers=2):
     if backend == "MKL" and _REAL_MKL is None:
         pytest.skip("MKL is not installed")
     with monkeypatch.context() as patch:
-        patch.setattr(_amorphous_eigensystem._MKL, "load", lambda: _REAL_MKL if backend == "MKL" else None)
+        patch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, backend.lower())
         patch.setattr(
             _amorphous_eigensystem, "_select_driver",
             lambda n, vectors, lp64, resident_bytes=0: driver if vectors else "evd",
@@ -233,6 +238,127 @@ def test_column_sign_convention_takes_the_first_largest_component():
     np.testing.assert_array_equal(vectors, [[-1.0, 3.0, 2.0], [2.0, -3.0, -2.0], [-0.5, 0.0, 1.0]])
 
 
+_MAPPED_LIBRARIES = """
+import sys
+import numpy as np
+from kaldo.forceconstants import ForceConstants
+from kaldo.controllers import _amorphous_eigensystem
+second = ForceConstants.from_folder(folder=sys.argv[1], format="numpy", supercell=(1, 1, 1),
+                                    is_acoustic_sum=True, only_second=True).second
+_amorphous_eigensystem.gamma_eigensystem(second, n_workers=1)
+print(sorted({line.split()[-1].rsplit("/", 1)[-1] for line in open("/proc/self/maps")
+              if "mkl" in line or "iomp5" in line}))
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/maps")
+@pytest.mark.parametrize("choice", ["scipy", "auto"])
+def test_backend_variable_controls_which_runtime_is_loaded(choice):
+    """``scipy`` never maps MKL or Intel OpenMP into the process; ``auto`` maps MKL when it is installed."""
+    environment = dict(os.environ, **{_amorphous_eigensystem.BACKEND_VARIABLE: choice})
+    completed = subprocess.run(
+        [sys.executable, "-c", _MAPPED_LIBRARIES, str(_FIXTURE)], env=environment, capture_output=True,
+        text=True, check=True, cwd=Path(__file__).resolve().parents[2],
+    )
+    mapped = completed.stdout.strip().splitlines()[-1]
+    if choice == "scipy":
+        assert mapped == "[]"
+    elif _REAL_MKL is not None:
+        assert "libmkl_rt" in mapped
+
+
+@pytest.fixture
+def without_mkl(monkeypatch):
+    """Make oneMKL appear not installed."""
+    monkeypatch.setattr(_amorphous_eigensystem._MKL, "_instance", None)
+    monkeypatch.setattr(_amorphous_eigensystem._MKL, "_failed", True)
+
+
+def test_required_mkl_that_cannot_be_loaded_raises(forceconstants, monkeypatch, without_mkl):
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, "mkl")
+    with pytest.raises(ImportError, match="KALDO_GAMMA_LAPACK=mkl"):
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+
+
+@pytest.mark.parametrize("value", ["openblas", "MKL64", "1"])
+def test_unknown_backend_value_raises(forceconstants, monkeypatch, value):
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, value)
+    with pytest.raises(ValueError, match="auto, scipy, mkl"):
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", " Auto "])
+def test_auto_falls_back_to_scipy_without_mkl(forceconstants, reference, monkeypatch, without_mkl, value):
+    if value is None:
+        monkeypatch.delenv(_amorphous_eigensystem.BACKEND_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, value)
+    calls = []
+    scipy_solve = _amorphous_eigensystem._scipy_solve
+    monkeypatch.setattr(
+        _amorphous_eigensystem, "_scipy_solve", lambda *args: calls.append(args[3]) or scipy_solve(*args),
+    )
+    _assert_eigensystem(_amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=2), *reference)
+    assert calls == ["evd"]
+
+
+def _thread_settings():
+    import numba
+    from threadpoolctl import threadpool_info
+
+    settings = [numba.get_num_threads()] + sorted(
+        (pool["internal_api"], pool["num_threads"]) for pool in threadpool_info()
+    )
+    if _REAL_MKL is not None:
+        settings.append(_REAL_MKL.library.MKL_Get_Max_Threads())
+    return settings
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("backend", ["SciPy", "MKL"])
+def test_native_thread_settings_are_restored(forceconstants, monkeypatch, backend, fails):
+    if backend == "MKL" and _REAL_MKL is None:
+        pytest.skip("MKL is not installed")
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, backend.lower())
+    if fails:
+        monkeypatch.setattr(_amorphous_eigensystem, "_transpose_square", Mock(side_effect=RuntimeError("late")))
+    before = _thread_settings()
+    if fails:
+        with pytest.raises(RuntimeError, match="late"):
+            _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=3)
+    else:
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=3)
+    assert _thread_settings() == before
+
+
+def test_scipy_lapack_failure_propagates(forceconstants, monkeypatch):
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, "scipy")
+    dsyevd = _amorphous_eigensystem.lapack.dsyevd
+    monkeypatch.setattr(
+        _amorphous_eigensystem.lapack, "dsyevd", lambda *args, **kwargs: (*dsyevd(*args, **kwargs)[:2], 7),
+    )
+    with pytest.raises(np.linalg.LinAlgError, match="dsyevd failed with info=7"):
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+
+
+@pytest.mark.parametrize("driver", ["evd", "evr"])
+def test_mkl_lapack_failure_propagates(forceconstants, monkeypatch, driver):
+    """A nonzero ``info`` from MKL raises instead of returning the unfinished buffer."""
+    def failing(*args):
+        args[-1]._obj.value = 3
+
+    library = SimpleNamespace(
+        dsyevd_64=failing, dsyevr_64=failing, MKL_Set_Num_Threads_Local=Mock(return_value=0),
+    )
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, "mkl")
+    monkeypatch.setattr(_amorphous_eigensystem._MKL, "_instance", _amorphous_eigensystem._MKL(library))
+    monkeypatch.setattr(
+        _amorphous_eigensystem, "_select_driver", lambda n, vectors, lp64, resident_bytes=0: driver,
+    )
+    with pytest.raises(np.linalg.LinAlgError, match=f"MKL dsy{driver} failed with info=3"):
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+
+
 def test_failed_workspace_allocation_raises_without_switching_driver(forceconstants, monkeypatch):
     calls = []
 
@@ -240,7 +366,7 @@ def test_failed_workspace_allocation_raises_without_switching_driver(forceconsta
         calls.append(driver)
         raise MemoryError
 
-    monkeypatch.setattr(_amorphous_eigensystem._MKL, "load", lambda: None)
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, "scipy")
     monkeypatch.setattr(_amorphous_eigensystem, "_scipy_solve", failing_solve)
     with pytest.raises(MemoryError, match=r"SciPy dsyevd for n=96 .* bytes .* allocation budget \d+ bytes"):
         _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)

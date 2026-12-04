@@ -3,8 +3,10 @@
 The amorphous Gamma dynamical matrix is real, so it is assembled once from the
 IFC2 source directly into the output buffer and diagonalized in place with a
 multithreaded LAPACK divide-and-conquer driver, or with MRRR when the 2n^2
-divide-and-conquer workspace does not fit in memory. ILP64 oneMKL is used when
-it can be loaded, otherwise SciPy's LAPACK. Only the lower triangle in C order
+divide-and-conquer workspace does not fit in the allocation. The environment
+variable ``KALDO_GAMMA_LAPACK`` selects the backend: ``auto`` (default) uses
+ILP64 oneMKL when it can be loaded and SciPy's LAPACK otherwise, ``scipy``
+never loads MKL, and ``mkl`` requires it. Only the lower triangle in C order
 is read, matching the historical TensorFlow solver for finite-difference IFCs
 that are not exactly symmetric.
 """
@@ -32,6 +34,8 @@ _TILE = 64
 _ALLOCATION_FRACTION = 0.9
 _ALIGNMENT = 64
 _PR_BLOCK = 256
+BACKEND_VARIABLE = "KALDO_GAMMA_LAPACK"
+_BACKENDS = ("auto", "scipy", "mkl")
 
 
 def is_eligible(second, distance_threshold, is_nac) -> bool:
@@ -275,6 +279,34 @@ def _select_driver(n, vectors, lp64, resident_bytes=0):
     return "evd" if resident_bytes + _workspace_bytes(n, vectors, "evd") <= budget else "evr"
 
 
+def _load_backend():
+    """Return the loaded MKL wrapper, or None for SciPy, as ``KALDO_GAMMA_LAPACK`` requests.
+
+    The variable is read at every solve. Unset or empty means ``auto``.
+
+    Raises
+    ------
+    ValueError
+        If the variable has a value other than ``auto``, ``scipy`` or ``mkl``.
+    ImportError
+        If ``mkl`` is requested and oneMKL cannot be loaded.
+    """
+    choice = os.environ.get(BACKEND_VARIABLE, "").strip().lower() or "auto"
+    if choice not in _BACKENDS:
+        raise ValueError(
+            f"{BACKEND_VARIABLE}={os.environ[BACKEND_VARIABLE]!r} is not one of {', '.join(_BACKENDS)}"
+        )
+    if choice == "scipy":
+        return None
+    mkl = _MKL.load()
+    if mkl is None and choice == "mkl":
+        raise ImportError(
+            f"{BACKEND_VARIABLE}=mkl, but the oneMKL runtime (libmkl_rt) could not be loaded; "
+            "install it with `pip install kaldo[mkl]` or a conda `mkl` package, or unset the variable"
+        )
+    return mkl
+
+
 def _diagonalize(a, vectors, workers, resident_bytes=0):
     """Return eigenvalues; with ``vectors`` leave column eigenvectors in ``a``, sign convention applied.
 
@@ -286,7 +318,7 @@ def _diagonalize(a, vectors, workers, resident_bytes=0):
         and the allocation budget.
     """
     n = a.shape[0]
-    mkl = _MKL.load()
+    mkl = _load_backend()
     backend = "MKL" if mkl is not None else "SciPy"
     driver = _select_driver(n, vectors, lp64=mkl is None, resident_bytes=resident_bytes)
     _logging.info("Amorphous Gamma eigensolver: %s dsy%s, n=%d, workers=%d", backend, driver, n, workers)

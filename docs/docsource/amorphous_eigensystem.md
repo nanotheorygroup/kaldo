@@ -44,7 +44,16 @@ copy and `O(n)` workspace.
 SciPy's LAPACK is always available. If Intel oneMKL is installed (for example
 `pip install kaldo[mkl]`, a conda `mkl` package, or an `intel-oneapi-mkl`
 module on `LD_LIBRARY_PATH`), its 64-bit integer interface is loaded
-privately and used instead. MKL is 2 to 6 times faster than SciPy's bundled
+privately and used instead. The environment variable `KALDO_GAMMA_LAPACK`
+chooses explicitly, and is read at every solve:
+
+- unset, empty, or `auto`: MKL when it can be loaded, otherwise SciPy;
+- `scipy`: SciPy only; neither MKL nor its OpenMP runtime (`libiomp5`) is
+  loaded into the process;
+- `mkl`: MKL required; an `ImportError` is raised if it cannot be loaded.
+
+Any other value raises `ValueError`. The log reports the backend, driver and
+thread count of every solve. MKL is 2 to 6 times faster than SciPy's bundled
 OpenBLAS here (see below). SciPy's 32-bit integer `dsyevd` workspace limits it
 to `n <= 32766` (about 10,900 atoms); larger SciPy requests use `dsyevr`.
 SciPy above that size has not been benchmarked; install MKL for large systems.
