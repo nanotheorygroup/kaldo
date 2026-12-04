@@ -59,7 +59,9 @@ the CPUs available to this process (its affinity mask, such as a scheduler
 allocation) in both cases. The threaded steps set thread limits process-wide,
 so do not run two kALDo calculations concurrently in one Python process.
 Because eigensolver rounding depends on the thread count, results at
-different ``n_workers`` agree to roundoff rather than bitwise.
+different ``n_workers`` agree to roundoff rather than bitwise; at a fixed
+``n_workers`` and LAPACK backend (environment variable
+``KALDO_GAMMA_LAPACK``) they repeat bitwise.
 See :doc:`Amorphous third-order projection <amorphous_third_order>` for
 eligibility, cache behavior, memory limits, reproducibility, and benchmarks,
 and :doc:`Amorphous Gamma eigensystem <amorphous_eigensystem>` for the

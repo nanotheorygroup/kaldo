@@ -87,7 +87,8 @@ reduction partition depend only on the problem and the allocation, and
 partial sums are added in a fixed order. Through `Phonons`, `n_workers` also
 sets the threads of the Gamma eigensolver (see the Amorphous Gamma
 eigensystem page), whose LAPACK rounding varies with the thread count, so results at different `n_workers`
-are not bitwise equal. Frequencies and phase space agree to roundoff, and so
+are not bitwise equal. At a fixed `n_workers` and LAPACK backend (selected
+with `KALDO_GAMMA_LAPACK`), whole calculations repeat bitwise. Frequencies and phase space agree to roundoff, and so
 do linewidths of modes separated from their neighbours by a resolvable gap.
 Eigenvectors of nearly degenerate modes are defined only up to a rotation
 within their subspace, so the individual linewidths of such modes can differ
