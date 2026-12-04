@@ -85,9 +85,13 @@ For fixed harmonic inputs, the scalar projection is bitwise reproducible from
 run to run and bitwise independent of `n_workers`: block sizes and the
 reduction partition depend only on the problem and the allocation, and
 partial sums are added in a fixed order. Through `Phonons`, `n_workers` also
-sets the threads of the Gamma eigensolver, whose LAPACK rounding does vary
-with the thread count; results at different `n_workers` therefore agree to
-roundoff, not bitwise.
+sets the threads of the Gamma eigensolver (see the Amorphous Gamma
+eigensystem page), whose LAPACK rounding varies with the thread count, so results at different `n_workers`
+are not bitwise equal. Frequencies and phase space agree to roundoff, and so
+do linewidths of modes separated from their neighbours by a resolvable gap.
+Eigenvectors of nearly degenerate modes are defined only up to a rotation
+within their subspace, so the individual linewidths of such modes can differ
+by more, while their sum over the subspace is insensitive to the rotation.
 
 The reducer is compiled with Numba, a required dependency, on the first
 eligible calculation in a process, so the first call can be slower for small
