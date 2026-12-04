@@ -28,9 +28,16 @@ For `n = 3N` modes, the eigensystem buffer holds `8 n^2` bytes; the IFC2
 source holds another `8 S n^2` bytes. Assembly reads the source in place
 whatever its memory layout (C or Fortran order, or strided), so it allocates
 no copy of it. Divide and conquer (`dsyevd`) needs a
-further `16 n^2` bytes of workspace. When that workspace does not fit in 90%
-of the available memory, the solver switches to MRRR (`dsyevr`), which needs
-`8 n^2` bytes for its separate eigenvector array but is slower. Eigenvalue-only
+further `16 n^2` bytes of workspace. When that workspace, added to the
+eigensystem buffer and the IFC2, exceeds 90% of the allocation, the solver
+uses MRRR (`dsyevr`) instead, which needs `8 n^2` bytes for its separate
+eigenvector array but is slower. The allocation is the node's RAM, or the
+job's cgroup memory limit when that is smaller (as under SLURM or in a
+container); free memory is not consulted, so the same request on the same
+allocation always selects the same driver. If the selected driver then
+cannot allocate its workspace, because memory is held elsewhere in the
+process, a `MemoryError` reports the driver, its workspace, and the budget;
+the driver is not switched at run time. Eigenvalue-only
 requests (`frequency` before any eigenvector property) use one `8 n^2` scratch
 copy and `O(n)` workspace.
 
@@ -50,6 +57,35 @@ is shared with later Gamma requests for the same IFC2 array through a weak
 reference, so frequencies, participation ratios and flux operators do not
 diagonalize again. Requesting `frequency` first performs a separate
 eigenvalue-only solve; request `eigenvectors` first when both are needed.
+
+## Reproducibility and eigenvector gauge
+
+Results are reproducible at three levels.
+
+1. **Bitwise repeatability.** The same inputs, `n_workers`, LAPACK backend,
+   and allocation give bitwise-identical eigenvalues and eigenvectors from
+   run to run, with either backend. MKL can select different code paths on
+   different processors; to fix its code path across machines, set
+   `MKL_CBWR` (MKL's Conditional Numerical Reproducibility control, for
+   example `MKL_CBWR=COMPATIBLE`, at some cost in speed) before starting
+   Python.
+2. **Agreement across thread counts, drivers, and backends.** Different
+   `n_workers`, `dsyevd` against `dsyevr`, or SciPy against MKL round
+   differently, so results agree to roundoff rather than bitwise. Every
+   eigenvector is given a fixed sign: its component of largest magnitude is
+   positive, the lowest index winning exact ties. The established TensorFlow
+   route applies the same convention to amorphous Gamma eigenvectors. A mode
+   separated from its neighbours by a gap `g` then agrees between solvers to
+   about `eps * ||D|| / g`. The sign is not stable for a vector whose two
+   largest components agree to roundoff.
+3. **Nearly degenerate modes.** When two modes are closer than the numerical
+   resolution, about `n * eps * ||D||`, the float64 matrix does not determine
+   their eigenvectors: any rotation within the pair is an equally valid
+   result, and different solvers return different ones. Per-mode quantities
+   computed from eigenvectors, such as participation ratios, per-mode
+   diffusivities and linewidths, can then differ between solvers. Quantities
+   summed over the pair, such as the conductivity, do not. The exactly
+   degenerate translational modes at Gamma are nonphysical and excluded.
 
 ## Measurements
 

@@ -17,18 +17,20 @@ import sys
 import ase.units as units
 import numba
 import numpy as np
-from psutil import virtual_memory
 from scipy.linalg import lapack
 from threadpoolctl import threadpool_limits
 
 from kaldo.helpers.logger import get_logger
 from kaldo.parallel import worker_count
+from kaldo.parallel.memory import allocation_bytes
 
 _logging = get_logger()
 _EV_TO_TENJOVERMOL = units.mol / (10 * units.J)
 _INT32_MAX = np.iinfo(np.int32).max
 _TILE = 64
-_AVAILABLE_FRACTION = 0.9
+# Share of the allocation (RAM or cgroup limit) that the eigensolver may fill.
+_ALLOCATION_FRACTION = 0.9
+_ALIGNMENT = 64
 _PR_BLOCK = 256
 
 
@@ -87,6 +89,44 @@ def _transpose_square(a, tile=_TILE):
     _transpose_tiles(a, tiles, tile)
 
 
+@numba.njit(parallel=True, nogil=True)
+def _fix_row_signs(a):
+    """Flip each row of ``a`` so its first component of largest magnitude is positive."""
+    for row in numba.prange(a.shape[0]):
+        largest = 0
+        for column in range(1, a.shape[1]):
+            if abs(a[row, column]) > abs(a[row, largest]):
+                largest = column
+        if a[row, largest] < 0:
+            for column in range(a.shape[1]):
+                a[row, column] = -a[row, column]
+
+
+def fix_column_signs(vectors):
+    """Apply the eigenvector sign convention to real column eigenvectors ``(n, n)`` in place.
+
+    Each column is flipped so that its component of largest magnitude is
+    positive, the lowest index winning exact ties. The convention is not
+    stable when two components agree to roundoff.
+    """
+    _fix_row_signs(vectors.T)
+    return vectors
+
+
+def _aligned_empty(shape, dtype=np.float64):
+    """Uninitialized C-order array starting on a 64-byte boundary, for LAPACK work buffers.
+
+    MKL may take different code paths for differently aligned buffers. The
+    matrix itself is not realigned: its alignment did not change MKL results
+    in measurements (n = 648 and 2000, 8 threads, both drivers).
+    """
+    dtype = np.dtype(dtype)
+    size = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
+    raw = np.empty(size + _ALIGNMENT, dtype=np.uint8)
+    start = (-raw.ctypes.data) % _ALIGNMENT
+    return raw[start:start + size].view(dtype).reshape(shape)
+
+
 class _MKL:
     """Process-local ILP64 MKL ``dsyevd``/``dsyevr`` loaded with private symbol scope."""
 
@@ -139,7 +179,7 @@ class _MKL:
         n = a.shape[0]
         i64 = ctypes.c_int64
         ref = ctypes.byref
-        w = np.empty(n, dtype=np.float64)
+        w = _aligned_empty(n)
         info = i64(0)
         lda = i64(a.strides[0] // a.itemsize)
         query = np.empty(1, dtype=np.float64)
@@ -158,8 +198,8 @@ class _MKL:
                     ref(i64(iwork.size if iwork is not iquery else -1)), ref(info),
                 )
         else:
-            z = np.empty((n, n), dtype=np.float64)
-            isuppz = np.empty(2 * n, dtype=np.int64)
+            z = _aligned_empty((n, n))
+            isuppz = _aligned_empty(2 * n, np.int64)
             found = i64(0)
             zero = ctypes.c_double(0.0)
 
@@ -175,7 +215,7 @@ class _MKL:
         try:
             call(query, iquery)
             if info.value == 0:
-                call(np.empty(int(query[0]), dtype=np.float64), np.empty(int(iquery[0]), dtype=np.int64))
+                call(_aligned_empty(int(query[0])), _aligned_empty(int(iquery[0]), np.int64))
         finally:
             self.set_threads(previous)
         if info.value != 0:
@@ -211,37 +251,62 @@ def _scipy_solve(a, vectors, workers, driver):
     return w
 
 
-def _select_driver(n, vectors, lp64):
-    """Choose divide and conquer unless its 2n^2 workspace cannot be held.
+def _workspace_bytes(n, vectors, driver):
+    """Bytes the driver allocates beyond the matrix: LAPACK work arrays and, for ``evr``, its eigenvectors."""
+    if driver == "evd":
+        return 8 * (1 + 6 * n + 2 * n * n) + 8 * (3 + 5 * n) if vectors else 8 * (2 * n + 1) + 8
+    return 8 * (n * n + 26 * n) + 8 * (2 * n + 10 * n)
 
+
+def _select_driver(n, vectors, lp64, resident_bytes=0):
+    """Choose divide and conquer unless its 2n^2 workspace does not fit in the allocation.
+
+    The allocation is the node's RAM or the job's cgroup memory limit, never
+    free memory, so the choice repeats for the same inputs on the same
+    allocation. ``resident_bytes`` counts the matrix and IFC2 already held.
     ``dsyevr`` needs a separate n^2 eigenvector array instead. SciPy's LP64
     ``dsyevd`` workspace is addressable only below about 32767 modes.
     """
     if not vectors:
         return "evd"
-    evd_bytes = 8 * (1 + 6 * n + 2 * n * n) + 8 * (3 + 5 * n)
     if lp64 and 1 + 6 * n + 2 * n * n > _INT32_MAX:
         return "evr"
-    return "evd" if evd_bytes <= _AVAILABLE_FRACTION * virtual_memory().available else "evr"
+    budget = _ALLOCATION_FRACTION * allocation_bytes()
+    return "evd" if resident_bytes + _workspace_bytes(n, vectors, "evd") <= budget else "evr"
 
 
-def _diagonalize(a, vectors, workers):
-    """Return eigenvalues; with ``vectors`` leave column eigenvectors in ``a``."""
+def _diagonalize(a, vectors, workers, resident_bytes=0):
+    """Return eigenvalues; with ``vectors`` leave column eigenvectors in ``a``, sign convention applied.
+
+    Raises
+    ------
+    MemoryError
+        If the chosen driver cannot allocate its workspace. The driver is not
+        switched at run time; the message reports the driver, its workspace,
+        and the allocation budget.
+    """
+    n = a.shape[0]
     mkl = _MKL.load()
-    driver = _select_driver(a.shape[0], vectors, lp64=mkl is None)
-    _logging.info(
-        "Amorphous Gamma eigensolver: %s dsy%s, n=%d, workers=%d",
-        "MKL" if mkl is not None else "SciPy", driver, a.shape[0], workers,
-    )
+    backend = "MKL" if mkl is not None else "SciPy"
+    driver = _select_driver(n, vectors, lp64=mkl is None, resident_bytes=resident_bytes)
+    _logging.info("Amorphous Gamma eigensolver: %s dsy%s, n=%d, workers=%d", backend, driver, n, workers)
     previous = numba.get_num_threads()
     numba.set_num_threads(min(workers, numba.config.NUMBA_NUM_THREADS))
     try:
-        if mkl is not None:
-            w = mkl.solve(a, vectors, workers, driver)
-        else:
-            w = _scipy_solve(a, vectors, workers, driver)
+        try:
+            if mkl is not None:
+                w = mkl.solve(a, vectors, workers, driver)
+            else:
+                w = _scipy_solve(a, vectors, workers, driver)
+        except MemoryError as error:
+            raise MemoryError(
+                f"Amorphous Gamma eigensolver: {backend} dsy{driver} for n={n} could not allocate its "
+                f"workspace of about {_workspace_bytes(n, vectors, driver)} bytes beside {resident_bytes} "
+                f"resident bytes; allocation budget {int(_ALLOCATION_FRACTION * allocation_bytes())} bytes"
+            ) from error
         if vectors:
-            # LAPACK leaves eigenvector k in C row k.
+            # LAPACK leaves eigenvector k in C row k: fix its sign, then transpose to columns.
+            _fix_row_signs(a)
             _transpose_square(a)
     finally:
         numba.set_num_threads(previous)
@@ -268,7 +333,7 @@ def gamma_eigensystem(second, n_workers=1) -> np.ndarray:
     eigensystem = np.empty((n + 1, n), dtype=np.float64)
     matrix = eigensystem[1:]
     _assemble(second, matrix, workers)
-    eigensystem[0] = _diagonalize(matrix, True, workers)
+    eigensystem[0] = _diagonalize(matrix, True, workers, resident_bytes=eigensystem.nbytes + second.value.nbytes)
     return eigensystem
 
 
@@ -294,4 +359,4 @@ def gamma_eigenvalues(second, n_workers=1) -> np.ndarray:
     n = second.value.shape[1] * 3
     matrix = np.empty((n, n), dtype=np.float64)
     _assemble(second, matrix, workers)
-    return _diagonalize(matrix, False, workers)
+    return _diagonalize(matrix, False, workers, resident_bytes=matrix.nbytes + second.value.nbytes)

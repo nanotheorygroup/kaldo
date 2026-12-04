@@ -1011,6 +1011,12 @@ class HarmonicWithQ(Observable, Storable):
             log_size(self._dynmat_fourier.shape, type=complex, name='eigensystem')
             esystem = tf.linalg.eigh(dyn_s)
             esystem = tf.concat(axis=0, values=(esystem[0][tf.newaxis, :], esystem[1]))
+            if self.is_amorphous and esystem.dtype == tf.float64:
+                # Same eigenvector sign convention as the real Gamma route, so
+                # both routes return the same gauge.
+                esystem = esystem.numpy()
+                _amorphous_eigensystem.fix_column_signs(esystem[1:])
+                esystem = tf.convert_to_tensor(esystem)
         return esystem
 
     def phonon_mode_frames(self, mode_index, amplitude=0.1, time_step=0.01, n_steps=100):

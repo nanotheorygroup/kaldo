@@ -129,7 +129,8 @@ def test_assembly_does_not_copy_the_source(layout):
 @pytest.mark.parametrize("n_workers", [1, 3, None])
 def test_drivers_return_column_eigenvectors(forceconstants, reference, monkeypatch, driver, n_workers):
     monkeypatch.setattr(
-        _amorphous_eigensystem, "_select_driver", lambda n, vectors, lp64: driver if vectors else "evd",
+        _amorphous_eigensystem, "_select_driver",
+        lambda n, vectors, lp64, resident_bytes=0: driver if vectors else "evd",
     )
     eigensystem = _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=n_workers)
     _assert_eigensystem(eigensystem, *reference)
@@ -165,22 +166,92 @@ def test_in_place_transpose_of_strided_square(n):
     np.testing.assert_array_equal(buffer[0], head)
 
 
-def test_driver_selection_bounds_workspace(monkeypatch):
-    class _Memory:
-        available = 0
-
-    monkeypatch.setattr(_amorphous_eigensystem, "virtual_memory", lambda: _Memory)
+def test_driver_selection_bounds_workspace_by_the_allocation(monkeypatch):
+    """The driver follows the allocation (RAM or cgroup limit) and resident bytes, never free memory."""
+    allocation = [0]
+    monkeypatch.setattr(_amorphous_eigensystem, "allocation_bytes", lambda: allocation[0])
     n = 1000
-    _Memory.available = 3 * 8 * n * n
+    allocation[0] = 3 * 8 * n * n
     assert _amorphous_eigensystem._select_driver(n, True, lp64=False) == "evd"
-    _Memory.available = 8 * n * n
+    assert _amorphous_eigensystem._select_driver(n, True, lp64=False, resident_bytes=8 * n * n) == "evr"
+    allocation[0] = 8 * n * n
     assert _amorphous_eigensystem._select_driver(n, True, lp64=False) == "evr"
     assert _amorphous_eigensystem._select_driver(n, False, lp64=False) == "evd"
     # The LP64 dsyevd workspace 1+6n+2n^2 overflows int32 above n=32766.
-    _Memory.available = 1 << 60
+    allocation[0] = 1 << 60
     assert _amorphous_eigensystem._select_driver(32766, True, lp64=True) == "evd"
     assert _amorphous_eigensystem._select_driver(32767, True, lp64=True) == "evr"
     assert _amorphous_eigensystem._select_driver(32767, True, lp64=False) == "evd"
+
+
+_REAL_MKL = _amorphous_eigensystem._MKL.load()
+
+
+def _largest_components_are_positive(vectors: np.ndarray) -> bool:
+    columns = np.arange(vectors.shape[1])
+    return bool(np.all(vectors[np.argmax(np.abs(vectors), axis=0), columns] > 0))
+
+
+def _gauge_bound(eigenvalues: np.ndarray, norm: float) -> np.ndarray:
+    """Per-mode eigenvector perturbation bound ``C * eps * ||D|| / gap`` (C = 100)."""
+    gaps = np.diff(eigenvalues)
+    gap = np.minimum(np.r_[np.inf, gaps], np.r_[gaps, np.inf])
+    return 100 * np.finfo(np.float64).eps * norm / gap
+
+
+def _solve(forceconstants, monkeypatch, backend, driver, n_workers=2):
+    if backend == "MKL" and _REAL_MKL is None:
+        pytest.skip("MKL is not installed")
+    with monkeypatch.context() as patch:
+        patch.setattr(_amorphous_eigensystem._MKL, "load", lambda: _REAL_MKL if backend == "MKL" else None)
+        patch.setattr(
+            _amorphous_eigensystem, "_select_driver",
+            lambda n, vectors, lp64, resident_bytes=0: driver if vectors else "evd",
+        )
+        return _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=n_workers)
+
+
+@pytest.mark.parametrize("driver", ["evd", "evr"])
+@pytest.mark.parametrize("backend", ["SciPy", "MKL"])
+def test_backends_and_drivers_share_a_gauge_and_repeat_bitwise(forceconstants, reference, monkeypatch, backend,
+                                                               driver):
+    first = _solve(forceconstants, monkeypatch, backend, driver)
+    np.testing.assert_array_equal(_solve(forceconstants, monkeypatch, backend, driver), first)
+    _assert_eigensystem(first, *reference)
+    assert _largest_components_are_positive(first[1:])
+    baseline = _solve(forceconstants, monkeypatch, "SciPy", "evd")
+    bound = _gauge_bound(baseline[0], np.linalg.norm(reference[0], 2))
+    resolved = np.isfinite(bound) & (bound < 1e-2)
+    assert resolved.sum() > 0.9 * bound.size
+    difference = np.max(np.abs(first[1:] - baseline[1:]), axis=0)
+    assert np.all(difference[resolved] <= bound[resolved]), np.max(difference[resolved] / bound[resolved])
+
+
+def test_column_sign_convention_takes_the_first_largest_component():
+    vectors = np.array([[1.0, -3.0, 2.0], [-2.0, 3.0, -2.0], [0.5, 0.0, 1.0]])
+    _amorphous_eigensystem.fix_column_signs(vectors)
+    np.testing.assert_array_equal(vectors, [[-1.0, 3.0, 2.0], [2.0, -3.0, -2.0], [-0.5, 0.0, 1.0]])
+
+
+def test_failed_workspace_allocation_raises_without_switching_driver(forceconstants, monkeypatch):
+    calls = []
+
+    def failing_solve(a, vectors, workers, driver):
+        calls.append(driver)
+        raise MemoryError
+
+    monkeypatch.setattr(_amorphous_eigensystem._MKL, "load", lambda: None)
+    monkeypatch.setattr(_amorphous_eigensystem, "_scipy_solve", failing_solve)
+    with pytest.raises(MemoryError, match=r"SciPy dsyevd for n=96 .* bytes .* allocation budget \d+ bytes"):
+        _amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+    assert calls == ["evd"]
+
+
+@pytest.mark.parametrize("shape,dtype", [(1, np.float64), ((7, 9), np.float64), (130, np.int64)])
+def test_work_buffers_are_64_byte_aligned(shape, dtype):
+    for _ in range(8):
+        buffer = _amorphous_eigensystem._aligned_empty(shape, dtype)
+        assert buffer.ctypes.data % 64 == 0 and buffer.shape == np.empty(shape).shape and buffer.dtype == dtype
 
 
 def test_matches_tensorflow_route(forceconstants, reference):
@@ -193,11 +264,14 @@ def test_matches_tensorflow_route(forceconstants, reference):
     assert type(actual) is np.ndarray
     np.testing.assert_allclose(actual[0], expected[0], rtol=0, atol=_EIGENVALUE_ATOL)
     np.testing.assert_allclose(harmonic.frequency, legacy.frequency, rtol=0, atol=1e-10)
-    # Eigenvectors agree up to sign on the nondegenerate modes.
-    gaps = np.diff(actual[0])
-    nondegenerate = np.r_[False, (gaps[1:] > 1e-6) & (gaps[:-1] > 1e-6), False]
-    overlap = np.abs(np.sum(actual[1:] * expected[1:], axis=0))
-    np.testing.assert_allclose(overlap[nondegenerate], 1, rtol=0, atol=1e-10)
+    # Both routes apply the same sign convention, so eigenvectors agree, not
+    # only up to sign, wherever the gap resolves them.
+    assert _largest_components_are_positive(expected[1:])
+    bound = _gauge_bound(actual[0], np.linalg.norm(reference[0], 2))
+    resolved = np.isfinite(bound) & (bound < 1e-2)
+    assert resolved.sum() > 0.9 * bound.size
+    difference = np.max(np.abs(actual[1:] - expected[1:]), axis=0)
+    assert np.all(difference[resolved] <= bound[resolved]), np.max(difference[resolved] / bound[resolved])
     np.testing.assert_allclose(harmonic.participation_ratio, legacy.participation_ratio, rtol=0, atol=1e-10)
 
 
