@@ -8,6 +8,7 @@ failure raises. This module does not change the sparse output contract.
 
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
+import functools
 import os
 
 import ase.units as units
@@ -237,11 +238,17 @@ def _run_tiles_numpy(
     return reduced, counts
 
 
+@functools.cache
 def _load_tile_reducer() -> Callable[..., tuple[np.ndarray, np.ndarray]]:
-    """Load the process-local native reducer or its genuine NumPy fallback."""
+    """Load the process-local native reducer, or its NumPy twin with one warning per process.
+
+    The native reducer is unavailable when Numba or the SciPy LP64 BLAS
+    bridge cannot be loaded; results agree within float64 rounding.
+    """
     try:
         from kaldo.controllers._projection_kernels import _run_tiles
-    except ImportError:
+    except ImportError as error:
+        _logging.warning("Compiled pair-first reducer unavailable (%s); using the NumPy reducer.", error)
         return _run_tiles_numpy
     return _run_tiles
 

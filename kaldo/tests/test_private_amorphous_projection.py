@@ -1,6 +1,8 @@
 """Contracts for the private pair-first Gamma projection implementation."""
 
 import importlib
+import logging
+import sys
 from types import SimpleNamespace
 
 from ase import Atoms
@@ -462,3 +464,17 @@ def test_pair_first_rejects_invalid_worker_counts(workers):
             pack_gamma_pairs(_third(COO.from_numpy(np.ones((3,) * 3)))), np.eye(3),
             np.arange(1.0, 4.0), np.ones(3, dtype=bool), 0.1, np.ones(3), n_workers=workers,
         )
+
+
+def test_unavailable_compiled_reducer_warns_once_and_uses_numpy(monkeypatch, caplog):
+    """Losing the compiled reducer (Numba or BLAS bridge) is reported once, not silently."""
+    projection = importlib.import_module("kaldo.controllers._amorphous_projection")
+    monkeypatch.setitem(sys.modules, "kaldo.controllers._projection_kernels", None)
+    projection._load_tile_reducer.cache_clear()
+    try:
+        with caplog.at_level(logging.WARNING):
+            reducers = {projection._load_tile_reducer() for _ in range(3)}
+    finally:
+        projection._load_tile_reducer.cache_clear()
+    assert reducers == {projection._run_tiles_numpy}
+    assert sum("Compiled pair-first reducer unavailable" in record.getMessage() for record in caplog.records) == 1
