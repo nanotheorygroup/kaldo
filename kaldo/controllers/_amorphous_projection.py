@@ -127,8 +127,7 @@ def _spectrum_supported(omega: np.ndarray, physical: np.ndarray, sigma: float, b
     ):
         return False
     with np.errstate(over="ignore", invalid="ignore"):
-        angular_sigma = 2 * np.pi * np.float64(sigma)
-        threshold = broadening_cutoff * angular_sigma
+        threshold = broadening_cutoff * 2 * np.pi * np.float64(sigma)
     return bool(np.isfinite(threshold))
 
 
@@ -321,8 +320,10 @@ def _project(
         workers = concurrent
     mode_indices = np.flatnonzero(physical)
     blocks = [mode_indices[start:start + mode_block] for start in range(0, mode_indices.size, mode_block)]
+    # Same evaluation order as the established projector, so both select
+    # identical triplets at the window boundary for any cutoff.
+    threshold = broadening_cutoff * 2 * np.pi * sigma
     angular_sigma = 2 * np.pi * sigma
-    threshold = broadening_cutoff * angular_sigma
     tables = [_plan_tiles(block, omega, physical, threshold) for block in blocks]
     if not any(table.size for table in tables):
         return reduced, counts

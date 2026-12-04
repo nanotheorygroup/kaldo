@@ -366,6 +366,42 @@ def test_pair_first_cutoff_selects_inside_but_excludes_boundary_and_outside(monk
     np.testing.assert_allclose(actual[:, 1], expected[:, 1], rtol=1e-12, atol=1e-13)
 
 
+@pytest.mark.parametrize("position", ["on", "one_ulp_inside"])
+def test_pair_first_boundary_matches_established_projector_at_non_power_of_two_cutoff(position, projection_backend):
+    """Both projectors round ``cutoff * 2*pi*sigma`` identically, so they agree on the window boundary.
+
+    With cutoff 3, ``3 * (2*pi*sigma)`` and ``(3*2*pi) * sigma`` differ by one ulp
+    for some widths. Decay triplets placed on the established threshold are
+    excluded by it, and those one ulp inside are included; the streaming
+    projector must select the same ones.
+    """
+    import tensorflow as tf
+
+    projection = importlib.import_module("kaldo.controllers._amorphous_projection")
+    cutoff = 3.0
+    sigma = next(
+        width for width in np.linspace(0.0318, 0.0322, 4001)
+        if cutoff * 2 * np.pi * width != cutoff * (2 * np.pi * width)
+    )
+    threshold = cutoff * 2 * np.pi * sigma
+    distance = threshold if position == "on" else np.nextafter(threshold, 0.0)
+    small = 2.0 ** -20
+    omega = np.array([small, small, distance + 2 * small])
+    assert omega[2] - omega[0] - omega[1] == distance
+    physical = np.ones(3, dtype=bool)
+    values = np.random.default_rng(605).normal(size=(3, 3, 3))
+
+    _, counts = projection._project(
+        pack_gamma_pairs(_third(COO.from_numpy(values))), np.eye(3), omega, physical, sigma,
+        np.full(3, 0.5), broadening_cutoff=cutoff,
+    )
+    established = anharmonic.calculate_dirac_delta_amorphous(
+        0, 2, omega[np.newaxis], physical[np.newaxis], tf.constant(sigma, dtype=tf.float64), "gauss", 3, cutoff,
+    )
+    established_count = 0 if established is None else int(established.indices.shape[0])
+    assert counts[2, 0] == established_count
+
+
 @pytest.mark.parametrize("omega,physical,sigma,expected", [
     ([0, 1, 2], [False, True, True], 0.1, True),
     ([0, 1, 2], [True, True, True], 0.1, False),
