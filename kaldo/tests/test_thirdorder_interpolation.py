@@ -121,7 +121,7 @@ def test_gamma_contraction_sums_literal_translation_axes_exactly(is_dense: bool)
 
 
 @pytest.mark.parametrize("n_modes", [96, 5760])
-@pytest.mark.parametrize("coordinate_dtype", [np.int64, np.uint64])
+@pytest.mark.parametrize("coordinate_dtype", [np.int64, np.uint64, np.int32, np.int16])
 @pytest.mark.parametrize("rank", [3, 8])
 @pytest.mark.parametrize("n_translations", [1, 2])
 def test_gamma_contraction_preserves_sparse_coordinate_inputs(
@@ -428,3 +428,12 @@ def test_wigner_seitz_fc3_magnitude_is_invariant_to_wrapped_origin_shift():
         rtol=2e-14,
         atol=2e-14,
     )
+
+
+@pytest.mark.parametrize("shape", [(3, 6, 6), (1, 3, 1, 1, 3, 1, 1, 2)])
+def test_gamma_contraction_rejects_a_sparse_shape_of_neither_layout(shape: tuple) -> None:
+    support = TranslationSupport(np.zeros((1, 3), dtype=int), SupercellGrid(np.eye(3, dtype=int)), provenance="file")
+    value = COO(np.zeros((len(shape), 1), dtype=np.int64), np.ones(1), shape=shape)
+
+    with pytest.raises(ValueError, match="third-order IFC"):
+        _third(value, support).gamma_contracted_value()

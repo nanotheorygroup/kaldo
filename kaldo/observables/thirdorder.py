@@ -108,6 +108,34 @@ def _rank8_ifc3(value, n_atoms, n_translations):
     )
 
 
+def _gamma_mode_coords(value, n_atoms, n_translations):
+    """Int64 mode indices ``(3, nnz)`` of each stored COO IFC3 entry, without its translations.
+
+    Accepts the rank-8 or the flattened rank-3 layout of ``_rank8_ifc3``. The
+    Gamma sum over both translation axes then adds entries that share mode
+    indices. Computing the indices directly avoids sparse's multi-axis sum,
+    which reshapes to ``n_modes**3`` rows and promotes coordinates narrower
+    than int64 to uint64 (rejected by ``ufunc.reduceat``), and avoids eight
+    rows of rank-8 coordinates for a flattened source.
+    """
+    n_modes = 3 * n_atoms
+    coords = value.coords
+    modes = np.empty((3, value.nnz), dtype=np.int64)
+    if value.shape == (n_modes, n_translations * n_modes, n_translations * n_modes):
+        modes[0] = coords[0]
+        np.remainder(coords[1], n_modes, out=modes[1], casting="unsafe")
+        np.remainder(coords[2], n_modes, out=modes[2], casting="unsafe")
+        return modes
+    rank8 = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
+    if value.shape == rank8:
+        for row, (atom, cartesian) in enumerate(((0, 1), (3, 4), (6, 7))):
+            np.multiply(coords[atom], 3, out=modes[row], casting="unsafe")
+            modes[row] += coords[cartesian].astype(np.int64, copy=False)
+        return modes
+    _rank8_ifc3(value, n_atoms, n_translations)  # Raises the shape error for any other layout.
+    raise AssertionError(f"unreachable for IFC3 shape {value.shape}")
+
+
 def _coalesced_coo(coords, data, shape, dtype):
     """Build a deterministic COO and sum entries mapped to the same slot."""
     data = np.asarray(data, dtype=dtype)
@@ -319,9 +347,10 @@ class ThirdOrder(ForceConstant):
         At Gamma the two IFC3 Fourier phases are identically one. The exact
         tensor consumed by a Gamma-only amorphous calculation is therefore
         ``sum_Rj,Rk Phi(Rj,Rk)``. Performing that reduction on the canonical
-        rank-eight representation supports compact, literal, and expanded
+        rank-eight indices supports compact, literal, and expanded
         translation supports without confusing their size with the physical
-        replica count.
+        replica count. Sparse sources are folded through int64 mode indices,
+        so any coordinate dtype and any system size is reduced exactly.
 
         Returns
         -------
@@ -329,20 +358,11 @@ class ThirdOrder(ForceConstant):
             Tensor with shape ``(3*n_atoms, 3*n_atoms, 3*n_atoms)`` in the
             historical ``(central, partner-j, partner-k)`` mode ordering.
         """
-        rank8 = _rank8_ifc3(self.value, len(self.atoms), self.n_translations)
-        if isinstance(rank8, COO) and rank8.coords.dtype.kind == "u":
-            # sparse canonicalizes every COO at construction (sorted, duplicates
-            # summed) unless the caller asserts otherwise, and kALDo never does.
-            # The integer cast keeps that order, so the flags below hold.
-            rank8 = COO(
-                rank8.coords.astype(np.int64),
-                rank8.data,
-                shape=rank8.shape,
-                has_duplicates=False,
-                sorted=True,
-                fill_value=rank8.fill_value,
-            )
         n_modes = 3 * len(self.atoms)
+        if isinstance(self.value, COO):
+            coords = _gamma_mode_coords(self.value, len(self.atoms), self.n_translations)
+            return _coalesced_coo(coords, self.value.data, (n_modes,) * 3, self.value.data.dtype)
+        rank8 = _rank8_ifc3(self.value, len(self.atoms), self.n_translations)
         return rank8.sum(axis=(2, 5)).reshape((n_modes, n_modes, n_modes))
 
     @staticmethod
