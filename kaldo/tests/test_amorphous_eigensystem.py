@@ -441,20 +441,42 @@ def test_live_eigensystem_is_shared_and_released_with_its_last_user():
     assert all(isinstance(part, str) for part in key) and isinstance(reference, weakref.ref)
 
 
-@pytest.mark.parametrize("change", ["replace_ifc2", "masses"])
-def test_changed_ifc2_or_masses_are_not_served_a_stale_eigensystem(change):
-    second = _fresh_second()
-    first = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
+def _apply(change: str, second) -> None:
     if change == "replace_ifc2":
         second.value = second.value * 1.21
-        expected = first[0] * 1.21
     else:
         second.atoms.set_masses(second.atoms.get_masses() * 4.0)
-        expected = first[0] / 4.0
+
+
+def _derived(second) -> dict:
+    """Real-route eigenvalues, TensorFlow-route eigenvalues, and a flux kernel, all on ``second``."""
+    def harmonic(**options):
+        return HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True, **options)
+
+    return {
+        "real": np.array(harmonic()._eigensystem[0]),
+        "tensorflow": np.asarray(harmonic(distance_threshold=_NON_BINDING_THRESHOLD)._eigensystem)[0],
+        "flux": np.asarray(harmonic()._sij_x),
+    }
+
+
+@pytest.mark.parametrize("change", ["replace_ifc2", "masses"])
+def test_changed_ifc2_or_masses_refresh_every_harmonic_cache(change):
+    """After the change, nothing derived from the old IFC2 or masses is served: eigensystem, dynmat, plan."""
+    second = _fresh_second()
+    before = _derived(second)  # Populates the shared eigensystem, dynmat and interpolation plan.
+    live = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
+    _apply(change, second)
     assert shared_gamma_eigensystem(second) is None
-    changed = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
-    assert changed is not first
-    np.testing.assert_allclose(changed[0], expected, rtol=1e-12, atol=1e-8)
+    expected_second = _fresh_second()
+    _apply(change, expected_second)
+    expected = _derived(expected_second)
+    actual = _derived(second)
+    for name in actual:
+        scale = np.max(np.abs(expected[name]))
+        np.testing.assert_allclose(actual[name], expected[name], rtol=0, atol=1e-12 * scale, err_msg=name)
+        assert not np.allclose(actual[name], before[name], rtol=1e-6, atol=0), name
+    del live
 
 
 def test_source_digest_streams_non_contiguous_ifc2_without_a_full_copy(monkeypatch):

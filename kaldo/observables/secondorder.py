@@ -63,8 +63,12 @@ def source_digest(second):
     return cached[1]
 
 
-def _gamma_eigensystem_key(second):
-    """Identity of a Gamma eigensystem: the IFC2 digest and a digest of the masses."""
+def harmonic_source_key(second):
+    """Identity of everything derived from ``second``: the IFC2 digest and a digest of the masses.
+
+    Keys the shared Gamma eigensystem and the Fourier interpolation plan, so
+    that replacing the IFC2 array or changing the masses refreshes both.
+    """
     masses = np.ascontiguousarray(second.atoms.get_masses(), dtype=np.float64)
     return source_digest(second), sha256(masses.tobytes()).hexdigest()[:16]
 
@@ -77,14 +81,14 @@ def shared_gamma_eigensystem(second):
     The returned array is borrowed: copy it before modifying it.
     """
     cached = getattr(second, "_gamma_eigensystem_cache", None)
-    if cached is None or cached[0] != _gamma_eigensystem_key(second):
+    if cached is None or cached[0] != harmonic_source_key(second):
         return None
     return cached[1]()
 
 
 def share_gamma_eigensystem(second, eigensystem):
     """Offer ``eigensystem`` ``(n+1, n)`` for reuse by later Gamma requests on the same IFC2 and masses."""
-    second._gamma_eigensystem_cache = (_gamma_eigensystem_key(second), weakref.ref(eigensystem))
+    second._gamma_eigensystem_cache = (harmonic_source_key(second), weakref.ref(eigensystem))
 
 
 def acoustic_sum_rule(dynmat):
@@ -632,11 +636,19 @@ class SecondOrder(ForceConstant, Storable):
 
     @property
     def dynmat(self):
-        try:
-            return self._dynmat
-        except AttributeError:
+        """Mass-weighted IFC2 in (rad/ps)^2, recomputed when ``value`` is replaced or the masses change.
+
+        In-place edits of ``value`` are not detected; assign a new array.
+        """
+        masses = np.asarray(self.atoms.get_masses(), dtype=np.float64)
+        key = getattr(self, "_dynmat_key", None)
+        if (
+            not hasattr(self, "_dynmat") or key is None or key[0] is not self.value
+            or not np.array_equal(key[1], masses)
+        ):
             self._dynmat = self.calculate_dynmat()
-            return self._dynmat
+            self._dynmat_key = (self.value, masses.copy())
+        return self._dynmat
 
     def calculate(self, calculator=None, delta_shift=1e-3, is_storing=True, is_verbose=False, n_workers=1,
                   scratch_dir=None, keep_scratch=False, use_symmetry=False, symprec=1e-5, symmetrize=True):
