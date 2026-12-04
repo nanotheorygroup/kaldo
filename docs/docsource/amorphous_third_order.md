@@ -1,20 +1,22 @@
 # Amorphous third-order projection
 
-Scalar amorphous calculations automatically reduce three-phonon phase space
-and anharmonic linewidths during projection. They avoid constructing and
-retaining a sparse tensor for every allowed triplet. The calculation uses
-float64 throughout, without permutation symmetry or additional IFC
-thresholding; changes in contraction and summation order permit roundoff
-differences from the previous projector.
+For a single-cell amorphous calculation at Gamma, `Phonons.phase_space` and
+`Phonons.anharmonic_bandwidth` are reduced during projection, without
+building the per-triplet sparse tensor that `sparse_phase` and
+`sparse_potential` return. The streaming projector uses float64 throughout
+and assumes no permutation symmetry and no IFC thresholding beyond the
+energy window. It selects the same triplets as the established projector;
+results agree to float64 roundoff, because contraction and summation order
+differ.
 
 ## When the projection is selected
 
 The route applies to `Phonons.phase_space` and `anharmonic_bandwidth` when
 `kpts=(1, 1, 1)`, the harmonic supercell contains one cell,
-`broadening_shape="gauss"`, and `is_balanced=False`. Both quantum and classical
-statistics are supported. It requires a finite, nonnegative scalar
-`third_bandwidth` in THz, finite sorted frequencies, and strictly positive
-frequencies on physical modes. A zero width or empty physical selection
+`broadening_shape="gauss"`, and `is_balanced=False`, at any
+`broadening_cutoff`. Both quantum and classical statistics are supported. It
+requires a finite, nonnegative scalar `third_bandwidth` in THz, finite sorted
+frequencies, and strictly positive frequencies on physical modes. A zero width or empty physical selection
 returns zeros.
 
 The source IFC3 must be a real float64 NumPy array or zero-filled
@@ -40,17 +42,14 @@ mass units. Frequencies `(1, n)` and the supplied Gaussian width are in THz;
 the reducer converts them to angular frequencies in rad/ps. Populations
 `(n,)` and the boolean physical mask are dimensionless.
 
-The third Cartesian index is contracted first in column blocks, then the
-initial modes in blocks. Sorted frequencies restrict the final contraction
-to tiles enclosing each energy window. Final row tiles group at most 128
-eligible physical rows; smaller cells start at 32 eligible rows per tile,
-growing in steps of 16 per 256 modes up to that cap. Mask holes can make
-the enclosing row span larger. Cells with at most 128 modes retain their
-original tiling.
-This reduces empty output padding without changing the
-strict selection. The same selection as the established projector,
-`abs(delta_omega) < broadening_cutoff * 2*pi*sigma` in rad/ps (default
-`broadening_cutoff` 2 for Gaussian broadening), is applied inside each tile.
+The third Cartesian index is contracted first, in column blocks, and then
+the initial modes, in blocks. Because frequencies are sorted, the final
+contraction visits only the tiles that enclose each energy window, and
+within each tile it applies the established selection
+`abs(delta_omega) < broadening_cutoff * 2*pi*sigma` in rad/ps. The
+`broadening_cutoff` default for Gaussian broadening is 2, which discards
+erfc(2) = 0.47% of the Gaussian weight; a larger value adds triplets and
+cost (see the `Phonons` documentation).
 The reduced float64 array has shape `(n, 2)`: phase space followed by
 linewidth in THz. Public scalar properties retain shape `(1, n)`.
 Phase space has inverse-angular-frequency units, or ps with dimensionless
@@ -77,10 +76,10 @@ can set the peak. No persistent CSR cache is created.
 
 `n_workers=1` remains the default. On this route, larger values use CPU
 threads, and `None` selects the CPUs available to this process (its affinity
-mask when available, otherwise the CPU count). It uses neither worker processes nor a GPU. BLAS limits are
-managed through `threadpoolctl`; these limits are process-global, so
-simultaneous projections in one process can interfere with each other's
-thread limits.
+mask when available, otherwise the CPU count). The route uses neither worker
+processes nor a GPU. BLAS limits are managed through `threadpoolctl`; these
+limits are process-global, so simultaneous projections in one process can
+interfere with each other's thread limits.
 
 For fixed harmonic inputs, the scalar projection is bitwise reproducible from
 run to run and bitwise independent of `n_workers`: block sizes and the
@@ -90,29 +89,34 @@ sets the threads of the Gamma eigensolver, whose LAPACK rounding does vary
 with the thread count; results at different `n_workers` therefore agree to
 roundoff, not bitwise.
 
-The first eligible calculation compiles a Numba reducer and can be slower
-for small systems. If the optional acceleration cannot be imported, including
-an unsupported SciPy BLAS bridge, a NumPy reducer performs the same operation.
-Arithmetic and execution failures propagate. TensorFlow remains a dependency
-for harmonic, crystal, explicit sparse, and tensor calculations.
+The reducer is compiled with Numba, a required dependency, on the first
+eligible calculation in a process, so the first call can be slower for small
+systems. If the compiled module cannot be loaded, for example because SciPy
+exposes an unsupported BLAS interface, kALDo logs one warning and uses a NumPy
+reducer that performs the same operation. Errors during the calculation
+itself propagate. TensorFlow remains a dependency for harmonic, crystal,
+explicit sparse, and tensor calculations.
 
-## Release behavior and caches
+## Caches
 
-Public constructor and method signatures, defaults, and existing attributes
-remain unchanged.
-The existing `_ps_and_gamma` cache keys, result layout, loading order, and
-`memory`, `numpy`, `hdf5`, and `formatted` storage formats are unchanged.
-An existing collision-tensor cache can still supply its first two columns.
-Existing reduced results therefore load before projection is attempted.
+Reduced results (`_ps_and_gamma`) keep their cache folders, layout, and
+`memory`, `numpy`, `hdf5`, and `formatted` storage, and they load before any
+projection is attempted. An existing collision-tensor cache can still supply
+its first two columns. A non-default `broadening_cutoff` adds a `bc_<value>`
+component to the `Phonons` and `Conductivity` cache folders; the default
+leaves folders unchanged.
 
-Eligible scalar calculations no longer implicitly populate the per-triplet
+Eligible scalar calculations do not populate the per-triplet
 sparse cache. Explicit `sparse_phase` and `sparse_potential` requests retain
 their TensorFlow sparse types, persistence formats, and loading behavior.
 When no reduced result exists, an existing sparse projection at the same
-width, broadening shape and kernel (in memory, or on disk under any disk
-storage) is reweighted for the requested temperature and statistics before
-streaming is considered. A temperature sweep therefore projects only once if
-`sparse_phase` is requested first; otherwise each temperature streams anew.
+width, broadening shape, cutoff, and kernel (in memory, or on disk under
+any disk storage) is reweighted for the requested temperature and statistics before
+streaming is considered. Because temperature is fixed per `Phonons` object,
+a temperature sweep reuses the projection only through disk storage: request
+`sparse_phase` once with `storage="numpy"`, `"hdf5"` or `"formatted"`, and
+later objects with the same folder, width, shape, cutoff, and kernel reweight
+it. Otherwise each temperature streams anew.
 
 ## Reproducing timings
 
@@ -122,6 +126,8 @@ loading precede the timer. The cold time includes CSR packing and first-use
 JIT compilation. Warm repeats explicitly remove the in-memory reduced and
 sparse caches, so they measure recomputation, including repacking, rather
 than cache hits. The cache attribute names used for invalidation are private.
+Repeats are compared bitwise, which the reproducibility guarantee above
+permits.
 
 ```python
 import os
@@ -158,8 +164,8 @@ with threadpool_limits(limits=1, user_api="blas"):
         timings.append(time.perf_counter() - started)
         if repeat == 0:
             reference = (phase.copy(), linewidth.copy())
-        np.testing.assert_allclose(phase, reference[0], rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(linewidth, reference[1], rtol=1e-12, atol=1e-13)
+        np.testing.assert_array_equal(phase, reference[0])
+        np.testing.assert_array_equal(linewidth, reference[1])
 print("cold seconds:", timings[0], "warm median seconds:", np.median(timings[1:]))
 peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 print("process peak MiB:", peak / (1024**2 if sys.platform == "darwin" else 1024))
@@ -171,95 +177,24 @@ and IFC loading. For the 216-atom fixture, use
 statistics with `is_classic=True`. Keep CPU affinity and worker/thread counts
 fixed when comparing revisions.
 
-### Integrated small-system measurements
+### Representative timings
 
-Measured on an AMD Threadripper 3970X, 32 physical/64 logical cores, 251 GiB
-RAM, with Python 3.11.13, NumPy 1.26.4, SciPy 1.17.1, TensorFlow 2.17.1,
-`sparse` 0.17.0, and Numba 0.61.2. All runs used CPU only, BLAS 1 thread,
-TensorFlow 2 intra-op/1 inter-op threads, `n_workers=1`, 300 K, Gaussian
-width `0.05/4.135` THz, and memory result storage. Warm values are medians of
-two actual recomputations; process RSS is reported in KiB. The before column
-uses the original `Phonons` projector from revision `d041c9b2`.
+Measured with the script above on a 32-core (64-thread) x86-64 workstation
+shared with other jobs, CPU only, BLAS one thread, quantum statistics at
+300 K, Gaussian width `0.05/4.135` THz. Each value is the range of two fresh
+processes. "Established" times one cold call of the per-triplet projector
+followed by its reduction, at `n_workers=1`. Process peaks were about 0.8 GiB
+for 32 atoms and 1.0 GiB for 216 atoms on every route.
 
 <table>
-  <thead><tr><th>Atoms / statistics</th><th>Cold seconds, before / after</th><th>Warm seconds, before / after</th><th>Process peak KiB, before / after</th></tr></thead>
+  <thead><tr><th>Atoms (modes)</th><th>n_workers</th><th>Cold seconds</th><th>Warm seconds</th><th>Established seconds</th></tr></thead>
   <tbody>
-    <tr><td>32 / quantum</td><td>0.875143 / 1.014457</td><td>0.459318 / 0.024936</td><td>674364 / 682956</td></tr>
-    <tr><td>32 / classical</td><td>0.869812 / 1.004792</td><td>0.453406 / 0.026521</td><td>673128 / 681048</td></tr>
-    <tr><td>216 / quantum</td><td>36.229568 / 5.764523</td><td>not measured / 4.777326</td><td>899440 / 849500</td></tr>
-    <tr><td>216 / classical</td><td>40.174935 / 5.831055</td><td>not measured / 4.791794</td><td>900292 / 848688</td></tr>
+    <tr><td>32 (96)</td><td>1</td><td>1.44–1.45</td><td>0.026–0.028</td><td>0.86–1.03</td></tr>
+    <tr><td>216 (648)</td><td>1</td><td>4.8–5.4</td><td>3.5–3.9</td><td>24–29</td></tr>
+    <tr><td>216 (648)</td><td>8</td><td>3.4–3.8</td><td>2.1–2.5</td><td>not measured</td></tr>
   </tbody>
 </table>
 
-Validation requires exact masks, selected-pair counts, cache keys, shapes,
-and dtypes. Float64 comparisons use `rtol=1e-12`, with `atol=1e-12` for phase
-space and `atol=1e-13` THz for linewidths, allowing reordered reductions.
-These runs differed by less than `6.8e-16` relative in phase space and
-`7.5e-15` in linewidths. Classical phase-space absolute differences reached
-`1.91e-6` because of the occupation scaling; the relative tolerance applies.
-Float32 QHGK checks use `rtol=5e-7`, `atol=1e-8` to allow float32 rounding:
-conductivity `(n, 3, 3)` is in W/(m K) and diffusivity `(1, n)` in mm squared/s.
-All small-system QHGK arrays were bitwise equal.
-
-### Integrated 1920-atom carbon measurement
-
-Both quantum and classical calculations used all 5760 modes, including 5757
-physical modes, at 300 K, Gaussian width `0.5/4.136` THz, `n_workers=32`, and
-memory result storage. They used the same hardware/software, CPU only,
-BLAS 1 thread, and TensorFlow 32 intra-op/1 inter-op threads. Automatic blocks were 512 columns
-and 256 modes. No large-system warm repeat was measured.
-
-The harmonic eigenvectors were pinned, and original reference frequencies
-and populations were installed to match the trusted reference inputs exactly.
-The preparation time below measures that installation, not a fresh harmonic
-recomputation. Timed totals exclude Python imports.
-
-<table>
-  <thead><tr><th>Integrated stage</th><th>Quantum seconds</th><th>Classical seconds</th></tr></thead>
-  <tbody>
-    <tr><td>Source IFC loading</td><td>332.710777</td><td>332.102758</td></tr>
-    <tr><td>Pinned harmonic/reference preparation</td><td>0.158391</td><td>0.031916</td></tr>
-    <tr><td>Projection, including packing and first-use JIT</td><td>427.050243</td><td>447.740163</td></tr>
-    <tr><td>CSR packing within projection</td><td>78.366589</td><td>78.332847</td></tr>
-    <tr><td>Projection kernel within projection, including JIT</td><td>348.478925</td><td>369.201588</td></tr>
-    <tr><td>QHGK transport</td><td>199.868253</td><td>243.532185</td></tr>
-    <tr><td>Total loading, preparation, projection, and transport</td><td>959.787671</td><td>1023.407029</td></tr>
-  </tbody>
-</table>
-
-Process-lifetime peak RSS, including loading and packing, was 87,563,448 KiB
-(83.507 GiB) for quantum and 87,565,212 KiB (83.509 GiB) for classical.
-In both runs, the authoritative source retained 24,323,877,720 bytes; CSR
-data, indices, and row pointers occupied 14,602,872,852 bytes for
-1,216,193,886 entries and 2,136,402 pair rows.
-
-The trusted earlier production report measured 51,695 s of legacy projection
-plus 1439 s of setup, including 331 s of IFC loading, and 242.8 GiB peak RSS.
-That historical run was not repeated. Relative to it, the integrated quantum
-projection is 121.05 times faster and peak RSS 2.91 times lower. New quantum
-loading, pinned preparation, and projection total 759.919411 s versus the
-earlier 53,134 s, a 69.92-fold pre-transport reduction with the harmonic
-preparation qualification above. No separate historical classical wall time
-was measured for this comparison.
-
-For each statistics choice, scalar comparisons against 40 original reference
-modes have exact inputs and selected-pair counts. Quantum/classical maximum
-relative differences were `9.82e-16`/`1.41e-15` for phase space and
-`1.01e-15`/`1.86e-15` for linewidths. Maximum absolute differences were
-`5.82e-11`/`4.58e-5` ps and `8.88e-16`/`1.55e-15` THz respectively, within
-the scalar tolerances above. All 5760-mode outputs in both runs were finite
-and nonphysical modes were zero.
-
-Full QHGK quantum diffusivity was bitwise equal; conductivity differed by at
-most `1.82e-12` W/(m K), or `1.77e-7` relative. Classical diffusivity differed
-by at most `4.66e-10` mm squared/s, or `1.14e-7` relative; conductivity by
-`1.46e-11` W/(m K). The largest classical conductivity relative difference,
-`3.17e-6`, occurs in near-zero off-diagonal components. All comparisons pass
-the original `atol=1e-8` plus `rtol=5e-7` times the reference magnitude;
-neither tolerance is relaxed. Total conductivity diagonals in W/(m K) are
-`(1.9136855602, 1.9244325161, 1.9094816446)` for quantum and
-`(3.5563695431, 3.5900201797, 3.5835828781)` for classical, matching production.
-
-The standalone 261 s/27.1 GiB prototype used permutation symmetry and float32
-IFC storage. Those numbers do not measure this float64 implementation, which
-retains its authoritative source and assumes no permutation symmetry.
+The cold 32-atom time is dominated by JIT compilation. Absolute times depend
+on the machine and its load; compare revisions on the same machine with
+interleaved runs.
