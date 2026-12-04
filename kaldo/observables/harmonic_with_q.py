@@ -1,11 +1,9 @@
 from dataclasses import dataclass
 from functools import cached_property
-import weakref
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.observable import Observable
 import numpy as np
-from hashlib import sha256
 from ase import units
 from ase import Atoms
 from opt_einsum import contract
@@ -37,17 +35,6 @@ MIN_N_MODES_TO_STORE = 1000
 
 
 _IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
-
-
-def _ifc2_source_digest(source_value):
-    """Content digest of an IFC2 source tensor for plan-cache identity."""
-    if hasattr(source_value, "todense"):
-        source_value = source_value.todense()
-    array = np.ascontiguousarray(np.asarray(source_value))
-    digest = sha256()
-    digest.update(str(array.shape).encode())
-    digest.update(array.tobytes())
-    return digest.hexdigest()[:16]
 
 
 def _validate_ifc_interpolation(mode):
@@ -796,20 +783,10 @@ class HarmonicWithQ(Observable, Storable):
             if cache is None:
                 cache = {}
                 self.second._ifc_interpolation_plan_cache = cache
-            source_value = getattr(self.second, "value", None)
-            if source_value is None:
-                source_value = self.second.dynmat
-            # The cached strong reference pins the array, so an identity hit
-            # can never alias a recycled id; reassignment misses and re-digests,
-            # but in-place edits of a cached source go undetected.
-            cached_digest = getattr(self.second, "_ifc2_digest_cache", None)
-            if cached_digest is None or cached_digest[0] is not source_value:
-                cached_digest = (source_value, _ifc2_source_digest(source_value))
-                self.second._ifc2_digest_cache = cached_digest
             key = (
                 self.ifc_interpolation_resolved,
                 self.second.translation_support.digest,
-                cached_digest[1],
+                self.second._source_digest(),
             )
             if key not in cache:
                 cache[key] = _HarmonicIFCInterpolation.build(
@@ -979,22 +956,19 @@ class HarmonicWithQ(Observable, Storable):
         )
 
     def _calculate_real_gamma_eigensystem(self, only_eigenvals):
-        """Solve, or reuse, the eigensystem shared by this IFC2 source.
+        """Solve, or reuse, the eigensystem shared by this IFC2 source and masses.
 
-        A weak reference on ``second`` lets the short-lived per-property
-        instances created by ``Phonons`` reuse an eigensystem that is still
+        ``SecondOrder`` holds the shared eigensystem weakly, so the short-lived
+        per-property instances created by ``Phonons`` reuse one that is still
         alive elsewhere without retaining it.
         """
-        value_ref, eigensystem_ref = getattr(self.second, "_gamma_eigensystem_ref", (None, None))
-        eigensystem = None
-        if value_ref is not None and value_ref() is self.second.value:
-            eigensystem = eigensystem_ref()
+        eigensystem = self.second._shared_gamma_eigensystem()
         if eigensystem is not None:
             return eigensystem[0].copy() if only_eigenvals else eigensystem
         if only_eigenvals:
             return _amorphous_eigensystem.gamma_eigenvalues(self.second, self.n_workers)
         eigensystem = _amorphous_eigensystem.gamma_eigensystem(self.second, self.n_workers)
-        self.second._gamma_eigensystem_ref = (weakref.ref(self.second.value), weakref.ref(eigensystem))
+        self.second._share_gamma_eigensystem(eigensystem)
         return eigensystem
 
     def calculate_eigensystem(self, only_eigenvals):

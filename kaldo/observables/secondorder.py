@@ -1,6 +1,8 @@
 from kaldo.observables.forceconstant import ForceConstant
 from ase import Atoms
+from hashlib import sha256
 import os
+import weakref
 import tensorflow as tf
 import ase.io
 import numpy as np
@@ -18,6 +20,29 @@ from kaldo.storable import Storable, lazy_property
 import kaldo.controllers.nac as nac
 
 logging = get_logger()
+_DIGEST_BLOCK_BYTES = 1 << 26
+
+
+def _ifc2_source_digest(source_value):
+    """Content digest of an IFC2 source tensor: its shape and its values in C order.
+
+    Dense sources are hashed in C-order blocks of at most 64 MiB, so a
+    non-contiguous source is never copied whole.
+    """
+    if hasattr(source_value, "todense"):
+        source_value = source_value.todense()
+    array = np.asarray(source_value)
+    digest = sha256()
+    digest.update(str(array.shape).encode())
+    if array.flags.c_contiguous:
+        digest.update(memoryview(array).cast("B"))
+        return digest.hexdigest()[:16]
+    leading = 0
+    while leading < array.ndim and array[(0,) * leading].nbytes > _DIGEST_BLOCK_BYTES:
+        leading += 1
+    for index in np.ndindex(array.shape[:leading]):
+        digest.update(np.ascontiguousarray(array[index]).tobytes())
+    return digest.hexdigest()[:16]
 
 
 def acoustic_sum_rule(dynmat):
@@ -50,9 +75,47 @@ class SecondOrder(ForceConstant, Storable):
         super().__init__(value=value, *kargs, **kwargs)
 
         self.n_modes = self.atoms.positions.shape[0] * 3
+        self._ifc2_digest_cache = None
+        self._gamma_eigensystem_cache = None
         self._nac_precomputed_cache = {}
         self._nac_short_range_force_constants_cache = {}
         self.storage = "numpy"
+
+    def _source_digest(self):
+        """Content digest of the IFC2 source, recomputed only when the array object changes.
+
+        The memo holds a strong reference to the source, so a recycled object
+        id cannot alias it; in-place edits of the source are not detected.
+        """
+        source_value = getattr(self, "value", None)
+        if source_value is None:
+            source_value = self.dynmat
+        cached = getattr(self, "_ifc2_digest_cache", None)
+        if cached is None or cached[0] is not source_value:
+            cached = (source_value, _ifc2_source_digest(source_value))
+            self._ifc2_digest_cache = cached
+        return cached[1]
+
+    def _gamma_eigensystem_key(self):
+        """Identity of the Gamma eigensystem: the IFC2 digest and a digest of the masses."""
+        masses = np.ascontiguousarray(self.atoms.get_masses(), dtype=np.float64)
+        return self._source_digest(), sha256(masses.tobytes()).hexdigest()[:16]
+
+    def _shared_gamma_eigensystem(self):
+        """The live real Gamma eigensystem for the current IFC2 and masses, or None.
+
+        Only a weak reference is held, so an eigensystem is shared while
+        something else keeps it alive and is released with its last user. The
+        returned array is borrowed: copy it before modifying it.
+        """
+        cached = getattr(self, "_gamma_eigensystem_cache", None)
+        if cached is None or cached[0] != self._gamma_eigensystem_key():
+            return None
+        return cached[1]()
+
+    def _share_gamma_eigensystem(self, eigensystem):
+        """Offer ``eigensystem`` ``(n+1, n)`` for reuse by later Gamma requests on this IFC2 and these masses."""
+        self._gamma_eigensystem_cache = (self._gamma_eigensystem_key(), weakref.ref(eigensystem))
 
     @lazy_property(label="", format="numpy")
     def nac_short_range_force_constants(self):

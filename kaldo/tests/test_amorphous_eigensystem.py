@@ -284,18 +284,68 @@ def test_unsupported_requests_keep_legacy_route(forceconstants, options):
     assert not HarmonicWithQ(**parameters)._is_real_gamma()
 
 
-def test_live_eigensystem_is_shared_not_retained(forceconstants):
+def _fresh_second():
+    return ForceConstants.from_folder(
+        folder=str(_FIXTURE), format="numpy", supercell=(1, 1, 1), is_acoustic_sum=True, only_second=True,
+    ).second
+
+
+def test_live_eigensystem_is_shared_and_released_with_its_last_user():
     import gc
-    first = _harmonic(forceconstants)._eigensystem
-    second = _harmonic(forceconstants)
-    assert second._eigensystem is first
-    eigenvalues = second.calculate_eigensystem(only_eigenvals=True)
+    import weakref
+
+    second = _fresh_second()
+    harmonic = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)
+    first = harmonic._eigensystem
+    harmonic_ref = weakref.ref(harmonic)
+    del harmonic
+    gc.collect()
+    assert harmonic_ref() is None, "the cache must not retain HarmonicWithQ"
+    other = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)
+    assert other._eigensystem is first
+    eigenvalues = other.calculate_eigensystem(only_eigenvals=True)
     np.testing.assert_array_equal(eigenvalues, first[0])
     assert not np.shares_memory(eigenvalues, first)
-    del first, second
+    first_ref = weakref.ref(first)
+    del first, other
     gc.collect()
-    _, eigensystem_ref = forceconstants.second._gamma_eigensystem_ref
-    assert eigensystem_ref() is None
+    assert first_ref() is None and second._shared_gamma_eigensystem() is None
+    key, reference = second._gamma_eigensystem_cache
+    assert all(isinstance(part, str) for part in key) and isinstance(reference, weakref.ref)
+
+
+@pytest.mark.parametrize("change", ["replace_ifc2", "masses"])
+def test_changed_ifc2_or_masses_are_not_served_a_stale_eigensystem(change):
+    second = _fresh_second()
+    first = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
+    if change == "replace_ifc2":
+        second.value = second.value * 1.21
+        expected = first[0] * 1.21
+    else:
+        second.atoms.set_masses(second.atoms.get_masses() * 4.0)
+        expected = first[0] / 4.0
+    assert second._shared_gamma_eigensystem() is None
+    changed = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
+    assert changed is not first
+    np.testing.assert_allclose(changed[0], expected, rtol=1e-12, atol=1e-8)
+
+
+def test_source_digest_streams_non_contiguous_ifc2_without_a_full_copy(monkeypatch):
+    from hashlib import sha256
+
+    from kaldo.observables import secondorder
+
+    monkeypatch.setattr(secondorder, "_DIGEST_BLOCK_BYTES", 4096)
+    value = _synthetic_second("F", translations=3, n_atoms=40).value
+    expected = sha256(str(value.shape).encode() + np.ascontiguousarray(value).tobytes()).hexdigest()[:16]
+    tracemalloc.start()
+    try:
+        actual = secondorder._ifc2_source_digest(value)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert actual == expected
+    assert peak < value.nbytes / 10, (peak, value.nbytes)
 
 
 def test_phonons_view_the_gamma_eigensystem(forceconstants):

@@ -191,7 +191,7 @@ def test_third_interpolation_cache_keys_on_content_not_object_identity():
 
 def test_second_digest_memo_hits_on_identity_and_misses_on_reassignment(monkeypatch):
     """The IFC2 digest runs once per source tensor and refreshes on reassignment."""
-    import kaldo.observables.harmonic_with_q as hwq_module
+    import kaldo.observables.secondorder as secondorder_module
     from kaldo.observables.harmonic_with_q import HarmonicWithQ
 
     forceconstants = ForceConstants.from_folder(
@@ -201,13 +201,13 @@ def test_second_digest_memo_hits_on_identity_and_misses_on_reassignment(monkeypa
         only_second=True,
     )
     calls = []
-    original = hwq_module._ifc2_source_digest
+    original = secondorder_module._ifc2_source_digest
 
     def counting(value):
         calls.append(1)
         return original(value)
 
-    monkeypatch.setattr(hwq_module, "_ifc2_source_digest", counting)
+    monkeypatch.setattr(secondorder_module, "_ifc2_source_digest", counting)
     q_point = np.array([0.25, 0.0, 0.0])
     first = HarmonicWithQ(q_point, forceconstants.second, storage="memory").frequency.flatten()
     HarmonicWithQ(q_point, forceconstants.second, storage="memory").frequency
