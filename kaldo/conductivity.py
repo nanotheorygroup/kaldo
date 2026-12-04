@@ -231,7 +231,8 @@ class Conductivity(Storable):
             super()._save_formatted_property(property_name, name, data)
 
     @lazy_property(
-        label='<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/<include_isotopes>/<method>/<length>/<finite_length_method>')
+        label=('<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/'
+               '<broadening_cutoff>/<include_isotopes>/<method>/<length>/<finite_length_method>'))
     def conductivity(self):
         """
         Calculate the thermal conductivity per mode in W/m/K
@@ -271,7 +272,8 @@ class Conductivity(Storable):
         return cond.real
 
     @lazy_property(
-        label='<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/<include_isotopes>/<method>/<length>/<finite_length_method>')
+        label=('<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/'
+               '<broadening_cutoff>/<include_isotopes>/<method>/<length>/<finite_length_method>'))
     def mean_free_path(self):
         """
         Calculate the mean_free_path per mode in A
@@ -299,7 +301,8 @@ class Conductivity(Storable):
         return mfp.real
 
     @lazy_property(
-        label='<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/<include_isotopes>/<method>/<length>/<finite_length_method>')
+        label=('<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/'
+               '<broadening_cutoff>/<include_isotopes>/<method>/<length>/<finite_length_method>'))
     def diffusivity(self):
         """
         Calculate the diffusivity, for each k point in k_points and each mode.
@@ -397,6 +400,7 @@ class Conductivity(Storable):
                 is_amorphous=phonons._is_amorphous,
                 is_nac=phonons.is_nac,
                 nac_bvk_supercell_matrix=phonons.nac_bvk_supercell_matrix,
+                n_workers=phonons.n_workers,
             )
             heat_capacity_2d = phonon.heat_capacity_2d
             if phonons.n_modes > 100:

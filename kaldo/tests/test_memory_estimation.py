@@ -7,7 +7,6 @@ Relevant code:
 """
 
 import logging as _logging
-import os
 import pickle
 import threading
 from unittest import mock
@@ -16,6 +15,7 @@ import pytest
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
+from kaldo.parallel import worker_count
 from kaldo.parallel.memory import (
     estimate_worker_memory_mb,
     probe_calculator_memory_mb,
@@ -154,7 +154,7 @@ def test_resolve_auto_selects_when_none(caplog):
             )
 
     assert result >= 1
-    assert result <= (os.cpu_count() or 1)
+    assert result <= worker_count(None)
     auto_log = [rec.message for rec in caplog.records if 'Auto-selecting' in rec.message]
     assert auto_log, 'Expected an auto-selection INFO log'
     assert 'n_atoms=4' in auto_log[0]
@@ -178,7 +178,7 @@ def test_resolve_headroom_env_reduces_safe_workers(monkeypatch):
                   use_scratch=True, jat_flush_every=50,
                   calculator=EMT, replicated_atoms=atoms)
     with mock.patch('kaldo.parallel.memory.psutil') as mock_psutil, \
-            mock.patch('kaldo.parallel.memory.os.cpu_count', return_value=64):
+            mock.patch('kaldo.parallel.memory.worker_count', return_value=64):
         mock_psutil.virtual_memory.return_value = _mock_virtual_memory(100_000, 128_000)
         mock_psutil.Process.return_value.memory_info.return_value.rss = 100 * 1024 * 1024
         monkeypatch.delenv('KALDO_MEMORY_HEADROOM', raising=False)
@@ -216,3 +216,28 @@ def test_probe_leaves_the_callers_calculator_picklable(attached):
         atoms.calc = calc
     probe_calculator_memory_mb(None if attached else calc, atoms)
     pickle.dumps(calc)
+
+
+def test_allocation_is_the_smallest_cgroup_limit_on_the_path_or_ram(tmp_path, monkeypatch):
+    """cgroup v2 limits of the process's group and its ancestors bound the allocation; 'max' does not."""
+    from kaldo.parallel import memory
+
+    root = tmp_path / "cgroup"
+    (root / "job" / "step").mkdir(parents=True)
+    (root / "memory.max").write_text("max\n")
+    (root / "job" / "memory.max").write_text(f"{3 * 1024 ** 3}\n")
+    (root / "job" / "step" / "memory.max").write_text("max\n")
+    proc = tmp_path / "proc_cgroup"
+    proc.write_text("0::/job/step\n")
+    assert sorted(memory._cgroup_memory_limits(str(proc), str(root))) == [3 * 1024 ** 3]
+
+    v1 = tmp_path / "v1"
+    (v1 / "memory" / "slurm").mkdir(parents=True)
+    (v1 / "memory" / "slurm" / "memory.limit_in_bytes").write_text("2048\n")
+    proc.write_text("5:cpu,cpuacct:/slurm\n4:memory:/slurm\n")
+    assert list(memory._cgroup_memory_limits(str(proc), str(v1))) == [2048]
+
+    monkeypatch.setattr(memory, "_cgroup_memory_limits", lambda: iter([2048, 4096]))
+    assert memory.allocation_bytes() == 2048
+    monkeypatch.setattr(memory, "_cgroup_memory_limits", lambda: iter([]))
+    assert memory.allocation_bytes() == memory.psutil.virtual_memory().total

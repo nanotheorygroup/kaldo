@@ -17,14 +17,14 @@ Usage::
 import pickle
 import warnings
 
-from kaldo.parallel.executor import get_executor, SerialExecutor
+from kaldo.parallel.executor import get_executor, SerialExecutor, worker_count
 from kaldo.parallel.dispatcher import dispatch_with_resume
 from kaldo.parallel.memory import resolve_n_workers
 
 __all__ = [
     'get_executor', 'SerialExecutor', 'is_parallel',
     'validate_parallel_calculator', 'maybe_warn_ml_delta_shift',
-    'dispatch_with_resume', 'resolve_n_workers',
+    'dispatch_with_resume', 'resolve_n_workers', 'worker_count',
 ]
 
 

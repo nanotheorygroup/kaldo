@@ -3,14 +3,15 @@ from functools import cached_property
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.observable import Observable
+from kaldo.observables.secondorder import harmonic_source_key, share_gamma_eigensystem, shared_gamma_eigensystem
 import numpy as np
-from hashlib import sha256
 from ase import units
 from ase import Atoms
 from opt_einsum import contract
 from kaldo.storable import FOLDER_NAME, lazy_property, Storable
 import tensorflow as tf
 from kaldo.helpers.logger import get_logger, log_size
+from kaldo.controllers import _amorphous_eigensystem
 from kaldo.controllers.nac import (
     normalize_bvk_supercell_matrix,
     ensure_kernel_cache,
@@ -35,17 +36,6 @@ MIN_N_MODES_TO_STORE = 1000
 
 
 _IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
-
-
-def _ifc2_source_digest(source_value):
-    """Content digest of an IFC2 source tensor for plan-cache identity."""
-    if hasattr(source_value, "todense"):
-        source_value = source_value.todense()
-    array = np.ascontiguousarray(np.asarray(source_value))
-    digest = sha256()
-    digest.update(str(array.shape).encode())
-    digest.update(array.tobytes())
-    return digest.hexdigest()[:16]
 
 
 def _validate_ifc_interpolation(mode):
@@ -386,6 +376,7 @@ class HarmonicWithQ(Observable, Storable):
         is_nac=None,
         nac_bvk_supercell_matrix=None,
         nac_q_direction=(1, 0, 0),
+        n_workers=1,
         *kargs,
         **kwargs,
     ):
@@ -410,6 +401,9 @@ class HarmonicWithQ(Observable, Storable):
         ``nac_q_direction`` is a reduced reciprocal direction used only for
         the directional Gamma limit. ``nac_bvk_supercell_matrix`` identifies
         the force-constant BvK grid; it is not a request to remesh IFCs.
+
+        ``n_workers`` sets the CPU threads of the real amorphous Gamma
+        eigensolver; ``None`` uses the CPU affinity count.
         """
         super().__init__(folder=folder, *kargs, **kwargs)
         # Input arguments
@@ -478,12 +472,17 @@ class HarmonicWithQ(Observable, Storable):
                 self._resolve_nac_bvk_supercell_matrix()
             )
         self.is_nw = is_nw
+        self.n_workers = n_workers
         if (q_point == [0, 0, 0]).all():
             if self.is_nw:
                 self.physical_mode[0, :4] = False
             else:
                 self.physical_mode[0, :3] = False
-        if self.n_modes > MIN_N_MODES_TO_STORE:
+        # Small systems keep per-q results in memory, to avoid one folder per q
+        # point. The real Gamma route has a single folder, and Phonons builds a
+        # new instance per property, so it honours disk storage at every size;
+        # otherwise each property would diagonalize again.
+        if self.n_modes > MIN_N_MODES_TO_STORE or (storage != 'memory' and self._is_real_gamma()):
             self.storage = storage
         else:
             self.storage = 'memory'
@@ -789,20 +788,10 @@ class HarmonicWithQ(Observable, Storable):
             if cache is None:
                 cache = {}
                 self.second._ifc_interpolation_plan_cache = cache
-            source_value = getattr(self.second, "value", None)
-            if source_value is None:
-                source_value = self.second.dynmat
-            # The cached strong reference pins the array, so an identity hit
-            # can never alias a recycled id; reassignment misses and re-digests,
-            # but in-place edits of a cached source go undetected.
-            cached_digest = getattr(self.second, "_ifc2_digest_cache", None)
-            if cached_digest is None or cached_digest[0] is not source_value:
-                cached_digest = (source_value, _ifc2_source_digest(source_value))
-                self.second._ifc2_digest_cache = cached_digest
             key = (
                 self.ifc_interpolation_resolved,
                 self.second.translation_support.digest,
-                cached_digest[1],
+                *harmonic_source_key(self.second),
             )
             if key not in cache:
                 cache[key] = _HarmonicIFCInterpolation.build(
@@ -825,6 +814,8 @@ class HarmonicWithQ(Observable, Storable):
 
     def calculate_participation_ratio(self):
         n_atoms = self.n_modes // 3
+        if self._is_real_gamma():
+            return _amorphous_eigensystem.participation_ratio(self._eigensystem[1:])
         eigenvectors = self._eigensystem[1:, :]
         eigenvectors = tf.transpose(eigenvectors)
         eigenvectors = np.reshape(eigenvectors, (self.n_modes, n_atoms, 3))
@@ -962,10 +953,35 @@ class HarmonicWithQ(Observable, Storable):
             dynamical = dynamical.real
         return tf.convert_to_tensor(dynamical)
 
+    def _is_real_gamma(self):
+        """Whether the amorphous Gamma matrix takes the real dense eigensolver."""
+        return (
+            self.is_amorphous and (np.asarray(self.q_point) == 0).all()
+            and _amorphous_eigensystem.is_eligible(self.second, self.distance_threshold, self.is_nac)
+        )
+
+    def _calculate_real_gamma_eigensystem(self, only_eigenvals):
+        """Solve, or reuse, the eigensystem shared by this IFC2 source and masses.
+
+        ``second`` holds the shared eigensystem weakly, so the short-lived
+        per-property instances created by ``Phonons`` reuse one that is still
+        alive elsewhere without retaining it.
+        """
+        eigensystem = shared_gamma_eigensystem(self.second)
+        if eigensystem is not None:
+            return eigensystem[0].copy() if only_eigenvals else eigensystem
+        if only_eigenvals:
+            return _amorphous_eigensystem.gamma_eigenvalues(self.second, self.n_workers)
+        eigensystem = _amorphous_eigensystem.gamma_eigensystem(self.second, self.n_workers)
+        share_gamma_eigensystem(self.second, eigensystem)
+        return eigensystem
+
     def calculate_eigensystem(self, only_eigenvals):
         """Return eigenvalues, optionally together with column eigenvectors."""
         if self.is_nac:
             return self._calculate_nac_eigensystem(only_eigenvals=only_eigenvals)
+        if self._is_real_gamma():
+            return self._calculate_real_gamma_eigensystem(only_eigenvals)
         dyn_s = self._dynmat_fourier
 
         if only_eigenvals:
@@ -974,6 +990,12 @@ class HarmonicWithQ(Observable, Storable):
             log_size(self._dynmat_fourier.shape, type=complex, name='eigensystem')
             esystem = tf.linalg.eigh(dyn_s)
             esystem = tf.concat(axis=0, values=(esystem[0][tf.newaxis, :], esystem[1]))
+            if self.is_amorphous and esystem.dtype == tf.float64:
+                # Same eigenvector sign convention as the real Gamma route, so
+                # both routes return the same gauge.
+                esystem = esystem.numpy()
+                _amorphous_eigensystem.fix_column_signs(esystem[1:])
+                esystem = tf.convert_to_tensor(esystem)
         return esystem
 
     def phonon_mode_frames(self, mode_index, amplitude=0.1, time_step=0.01, n_steps=100):

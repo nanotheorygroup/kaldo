@@ -34,6 +34,7 @@ THIRD_ORDER_FILE_SPARSE = 'third.npz'
 THIRD_ORDER_FILE = 'third.npy'
 
 _IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
+_FINITE_CHECK_ENTRIES = 8_000_000
 
 
 def _ifc3_source_digest(source_value):
@@ -107,6 +108,34 @@ def _rank8_ifc3(value, n_atoms, n_translations):
     )
 
 
+def _gamma_mode_coords(value, n_atoms, n_translations):
+    """Int64 mode indices ``(3, nnz)`` of each stored COO IFC3 entry, without its translations.
+
+    Accepts the rank-8 or the flattened rank-3 layout of ``_rank8_ifc3``. The
+    Gamma sum over both translation axes then adds entries that share mode
+    indices. Computing the indices directly avoids sparse's multi-axis sum,
+    which reshapes to ``n_modes**3`` rows and promotes coordinates narrower
+    than int64 to uint64 (rejected by ``ufunc.reduceat``), and avoids eight
+    rows of rank-8 coordinates for a flattened source.
+    """
+    n_modes = 3 * n_atoms
+    coords = value.coords
+    modes = np.empty((3, value.nnz), dtype=np.int64)
+    if value.shape == (n_modes, n_translations * n_modes, n_translations * n_modes):
+        modes[0] = coords[0]
+        np.remainder(coords[1], n_modes, out=modes[1], casting="unsafe")
+        np.remainder(coords[2], n_modes, out=modes[2], casting="unsafe")
+        return modes
+    rank8 = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
+    if value.shape == rank8:
+        for row, (atom, cartesian) in enumerate(((0, 1), (3, 4), (6, 7))):
+            np.multiply(coords[atom], 3, out=modes[row], casting="unsafe")
+            modes[row] += coords[cartesian].astype(np.int64, copy=False)
+        return modes
+    _rank8_ifc3(value, n_atoms, n_translations)  # Raises the shape error for any other layout.
+    raise AssertionError(f"unreachable for IFC3 shape {value.shape}")
+
+
 def _coalesced_coo(coords, data, shape, dtype):
     """Build a deterministic COO and sum entries mapped to the same slot."""
     data = np.asarray(data, dtype=dtype)
@@ -150,6 +179,106 @@ class ThirdOrder(ForceConstant):
     the source tensor. This preserves literal file provenance and allows
     explicit periodic or Wigner--Seitz diagnostics to coexist safely.
     """
+
+    def _gamma_storage_modes(self) -> int:
+        """Validate IFC3 storage for Gamma reads and return ``3*n_atoms``.
+
+        Accepted shapes are rank-three ``(n,S*n,S*n)`` and canonical rank-eight
+        ``(N,3,S,N,3,S,N,3)`` with ``N=n_atoms``, ``n=3*N``, and ``S`` the size
+        of :attr:`translation_support`; values must be real.
+        """
+        n_atoms, n_translations = len(self.atoms), self.n_translations
+        n_modes = 3 * n_atoms
+        rank8_shape = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
+        rank3_shape = (n_modes, n_translations * n_modes, n_translations * n_modes)
+        if self.value.shape not in (rank3_shape, rank8_shape):
+            raise ValueError("third-order IFC shape does not match atoms and translation support")
+        if self.value.dtype.kind not in "biuf":
+            raise TypeError("Gamma IFC3 reads require real values")
+        return n_modes
+
+    def _gamma_entries(
+        self, selection: slice | np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Read selected stored IFC3 entries as Gamma-point Cartesian mode indices.
+
+        Sparse storage only. ``selection`` is a slice or an integer
+        ``(batch,)`` array of positions in the stored entries. Returns
+        ``(i, j, k, values)``: three int64 ``(batch,)`` index arrays in
+        ``[0, 3*n_atoms)`` in the ``(central, partner-j, partner-k)`` order of
+        :meth:`gamma_contracted_value`, and float64 ``(batch,)`` values in
+        eV/Angstrom^3. Entries that differ only in their translations share
+        ``(i, j, k)`` and are not summed: at Gamma both Fourier phases are one,
+        so the caller obtains the Gamma tensor by summing them. Only the
+        selected entries are read; the source is never modified.
+
+        Raises
+        ------
+        TypeError
+            If the storage is dense, or its values are not real.
+        ValueError
+            If the shape does not match the atoms and translation support, a
+            selected coordinate lies outside the shape, or the fill value is
+            nonzero.
+        """
+        value = self.value
+        if not isinstance(value, COO):
+            raise TypeError("_gamma_entries reads sparse IFC3 storage; use _gamma_slab for dense storage")
+        n_modes = self._gamma_storage_modes()
+        if value.fill_value != 0:
+            raise ValueError("Gamma IFC3 reads require zero-filled sparse storage")
+        coords = value.coords[:, selection].astype(np.int64, copy=False)
+        if np.any(coords < 0) or any(np.any(axis >= size) for axis, size in zip(coords, value.shape)):
+            raise ValueError("third-order IFC coordinates are outside its shape")
+        values = np.asarray(value.data[selection], dtype=np.float64)
+        if value.ndim == 3:
+            return coords[0], coords[1] % n_modes, coords[2] % n_modes, values
+        return 3 * coords[0] + coords[1], 3 * coords[3] + coords[4], 3 * coords[6] + coords[7], values
+
+    def _gamma_slab(self, partner_j: int) -> np.ndarray:
+        """Return the Gamma IFC3 slab ``Phi[:, partner_j, :]`` in eV/Angstrom^3.
+
+        Dense storage only. The result is an owned float64 ``(n, n)`` array,
+        ``n=3*n_atoms``, summed over both translation axes in the order of
+        :meth:`gamma_contracted_value`. The source is read through a view for
+        every memory order, so scratch is bounded by one slab.
+
+        Raises
+        ------
+        TypeError
+            If the storage is sparse, or its values are not real.
+        ValueError
+            If the shape does not match the atoms and translation support, or
+            ``partner_j`` is outside ``[0, n)``.
+        """
+        if isinstance(self.value, COO):
+            raise TypeError("_gamma_slab reads dense IFC3 storage; use _gamma_entries for sparse storage")
+        n_modes = self._gamma_storage_modes()
+        if not 0 <= partner_j < n_modes:
+            raise ValueError(f"partner index {partner_j} is outside [0, {n_modes})")
+        rank8 = _rank8_ifc3(np.asarray(self.value), len(self.atoms), self.n_translations)
+        slab = rank8[:, :, :, partner_j // 3, partner_j % 3, :, :, :].sum(axis=(2, 3), dtype=np.float64)
+        return slab.reshape(n_modes, n_modes)
+
+    def _check_finite(self) -> None:
+        """Raise ``ValueError`` if any IFC3 value is NaN or infinite.
+
+        Non-finite force constants are defective input, not an unsupported
+        option, so every projection rejects them before any work. Sparse
+        storage is checked through its fill value and stored entries, never
+        densified. Values are read in blocks along the first axis, so the
+        boolean scratch stays near ``_FINITE_CHECK_ENTRIES`` bytes (more only
+        when a single first-axis row is larger).
+        """
+        value = self.value
+        if isinstance(value, COO):
+            if not np.isfinite(value.fill_value):
+                raise ValueError("third-order IFC contains NaN or infinite values")
+            value = value.data
+        value = np.asarray(value)
+        rows = max(1, _FINITE_CHECK_ENTRIES * value.shape[0] // max(1, value.size))
+        if not all(np.isfinite(value[start:start + rows]).all() for start in range(0, value.shape[0], rows)):
+            raise ValueError("third-order IFC contains NaN or infinite values")
 
     def get_interpolation(self, mode="auto"):
         """Compile IFC3 for the requested real-space interpolation rule.
@@ -218,9 +347,10 @@ class ThirdOrder(ForceConstant):
         At Gamma the two IFC3 Fourier phases are identically one. The exact
         tensor consumed by a Gamma-only amorphous calculation is therefore
         ``sum_Rj,Rk Phi(Rj,Rk)``. Performing that reduction on the canonical
-        rank-eight representation supports compact, literal, and expanded
+        rank-eight indices supports compact, literal, and expanded
         translation supports without confusing their size with the physical
-        replica count.
+        replica count. Sparse sources are folded through int64 mode indices,
+        so any coordinate dtype and any system size is reduced exactly.
 
         Returns
         -------
@@ -228,8 +358,11 @@ class ThirdOrder(ForceConstant):
             Tensor with shape ``(3*n_atoms, 3*n_atoms, 3*n_atoms)`` in the
             historical ``(central, partner-j, partner-k)`` mode ordering.
         """
-        rank8 = _rank8_ifc3(self.value, len(self.atoms), self.n_translations)
         n_modes = 3 * len(self.atoms)
+        if isinstance(self.value, COO):
+            coords = _gamma_mode_coords(self.value, len(self.atoms), self.n_translations)
+            return _coalesced_coo(coords, self.value.data, (n_modes,) * 3, self.value.data.dtype)
+        rank8 = _rank8_ifc3(self.value, len(self.atoms), self.n_translations)
         return rank8.sum(axis=(2, 5)).reshape((n_modes, n_modes, n_modes))
 
     @staticmethod

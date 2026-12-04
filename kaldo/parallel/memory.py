@@ -16,6 +16,7 @@ import os
 import pickle
 import psutil
 from kaldo.helpers.logger import get_logger
+from kaldo.parallel.executor import worker_count
 
 logging = get_logger()
 
@@ -170,7 +171,8 @@ def resolve_n_workers(requested_workers, n_atoms, n_replicas, use_scratch,
     ----------
     requested_workers : int or None
         User-requested ``n_workers``. ``None`` means kaldo chooses the
-        largest safe value based on memory profiling and ``cpu_count``.
+        largest safe value based on memory profiling and the CPUs available
+        to this process (:func:`~kaldo.parallel.worker_count`).
     n_atoms : int
         Unit cell atom count.
     n_replicas : int
@@ -219,10 +221,11 @@ def resolve_n_workers(requested_workers, n_atoms, n_replicas, use_scratch,
     safe_workers = max(1, math.floor((usable_mb - PARENT_RESERVE_MB) / estimate_mb))
 
     if requested_workers is None:
-        auto = min(os.cpu_count() or 1, safe_workers)
+        available = worker_count(None)
+        auto = min(available, safe_workers)
         logging.info(
             f'Auto-selecting n_workers={auto} '
-            f'(memory-safe cap={safe_workers}, cpu_count={os.cpu_count() or 1}). '
+            f'(memory-safe cap={safe_workers}, available CPUs={available}). '
             f'n_atoms={n_atoms}, n_replicas={n_replicas}, mode={mode}; '
             f'est. {estimate_mb:.0f} MB/worker; '
             f'{usable_mb:.0f} MB usable of {total_mb:.0f} MB total.'
@@ -240,3 +243,45 @@ def resolve_n_workers(requested_workers, n_atoms, n_replicas, use_scratch,
         )
 
     return requested_workers
+
+
+_CGROUP_ROOT = '/sys/fs/cgroup'
+
+
+def _cgroup_memory_limits(proc_cgroup='/proc/self/cgroup', root=_CGROUP_ROOT):
+    """Yield the memory limits in bytes of this process's cgroup and its ancestors.
+
+    Reads cgroup v2 ``memory.max`` and cgroup v1 ``memory.limit_in_bytes``.
+    ``max`` (no limit) and unreadable files yield nothing.
+    """
+    try:
+        with open(proc_cgroup) as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        hierarchy, controllers, path = (line.split(':', 2) + ['', ''])[:3]
+        if hierarchy == '0' and controllers == '':
+            base, filename = root, 'memory.max'
+        elif 'memory' in controllers.split(','):
+            base, filename = os.path.join(root, 'memory'), 'memory.limit_in_bytes'
+        else:
+            continue
+        parts = [part for part in path.split('/') if part]
+        for depth in range(len(parts), -1, -1):
+            try:
+                with open(os.path.join(base, *parts[:depth], filename)) as handle:
+                    value = handle.read().strip()
+            except OSError:
+                continue
+            if value.isdigit():
+                yield int(value)
+
+
+def allocation_bytes():
+    """Memory this process may hold, in bytes: physical RAM, or a smaller cgroup limit.
+
+    Fixed for a node and job, unlike free memory, so decisions derived from it
+    (block sizes, solver drivers) repeat from run to run.
+    """
+    return min([psutil.virtual_memory().total, *_cgroup_memory_limits()])
