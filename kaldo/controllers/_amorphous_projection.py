@@ -11,13 +11,12 @@ from collections.abc import Callable
 import functools
 import os
 
-import ase.units as units
 import numpy as np
 from psutil import virtual_memory
 from sparse import COO as _COO
 from threadpoolctl import threadpool_limits
 
-from kaldo.controllers.anharmonic import GAMMA_TO_THZ
+from kaldo.controllers.anharmonic import three_phonon_prefactor
 from kaldo.controllers.dirac_kernel import gaussian_delta
 from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
@@ -203,8 +202,8 @@ def _run_tiles_numpy(
     ``omega`` is ``(n,)`` in rad/ps; ``sigma`` and ``threshold`` are rad/ps.
     Dimensionless occupations ``(n,)`` and the package hbar conversion yield
     phase space and linewidth in the existing package units and THz.
-    ``scales`` is ``(n,)`` with ``pi*hbar*GAMMA_TO_THZ/(4*omega)`` on
-    physical modes and zero elsewhere, using the package unit conversion.
+    ``scales`` is ``(n,)`` with ``anharmonic.three_phonon_prefactor(omega)``
+    on physical modes and zero elsewhere.
     """
     reduced = np.zeros((intermediate.shape[0], 2), dtype=np.float64)
     counts = np.zeros((intermediate.shape[0], 2), dtype=np.int64)
@@ -301,7 +300,7 @@ def _project(
     physical = np.ascontiguousarray(physical)
     tile_reducer = _load_tile_reducer()
     scales = np.zeros(n_modes, dtype=np.float64)
-    scales[physical] = np.pi * units._hbar / 4 * GAMMA_TO_THZ / omega[physical]
+    scales[physical] = three_phonon_prefactor(omega[physical])
     contracted_buffer = np.empty(layout.pair_i.size * column_block, dtype=np.float64)
     intermediate_buffer = np.empty(mode_block * n_modes * column_block, dtype=np.float64)
     edges = np.linspace(0, n_modes, min(n_modes, workers * 4) + 1, dtype=int)

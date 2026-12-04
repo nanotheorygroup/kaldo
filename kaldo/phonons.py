@@ -1910,7 +1910,6 @@ class Phonons(Storable):
         del gamma_third, coords, data
         physical_mode = self.physical_mode.reshape((self.n_k_points, self.n_modes))
         logging.info("Projection started")
-        hbar = units._hbar
         sigma_tf = tf.constant(self.third_bandwidth, dtype=tf.float64)
         n_modes = self.n_modes
         broadening_shape = self.broadening_shape
@@ -1953,7 +1952,7 @@ class Phonons(Storable):
                 coords = tf.stack((mup_vec, mupp_vec), axis=-1)
                 pot_times_dirac = tf.gather_nd(scaled_potential_tf, coords) ** 2
                 pot_times_dirac /= tf.gather(omega[0], mup_vec) * tf.gather(omega[0], mupp_vec)
-                pot_times_dirac *= np.pi * hbar / 4.0 * GAMMA_TO_THZ / omega.flatten()[nu_single]
+                pot_times_dirac *= aha.three_phonon_prefactor(omega.flatten()[nu_single])
                 
                 # Convert to sparse tensor using the same indices as sparse_phase
                 sparse_potential_tensor = tf.SparseTensor(

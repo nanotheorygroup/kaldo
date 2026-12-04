@@ -478,3 +478,21 @@ def test_unavailable_compiled_reducer_warns_once_and_uses_numpy(monkeypatch, cap
         projection._load_tile_reducer.cache_clear()
     assert reducers == {projection._run_tiles_numpy}
     assert sum("Compiled pair-first reducer unavailable" in record.getMessage() for record in caplog.records) == 1
+
+
+def test_compiled_gaussian_and_occupation_match_canonical_arithmetic():
+    """The compiled reducer keeps its own scalar arithmetic; it must equal dirac_kernel and anharmonic."""
+    kernels = pytest.importorskip("kaldo.controllers._projection_kernels")
+    from kaldo.controllers.dirac_kernel import gaussian_delta
+
+    for sigma in np.geomspace(1e-3, 10.0, 9):  # angular widths in rad/ps
+        normalization, sigma_squared = kernels._gaussian_constants(sigma)
+        differences = np.linspace(-2 * sigma, 2 * sigma, 41)
+        compiled = np.array([kernels._gaussian(difference, normalization, sigma_squared) for difference in differences])
+        np.testing.assert_array_max_ulp(compiled, gaussian_delta(differences, sigma), maxulp=2)
+    occupations = np.array([0.0, 1e-6, 0.3, 1.0, 7.5, 1e4])
+    for row in occupations:
+        for column in occupations:
+            for channel in (0, 1):
+                expected = anharmonic.population_delta(bool(channel), row, column, 1.0, False)
+                assert kernels._population_factor(channel, row, column) == expected

@@ -25,6 +25,19 @@ HBAR = units._hbar
 THZ_TO_MEV = units.J * HBAR * 2 * np.pi * 1e15
 
 
+def three_phonon_prefactor(omega):
+    """Return ``pi*hbar/4 * GAMMA_TO_THZ / omega`` for initial angular frequencies in rad/ps.
+
+    Multiplied by ``|V|^2 / (omega' omega'')``, with ``V`` the IFC3 projected
+    on three mass-rescaled eigenvectors (eV/(Angstrom^3 amu^1.5)), and by the
+    broadened delta and occupation factor, it gives the three-phonon linewidth
+    in THz. ``omega`` may be a scalar or an array; the result has its shape.
+    The Gamma amorphous projectors take it from here; the crystal projector in
+    ``sparse_potential_mu`` applies the same factors in another order.
+    """
+    return np.pi * HBAR / 4 * GAMMA_TO_THZ / omega
+
+
 def calculate_ps_and_gamma(sparse_phase, sparse_potential, population, is_balanced, n_phonons, is_amorphous,
                            is_gamma_tensor_enabled=False, hbar_factor=1):
     # Set up the output array

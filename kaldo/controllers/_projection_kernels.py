@@ -71,6 +71,26 @@ def _gemm_into(
     )
 
 
+@numba.njit(nogil=True)
+def _gaussian_constants(sigma: float) -> tuple[float, float]:
+    """Return ``(1/sqrt(pi sigma^2), sigma^2)`` for an angular width ``sigma``."""
+    return 1 / np.sqrt(np.pi * sigma ** 2), sigma ** 2
+
+
+@numba.njit(nogil=True, error_model="numpy")
+def _gaussian(difference: float, normalization: float, sigma_squared: float) -> float:
+    """Compiled twin of :func:`kaldo.controllers.dirac_kernel.gaussian_delta`."""
+    return normalization * np.exp(-difference * difference / sigma_squared)
+
+
+@numba.njit(nogil=True)
+def _population_factor(channel: int, population_row: float, population_column: float) -> float:
+    """Compiled twin of unbalanced :func:`kaldo.controllers.anharmonic.population_delta` (channel 1 = absorption)."""
+    if channel:
+        return population_row - population_column
+    return 0.5 * (1 + population_row + population_column)
+
+
 @numba.njit(nogil=True, error_model="numpy")
 def _reduce_tiles(
     tiles: np.ndarray, eigenvectors_t: np.ndarray, intermediate: np.ndarray, column_offset: int,
@@ -86,8 +106,7 @@ def _reduce_tiles(
     transpose = np.array([ord("N")], dtype=np.uint8)
     dimensions = np.empty(6, dtype=np.int32)
     scalars = np.array([1., 0.])
-    normalization = 1 / np.sqrt(np.pi * sigma ** 2)
-    sigma_squared = sigma ** 2
+    normalization, sigma_squared = _gaussian_constants(sigma)
     for tile in tiles:
         slot, initial, channel, row_start, row_stop, column_start, column_stop = tile
         rows, columns = row_stop - row_start, column_stop - column_start
@@ -107,14 +126,11 @@ def _reduce_tiles(
                 column_mode = column_start + column
                 difference = base - omega[column_mode]
                 if physical[column_mode] and abs(difference) < threshold:
-                    phase = normalization * np.exp(-difference * difference / sigma_squared)
+                    phase = _gaussian(difference, normalization, sigma_squared)
                     squared = potential[row, column] ** 2
                     squared /= omega[row_mode] * omega[column_mode]
                     squared *= scales[initial]
-                    if channel:
-                        population_delta = population[row_mode] - population[column_mode]
-                    else:
-                        population_delta = 0.5 * (1 + population[row_mode] + population[column_mode])
+                    population_delta = _population_factor(channel, population[row_mode], population[column_mode])
                     phase_sum += phase * population_delta
                     gamma_sum += ((squared * hbar_factor) * phase) * population_delta
                     selected += 1
