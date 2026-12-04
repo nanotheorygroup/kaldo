@@ -21,6 +21,7 @@ import pytest
 from kaldo.controllers import _amorphous_eigensystem
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables.harmonic_with_q import HarmonicWithQ
+from kaldo.observables.secondorder import shared_gamma_eigensystem
 from kaldo.phonons import Phonons
 
 _FIXTURE = Path(__file__).resolve().parent / "data" / "input" / "amorphous-si-tersoff-32"
@@ -435,7 +436,7 @@ def test_live_eigensystem_is_shared_and_released_with_its_last_user():
     first_ref = weakref.ref(first)
     del first, other
     gc.collect()
-    assert first_ref() is None and second._shared_gamma_eigensystem() is None
+    assert first_ref() is None and shared_gamma_eigensystem(second) is None
     key, reference = second._gamma_eigensystem_cache
     assert all(isinstance(part, str) for part in key) and isinstance(reference, weakref.ref)
 
@@ -450,7 +451,7 @@ def test_changed_ifc2_or_masses_are_not_served_a_stale_eigensystem(change):
     else:
         second.atoms.set_masses(second.atoms.get_masses() * 4.0)
         expected = first[0] / 4.0
-    assert second._shared_gamma_eigensystem() is None
+    assert shared_gamma_eigensystem(second) is None
     changed = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
     assert changed is not first
     np.testing.assert_allclose(changed[0], expected, rtol=1e-12, atol=1e-8)

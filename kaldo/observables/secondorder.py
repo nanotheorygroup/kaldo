@@ -45,6 +45,48 @@ def _ifc2_source_digest(source_value):
     return digest.hexdigest()[:16]
 
 
+def source_digest(second):
+    """Content digest of ``second``'s IFC2 source (``value``, else ``dynmat``), memoized on ``second``.
+
+    Accepts any object with those attributes, not only ``SecondOrder``. The
+    memo holds a strong reference to the source, so a recycled object id
+    cannot alias it; replacing the array re-digests, in-place edits of the
+    source are not detected.
+    """
+    source_value = getattr(second, "value", None)
+    if source_value is None:
+        source_value = second.dynmat
+    cached = getattr(second, "_ifc2_digest_cache", None)
+    if cached is None or cached[0] is not source_value:
+        cached = (source_value, _ifc2_source_digest(source_value))
+        second._ifc2_digest_cache = cached
+    return cached[1]
+
+
+def _gamma_eigensystem_key(second):
+    """Identity of a Gamma eigensystem: the IFC2 digest and a digest of the masses."""
+    masses = np.ascontiguousarray(second.atoms.get_masses(), dtype=np.float64)
+    return source_digest(second), sha256(masses.tobytes()).hexdigest()[:16]
+
+
+def shared_gamma_eigensystem(second):
+    """The live real Gamma eigensystem for ``second``'s current IFC2 and masses, or None.
+
+    Only a weak reference is kept on ``second``, so an eigensystem is shared
+    while something else keeps it alive and is released with its last user.
+    The returned array is borrowed: copy it before modifying it.
+    """
+    cached = getattr(second, "_gamma_eigensystem_cache", None)
+    if cached is None or cached[0] != _gamma_eigensystem_key(second):
+        return None
+    return cached[1]()
+
+
+def share_gamma_eigensystem(second, eigensystem):
+    """Offer ``eigensystem`` ``(n+1, n)`` for reuse by later Gamma requests on the same IFC2 and masses."""
+    second._gamma_eigensystem_cache = (_gamma_eigensystem_key(second), weakref.ref(eigensystem))
+
+
 def acoustic_sum_rule(dynmat):
     n_unit = dynmat[0].shape[0]
     sumrulecorr = 0.0
@@ -80,42 +122,6 @@ class SecondOrder(ForceConstant, Storable):
         self._nac_precomputed_cache = {}
         self._nac_short_range_force_constants_cache = {}
         self.storage = "numpy"
-
-    def _source_digest(self):
-        """Content digest of the IFC2 source, recomputed only when the array object changes.
-
-        The memo holds a strong reference to the source, so a recycled object
-        id cannot alias it; in-place edits of the source are not detected.
-        """
-        source_value = getattr(self, "value", None)
-        if source_value is None:
-            source_value = self.dynmat
-        cached = getattr(self, "_ifc2_digest_cache", None)
-        if cached is None or cached[0] is not source_value:
-            cached = (source_value, _ifc2_source_digest(source_value))
-            self._ifc2_digest_cache = cached
-        return cached[1]
-
-    def _gamma_eigensystem_key(self):
-        """Identity of the Gamma eigensystem: the IFC2 digest and a digest of the masses."""
-        masses = np.ascontiguousarray(self.atoms.get_masses(), dtype=np.float64)
-        return self._source_digest(), sha256(masses.tobytes()).hexdigest()[:16]
-
-    def _shared_gamma_eigensystem(self):
-        """The live real Gamma eigensystem for the current IFC2 and masses, or None.
-
-        Only a weak reference is held, so an eigensystem is shared while
-        something else keeps it alive and is released with its last user. The
-        returned array is borrowed: copy it before modifying it.
-        """
-        cached = getattr(self, "_gamma_eigensystem_cache", None)
-        if cached is None or cached[0] != self._gamma_eigensystem_key():
-            return None
-        return cached[1]()
-
-    def _share_gamma_eigensystem(self, eigensystem):
-        """Offer ``eigensystem`` ``(n+1, n)`` for reuse by later Gamma requests on this IFC2 and these masses."""
-        self._gamma_eigensystem_cache = (self._gamma_eigensystem_key(), weakref.ref(eigensystem))
 
     @lazy_property(label="", format="numpy")
     def nac_short_range_force_constants(self):

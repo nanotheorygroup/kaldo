@@ -3,6 +3,7 @@ from functools import cached_property
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.observable import Observable
+from kaldo.observables.secondorder import share_gamma_eigensystem, shared_gamma_eigensystem, source_digest
 import numpy as np
 from ase import units
 from ase import Atoms
@@ -786,7 +787,7 @@ class HarmonicWithQ(Observable, Storable):
             key = (
                 self.ifc_interpolation_resolved,
                 self.second.translation_support.digest,
-                self.second._source_digest(),
+                source_digest(self.second),
             )
             if key not in cache:
                 cache[key] = _HarmonicIFCInterpolation.build(
@@ -958,17 +959,17 @@ class HarmonicWithQ(Observable, Storable):
     def _calculate_real_gamma_eigensystem(self, only_eigenvals):
         """Solve, or reuse, the eigensystem shared by this IFC2 source and masses.
 
-        ``SecondOrder`` holds the shared eigensystem weakly, so the short-lived
+        ``second`` holds the shared eigensystem weakly, so the short-lived
         per-property instances created by ``Phonons`` reuse one that is still
         alive elsewhere without retaining it.
         """
-        eigensystem = self.second._shared_gamma_eigensystem()
+        eigensystem = shared_gamma_eigensystem(self.second)
         if eigensystem is not None:
             return eigensystem[0].copy() if only_eigenvals else eigensystem
         if only_eigenvals:
             return _amorphous_eigensystem.gamma_eigenvalues(self.second, self.n_workers)
         eigensystem = _amorphous_eigensystem.gamma_eigensystem(self.second, self.n_workers)
-        self.second._share_gamma_eigensystem(eigensystem)
+        share_gamma_eigensystem(self.second, eigensystem)
         return eigensystem
 
     def calculate_eigensystem(self, only_eigenvals):
