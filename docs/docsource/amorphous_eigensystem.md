@@ -25,7 +25,9 @@ first row and eigenvector `k` in column `k`.
 ## Solvers, memory and threads
 
 For `n = 3N` modes, the eigensystem buffer holds `8 n^2` bytes; the IFC2
-source holds another `8 S n^2` bytes. Divide and conquer (`dsyevd`) needs a
+source holds another `8 S n^2` bytes. Assembly reads the source in place
+whatever its memory layout (C or Fortran order, or strided), so it allocates
+no copy of it. Divide and conquer (`dsyevd`) needs a
 further `16 n^2` bytes of workspace. When that workspace does not fit in 90%
 of the available memory, the solver switches to MRRR (`dsyevr`), which needs
 `8 n^2` bytes for its separate eigenvector array but is slower. Eigenvalue-only

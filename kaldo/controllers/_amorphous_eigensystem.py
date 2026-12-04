@@ -44,20 +44,25 @@ def is_eligible(second, distance_threshold, is_nac) -> bool:
 
 @numba.njit(parallel=True, nogil=True)
 def _fill_dynamical_matrix(value, inverse_sqrt_mass, sqrt_mass, scale, out):
-    """Mass-weight ``value(n,S,n)`` eV/A^2 into ``out(n,n)`` (rad/ps)^2.
+    """Mass-weight ``value(N,3,S,N,3)`` eV/A^2 into ``out(3N,3N)`` (rad/ps)^2.
 
-    Element arithmetic matches ``SecondOrder.calculate_dynmat`` followed by the
-    Gamma sum over literal translations ``S``.
+    ``value`` is indexed in place, whatever its strides, so no copy of the
+    IFC2 is made. Element arithmetic matches ``SecondOrder.calculate_dynmat``
+    followed by the Gamma sum over literal translations ``S`` in ascending
+    order.
     """
-    n = out.shape[0]
-    n_translations = value.shape[1]
-    for row in numba.prange(n):
+    n_atoms = value.shape[0]
+    n_translations = value.shape[2]
+    for row in numba.prange(3 * n_atoms):
+        atom, alpha = row // 3, row % 3
         left = inverse_sqrt_mass[row]
-        for column in range(n):
-            total = 0.0
-            for translation in range(n_translations):
-                total += ((value[row, translation, column] * left) / sqrt_mass[column]) * scale
-            out[row, column] = total
+        for other in range(n_atoms):
+            for beta in range(3):
+                column = 3 * other + beta
+                total = 0.0
+                for translation in range(n_translations):
+                    total += ((value[atom, alpha, translation, other, beta] * left) / sqrt_mass[column]) * scale
+                out[row, column] = total
 
 
 @numba.njit(parallel=True, nogil=True)
@@ -245,16 +250,13 @@ def _diagonalize(a, vectors, workers):
 
 def _assemble(second, out, workers):
     value = second.value[0]
-    n = out.shape[0]
     masses = np.repeat(np.asarray(second.atoms.get_masses(), dtype=np.float64), 3)
     sqrt_mass = np.sqrt(masses)
     inverse_sqrt_mass = 1 / sqrt_mass
     previous = numba.get_num_threads()
     numba.set_num_threads(min(workers, numba.config.NUMBA_NUM_THREADS))
     try:
-        _fill_dynamical_matrix(
-            value.reshape(n, value.shape[2], n), inverse_sqrt_mass, sqrt_mass, _EV_TO_TENJOVERMOL, out,
-        )
+        _fill_dynamical_matrix(value, inverse_sqrt_mass, sqrt_mass, _EV_TO_TENJOVERMOL, out)
     finally:
         numba.set_num_threads(previous)
 

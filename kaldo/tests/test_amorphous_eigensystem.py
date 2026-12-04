@@ -6,7 +6,10 @@ reached by a non-binding ``distance_threshold``. Eigenvalues are in (rad/ps)^2.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
+import tracemalloc
 
+from ase import Atoms
 import numpy as np
 import pytest
 
@@ -63,6 +66,63 @@ def test_assembly_matches_legacy_fourier_matrix(forceconstants, reference):
     _amorphous_eigensystem._assemble(forceconstants.second, assembled, 2)
     # Only Wigner--Seitz tie weights (summing to one) separate the two.
     np.testing.assert_allclose(assembled, legacy, rtol=1e-14, atol=1e-11)
+
+
+def _synthetic_second(layout: str, translations: int, n_atoms: int = 7) -> SimpleNamespace:
+    """IFC2 ``(1, N, 3, S, N, 3)`` in eV/Angstrom^2 with unequal masses, stored in ``layout``."""
+    rng = np.random.default_rng(700 + translations)
+    shape = (1, n_atoms, 3, translations, n_atoms, 3)
+    if layout == "C":
+        value = rng.normal(size=shape)
+    elif layout == "F":
+        value = np.asfortranarray(rng.normal(size=shape))
+    else:
+        # Padded Cartesian axes and every other translation: the atom and Cartesian
+        # axes cannot be merged without a copy.
+        value = rng.normal(size=(1, n_atoms, 4, 2 * translations, n_atoms, 4))[:, :, :3, ::2, :, :3]
+    assert value.shape == shape and value.flags.c_contiguous == (layout == "C")
+    atoms = Atoms(f"Si{n_atoms}", positions=np.zeros((n_atoms, 3)), masses=rng.uniform(1.0, 200.0, n_atoms))
+    return SimpleNamespace(value=value, atoms=atoms)
+
+
+def _reference_dynamical_matrix(second) -> np.ndarray:
+    """Gamma dynamical matrix in (rad/ps)^2: translations summed, then mass-weighted."""
+    value = second.value[0]
+    n = 3 * value.shape[0]
+    summed = value.sum(axis=2).reshape(n, n)
+    sqrt_mass = np.sqrt(np.repeat(second.atoms.get_masses(), 3))
+    return summed / np.outer(sqrt_mass, sqrt_mass) * _amorphous_eigensystem._EV_TO_TENJOVERMOL
+
+
+@pytest.mark.parametrize("translations", [1, 3])
+@pytest.mark.parametrize("layout", ["C", "F", "strided"])
+def test_assembly_reads_any_source_layout(layout, translations):
+    second = _synthetic_second(layout, translations)
+    n = 3 * second.value.shape[1]
+    assembled = np.empty((n, n))
+    _amorphous_eigensystem._assemble(second, assembled, 2)
+    np.testing.assert_allclose(assembled, _reference_dynamical_matrix(second), rtol=1e-13, atol=1e-11)
+    contiguous = SimpleNamespace(value=np.ascontiguousarray(second.value), atoms=second.atoms)
+    expected = np.empty((n, n))
+    _amorphous_eigensystem._assemble(contiguous, expected, 1)
+    np.testing.assert_array_equal(assembled, expected)
+
+
+@pytest.mark.parametrize("layout", ["F", "strided"])
+def test_assembly_does_not_copy_the_source(layout):
+    """Only O(n) mass arrays may be allocated, never a copy of the O(n^2 S) IFC2."""
+    second = _synthetic_second(layout, translations=3, n_atoms=40)
+    n = 3 * second.value.shape[1]
+    out = np.empty((n, n))
+    _amorphous_eigensystem._assemble(second, out, 1)  # Compile this layout before measuring.
+    tracemalloc.start()
+    try:
+        _amorphous_eigensystem._assemble(second, out, 1)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    source_bytes = second.value.size * second.value.itemsize
+    assert peak < source_bytes / 10, (peak, source_bytes)
 
 
 @pytest.mark.parametrize("driver", ["evd", "evr"])
