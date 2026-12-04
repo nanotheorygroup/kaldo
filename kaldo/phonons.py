@@ -26,7 +26,7 @@ from kaldo.controllers import _amorphous_projection
 import tensorflow as tf
 import kaldo.controllers.isotopic as isotopic
 from concurrent.futures import as_completed
-from kaldo.parallel import dispatch_with_resume, get_executor
+from kaldo.parallel import dispatch_with_resume, get_executor, worker_count
 from scipy import stats
 import numpy as np
 from scipy.integrate import trapezoid
@@ -630,8 +630,8 @@ class Phonons(Storable):
                  _ifc_interpolation: str | None = None,
                  **kwargs):
         self.forceconstants = forceconstants
-        if n_workers is not None and n_workers < 1:
-            raise ValueError(f"n_workers must be >= 1 or None, got {n_workers}")
+        if n_workers is not None:
+            worker_count(n_workers)  # Reject non-integer or non-positive counts before any harmonic work.
         self.n_workers = n_workers
         self.projection_output_dir = projection_output_dir
         self.is_classic = is_classic

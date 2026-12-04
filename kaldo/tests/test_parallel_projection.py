@@ -113,11 +113,12 @@ def test_projection_output_dir_with_resume(si_forceconstants, serial_phonons, tm
             )
 
 
-def test_n_workers_zero_raises():
-    """n_workers=0 should raise ValueError."""
+@pytest.mark.parametrize("n_workers", [0, -1, 2.0, True])
+def test_invalid_n_workers_raises_at_construction(n_workers):
+    """A count the executors would reject fails before any harmonic work."""
     fc = ForceConstants.from_folder("kaldo/tests/si-crystal", supercell=(3, 3, 3), format="eskm")
-    with pytest.raises(ValueError, match="n_workers must be >= 1"):
-        Phonons(forceconstants=fc, kpts=(3, 3, 3), temperature=300, n_workers=0)
+    with pytest.raises(ValueError, match="n_workers must be an integer >= 1"):
+        Phonons(forceconstants=fc, kpts=(3, 3, 3), temperature=300, n_workers=n_workers)
 
 
 def test_sparse_worker_and_storage_payload_round_trip():
