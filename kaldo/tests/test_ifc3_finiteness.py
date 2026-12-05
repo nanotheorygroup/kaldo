@@ -56,13 +56,6 @@ def test_non_finite_ifc3_raises_before_projection(request, monkeypatch, route, s
     if route == "crystal":
         options["kpts"] = (2, 2, 2)
     phonons = Phonons(forceconstants=forceconstants, **options)
-    is_eligible, eligibility = _amorphous_projection.is_eligible, []
-
-    def recording_is_eligible(*args):
-        eligibility.append(is_eligible(*args))
-        return eligibility[-1]
-
-    monkeypatch.setattr(_amorphous_projection, "is_eligible", recording_is_eligible)
     started = Mock(side_effect=AssertionError("projection started on non-finite IFC3"))
     monkeypatch.setattr(_amorphous_projection, "pack_gamma_pairs", started)
     monkeypatch.setattr(Phonons, "_project_amorphous", started)
@@ -70,5 +63,4 @@ def test_non_finite_ifc3_raises_before_projection(request, monkeypatch, route, s
 
     with pytest.raises(ValueError, match="NaN or infinite"):
         phonons.sparse_phase if route in ("sparse-request", "crystal") else phonons._ps_and_gamma
-    assert eligibility == {"streaming": [True], "established": [False]}.get(route, [])
     assert not started.called

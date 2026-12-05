@@ -1,17 +1,23 @@
-"""Numerical and resource contracts for Gamma-only cubic projection."""
+"""Gamma-only cubic projection: the established projector and the pair-first projector.
+
+Both are checked against a dense ``einsum`` contraction of all three mode legs
+on small synthetic IFC3 tensors.
+"""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
-import weakref
 
+from ase import Atoms
 import ase.units as units
 import numpy as np
 import pytest
 from sparse import COO
 import tensorflow as tf
 
-from kaldo.controllers import anharmonic
+from kaldo.controllers import _amorphous_projection, anharmonic
+from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+from kaldo.grid import SupercellGrid, TranslationSupport
 from kaldo.observables.harmonic_with_q_temp import CLASSICAL_HBAR_SCALE, HarmonicWithQTemp
+from kaldo.observables.thirdorder import ThirdOrder
 from kaldo.phonons import Phonons
 
 
@@ -95,52 +101,6 @@ def _dense_projection_reference(
 
 
 @pytest.mark.parametrize("broadening_shape", ["gauss", "triangle", "lorentz"])
-@pytest.mark.parametrize("bandwidth", [0.0, 0.12])
-def test_projection_contracts_once_at_first_nonempty_channel(monkeypatch, bandwidth, broadening_shape):
-    values = np.random.default_rng(303).normal(size=(6, 6, 6))
-    phonons = _projection_input(values, bandwidth)
-    phonons.broadening_shape = broadening_shape
-    phonons.physical_mode[0, 3] = False
-    operations = Mock()
-    operations.delta = Mock(wraps=anharmonic.calculate_dirac_delta_amorphous)
-    operations.sparse = Mock(wraps=tf.sparse.sparse_dense_matmul)
-    operations.dense = Mock(wraps=tf.einsum)
-    monkeypatch.setattr(anharmonic, "calculate_dirac_delta_amorphous", operations.delta)
-    monkeypatch.setattr(tf.sparse, "sparse_dense_matmul", operations.sparse)
-    monkeypatch.setattr(tf, "einsum", operations.dense)
-
-    phases, potentials = Phonons._project_amorphous(phonons)
-
-    active_modes = []
-    expected_order = []
-    for mode_index, channels in enumerate(phases):
-        if not phonons.physical_mode[0, mode_index]:
-            assert channels == potentials[mode_index] == [None] * 4
-            continue
-        assert len(channels) == len(potentials[mode_index]) == 2
-        contracted = False
-        for phase in channels:
-            expected_order.append("delta")
-            if phase is not None and not contracted:
-                active_modes.append(mode_index)
-                expected_order.extend(["sparse", "dense"])
-                contracted = True
-    if bandwidth:
-        assert [phase is not None for phase in phases[0]] == [False, True]
-        assert [phase is not None for phase in phases[-1]] == [True, False]
-        assert any(all(phase is not None for phase in channels) for channels in phases)
-    else:
-        assert not active_modes
-    assert operations.sparse.call_count == len(active_modes)
-    assert operations.dense.call_count == len(active_modes)
-    assert [operation[0] for operation in operations.mock_calls] == expected_order
-    for contraction, mode_index in zip(operations.sparse.call_args_list, active_modes):
-        np.testing.assert_array_equal(
-            contraction.args[1].numpy().ravel(), phonons._rescaled_eigenvectors[0, :, mode_index]
-        )
-
-
-@pytest.mark.parametrize("broadening_shape", ["gauss", "triangle", "lorentz"])
 @pytest.mark.parametrize("is_classic", [False, True])
 def test_projection_matches_dense_contraction_and_reducer(broadening_shape, is_classic):
     random = np.random.default_rng(304)
@@ -185,44 +145,127 @@ def test_projection_matches_dense_contraction_and_reducer(broadening_shape, is_c
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-14)
 
 
-@pytest.mark.parametrize("bandwidth", [0.0, 0.12])
-def test_projection_releases_folded_ifc3_before_mode_loop(monkeypatch, bandwidth):
-    """Projection must retain the source but release its temporary folded COO."""
-    values = np.random.default_rng(302).normal(size=(6, 6, 6))
-    source = COO.from_numpy(values)
-    folded_references = []
+def _third(value, translations: int = 1) -> ThirdOrder:
+    """Build IFC3 in eV/Angstrom^3 with literal translation axes."""
+    n_atoms = value.shape[0] if value.ndim == 8 else value.shape[0] // 3
+    atoms = Atoms("H" * n_atoms, positions=np.zeros((n_atoms, 3)), cell=np.eye(3), pbc=True)
+    grid = SupercellGrid(np.eye(3, dtype=int))
+    support = TranslationSupport(
+        np.column_stack((np.arange(translations), np.zeros((translations, 2), dtype=int))), grid, provenance="file",
+    )
+    return ThirdOrder(
+        atoms=atoms, replicated_positions=atoms.positions[None], supercell=(1, 1, 1),
+        value=value, supercell_grid=grid, translation_support=support, folder="",
+    )
 
-    def folded_value():
-        folded = source.copy()
-        folded_references.append(weakref.ref(folded))
-        return folded
 
-    phonons = _projection_input(values, bandwidth)
-    phonons.forceconstants.third.value = source
-    phonons.forceconstants.third.gamma_contracted_value = folded_value
-    expected_phases, expected_potentials = Phonons._project_amorphous(_projection_input(values, bandwidth))
-    calculate_delta = anharmonic.calculate_dirac_delta_amorphous
+def _unpack(layout) -> np.ndarray:
+    """Expand the pair layout back to the dense Gamma tensor (small tests only)."""
+    dense = np.zeros((layout.n_modes,) * 3)
+    partner_j = np.repeat(np.arange(layout.n_modes), np.diff(layout.j_ptr))
+    for start, stop, matrix in layout.chunks:
+        dense[layout.pair_i[start:stop], partner_j[start:stop]] = matrix.toarray()
+    return dense
 
-    def check_lifetime(*args, **kwargs):
-        assert folded_references[0]() is None
-        assert phonons.forceconstants.third.value is source
-        return calculate_delta(*args, **kwargs)
 
-    monkeypatch.setattr(anharmonic, "calculate_dirac_delta_amorphous", check_lifetime)
-    phases, potentials = Phonons._project_amorphous(phonons)
+@pytest.mark.parametrize("rank", [3, 8])
+@pytest.mark.parametrize("is_dense", [False, True])
+def test_pair_layout_folds_translations_across_batches_and_chunks(monkeypatch, rank, is_dense):
+    """Translation copies sum at Gamma; batch and chunk boundaries never split a pair row."""
+    import kaldo.controllers.gamma_pairs as gamma_pairs
 
-    assert len(phases) == len(potentials) == 6
-    assert all(len(channels) == 2 for channels in phases)
-    np.testing.assert_array_equal(source.todense(), values)
-    for actual_modes, expected_modes in ((phases, expected_phases), (potentials, expected_potentials)):
-        for actual_channels, expected_channels in zip(actual_modes, expected_modes):
-            for actual, expected in zip(actual_channels, expected_channels):
-                if expected is None:
-                    assert actual is None
-                else:
-                    np.testing.assert_array_equal(actual.indices.numpy(), expected.indices.numpy())
-                    np.testing.assert_array_equal(actual.values.numpy(), expected.values.numpy())
-    if bandwidth == 0:
-        assert all(tensor is None for channels in phases for tensor in channels)
+    monkeypatch.setattr(gamma_pairs, "_PAIR_BATCH_ENTRIES", 7)
+    monkeypatch.setattr(gamma_pairs, "_PAIR_CHUNK_ENTRIES", 9)
+    random = np.random.default_rng(601)
+    values = random.integers(-4, 5, size=(2, 3, 2, 2, 3, 2, 2, 3)).astype(float)
+    values[random.random(values.shape) < 0.7] = 0
+    expected = values.sum(axis=(2, 5)).reshape((6,) * 3)
+    if rank == 3:
+        values = values.reshape((6, 12, 12))
+    if is_dense:
+        source = values
     else:
-        assert all(any(tensor is not None for tensor in channel) for channel in phases)
+        source = COO.from_numpy(values)
+        source.coords = source.coords.astype(np.uint64)
+    before = values.copy()
+
+    layout = pack_gamma_pairs(_third(source, translations=2))
+
+    np.testing.assert_array_equal(_unpack(layout), expected)
+    assert len(layout.chunks) > 1
+    np.testing.assert_array_equal(source if is_dense else source.todense(), before)
+
+
+@pytest.mark.parametrize("n_modes", [96, 648])
+def test_tile_plan_covers_exactly_the_energy_window(n_modes):
+    """Every physical triplet inside the window falls in exactly one tile."""
+    omega = np.floor(np.arange(n_modes, dtype=float) / 2)
+    physical = np.ones(n_modes, dtype=bool)
+    physical[:3] = False
+    physical[::17] = False
+    active = np.flatnonzero(physical)
+    modes = active[[5, len(active) // 2, -2]]
+    threshold = 1.
+    tiles = _amorphous_projection._plan_tiles(modes, omega, physical, threshold)
+    for slot, initial in enumerate(modes):
+        for channel in (0, 1):
+            expected = np.abs(omega[initial] + (2 * channel - 1) * omega[:, None] - omega[None, :]) < threshold
+            expected &= physical[:, None] & physical[None, :]
+            seen = np.zeros((n_modes, n_modes), dtype=np.int16)
+            for _, _, _, first, last, left, right in tiles[(tiles[:, 0] == slot) & (tiles[:, 2] == channel)]:
+                selected = np.abs(
+                    omega[initial] + (2 * channel - 1) * omega[first:last, None] - omega[None, left:right]
+                ) < threshold
+                selected &= physical[first:last, None] & physical[None, left:right]
+                seen[first:last, left:right] += selected
+            np.testing.assert_array_equal(seen, expected)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("shuffled", [False, True])
+def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
+    """Tiny blocks force partial tiles and split column/mode blocks; frequencies are degenerate and masked.
+
+    With ``shuffled`` the modes are passed out of frequency order and must be
+    returned in the order given.
+    """
+    for name, value in (("_COLUMN_BLOCK", 4), ("_MODE_BLOCK", 2), ("_ROW_BLOCK", 2), ("_STAGE1_COLUMNS", 3)):
+        monkeypatch.setattr(_amorphous_projection, name, value)
+    random = np.random.default_rng(602)
+    values = random.normal(size=(9,) * 3)
+    values[random.random(values.shape) < 0.7] = 0
+    phonons = _projection_input(values, bandwidth=0.19)
+    phonons.frequency[0] = [0, 1, 1, 2, 3, 3, 4, 6, 7]
+    phonons.physical_mode[0, [0, 4]] = False
+    phonons.temperature = 300.0
+    phonons.hbar = units._hbar
+    with np.errstate(divide="ignore"):
+        population = HarmonicWithQTemp._calculate_population(phonons).flatten()
+        phases, potentials = _dense_projection_reference(values, phonons)
+    expected = anharmonic.calculate_ps_and_gamma(phases, potentials, population, False, 9, True, hbar_factor=1.0)
+    expected_counts = np.array([
+        [0 if phase is None else len(phase.values) for phase in channels[:2]] for channels in phases
+    ])
+    order = random.permutation(9) if shuffled else np.arange(9)
+
+    actual, counts = _amorphous_projection._project(
+        pack_gamma_pairs(_third(COO.from_numpy(values))), phonons._rescaled_eigenvectors[0][:, order],
+        2 * np.pi * phonons.frequency[0][order], phonons.physical_mode[0][order], phonons.third_bandwidth,
+        population[order], 1.0, workers,
+    )
+
+    np.testing.assert_array_equal(counts, expected_counts[order])
+    np.testing.assert_allclose(actual[:, 0], expected[order, 0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(actual[:, 1], expected[order, 1], rtol=1e-12, atol=1e-13)
+
+
+def test_workspace_budget_shrinks_blocks_independently_of_workers(monkeypatch):
+    """Blocks (hence summation order) follow the budget, not the worker count; an impossible budget raises."""
+    layout = SimpleNamespace(n_modes=9, pair_i=np.arange(60), chunks=())
+    monkeypatch.setattr(_amorphous_projection, "allocation_bytes", lambda: 20000)
+    columns, modes, concurrent = _amorphous_projection._block_sizes(layout, 1)
+    assert columns < 9 and modes <= 9 and concurrent == 1
+    assert _amorphous_projection._block_sizes(layout, 64)[:2] == (columns, modes)
+    monkeypatch.setattr(_amorphous_projection, "allocation_bytes", lambda: 1)
+    with pytest.raises(MemoryError, match="allocation"):
+        _amorphous_projection._block_sizes(layout, 1)

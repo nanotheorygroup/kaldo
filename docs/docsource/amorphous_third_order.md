@@ -15,17 +15,14 @@ The route applies to `Phonons.phase_space` and `anharmonic_bandwidth` when
 `kpts=(1, 1, 1)`, the harmonic supercell contains one cell,
 `broadening_shape="gauss"`, and `is_balanced=False`, at any
 `broadening_cutoff`. Both quantum and classical statistics are supported. It
-requires a finite, nonnegative scalar `third_bandwidth` in THz, finite sorted
-frequencies, and strictly positive frequencies on physical modes. A zero width or empty physical selection
-returns zeros.
+requires a scalar `third_bandwidth` in THz; a zero width or an empty physical
+selection returns zeros. Other broadening shapes and balanced or
+collision-tensor calculations use the established projector.
 
-The source IFC3 must be a real float64 NumPy array or zero-filled
-`sparse.COO`. Eigenvectors, frequencies, and populations must use the
-supported real float64 NumPy representations; eigenvectors and physical
-populations must be finite. Eligibility is decided before any work. Other
-broadening shapes, balanced or collision-tensor calculations, unsupported
-array types, and non-float64 inputs use the established projector. Once a
-request is eligible, every error is raised; none reroutes the calculation.
+The IFC3 may be a NumPy array or a zero-filled `sparse.COO` of real values;
+dense storage is converted to `sparse.COO` on entry. Eigenvectors,
+frequencies, and populations are converted to float64, and modes are
+reordered internally by frequency, so any mode order is accepted.
 
 IFC3 containing NaN or infinite values is defective input rather than an
 unsupported option: every projection route, crystal included, raises
@@ -95,13 +92,11 @@ Eigenvectors of nearly degenerate modes are defined only up to a rotation
 within their subspace, so the individual linewidths of such modes can differ
 by more, while their sum over the subspace is insensitive to the rotation.
 
-The reducer is compiled with Numba, a required dependency, on the first
-eligible calculation in a process, so the first call can be slower for small
-systems. If the compiled module cannot be loaded, for example because SciPy
-exposes an unsupported BLAS interface, kALDo logs one warning and uses a NumPy
-reducer that performs the same operation. Errors during the calculation
-itself propagate. TensorFlow remains a dependency for harmonic, crystal,
-explicit sparse, and tensor calculations.
+The final reduction is a Numba kernel (Numba is already required through
+`sparse`). It is compiled on the first eligible calculation and cached on
+disk, so only the first process after installation pays the compilation
+time. TensorFlow remains a dependency for harmonic, crystal, explicit sparse,
+and tensor calculations.
 
 ## Caches
 
@@ -128,8 +123,8 @@ it. Otherwise each temperature streams anew.
 
 Run the following from the repository root in a fresh Python process. It
 uses the public scalar properties and memory storage. Harmonic setup and IFC
-loading precede the timer. The cold time includes CSR packing and first-use
-JIT compilation. Warm repeats explicitly remove the in-memory reduced and
+loading precede the timer. The cold time includes CSR packing (and JIT
+compilation when no cached kernel exists yet). Warm repeats explicitly remove the in-memory reduced and
 sparse caches, so they measure recomputation, including repacking, rather
 than cache hits. The cache attribute names used for invalidation are private.
 Repeats are compared bitwise, which the reproducibility guarantee above

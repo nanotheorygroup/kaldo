@@ -1850,17 +1850,13 @@ class Phonons(Storable):
         hbar_factor = CLASSICAL_HBAR_SCALE if self.is_classic else 1
 
         # Dispatch order: a compatible reduced result was already tried by the
-        # caller; an existing sparse projection is reweighted; an eligible
-        # scalar request streams; everything else uses the sparse projector.
-        # The rescaled eigenvectors (an n^2 copy) are built only for streaming.
+        # caller; an existing sparse projection is reweighted; a scalar
+        # Gaussian, unbalanced request streams through the pair-first
+        # projector; everything else uses the sparse projector.
         sparse_projection = None
         if self._is_amorphous and not is_gamma_tensor_enabled:
             sparse_projection = self._load_sparse_projection()
-            if sparse_projection is None and _amorphous_projection.is_eligible(
-                self.forceconstants.third, self.eigenvectors[0], self.frequency, self.physical_mode,
-                self.third_bandwidth, population_flat, self.broadening_shape, self.is_balanced,
-                self._broadening_cutoff,
-            ):
+            if sparse_projection is None and self.broadening_shape == "gauss" and not self.is_balanced:
                 self.forceconstants.third._check_finite()
                 return _amorphous_projection.project_scalar(
                     self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
