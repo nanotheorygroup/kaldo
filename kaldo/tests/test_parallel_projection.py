@@ -113,6 +113,26 @@ def test_projection_output_dir_with_resume(si_forceconstants, serial_phonons, tm
             )
 
 
+def test_projection_checkpoints_are_separated_by_broadening_cutoff(si_forceconstants, tmp_path):
+    """A wider cutoff in the same checkpoint directory projects again and keeps more triplets."""
+    output_dir = tmp_path / "projection_output"
+
+    def stored_triplets(**options):
+        phonons = Phonons(
+            forceconstants=si_forceconstants, kpts=(3, 3, 3), temperature=300, is_classic=True,
+            folder=str(tmp_path / f"cutoff_{options.get('broadening_cutoff')}"), n_workers=1,
+            projection_output_dir=str(output_dir), **options,
+        )
+        return sum(int(tensor.values.shape[0]) for channels in phonons.sparse_phase for tensor in channels
+                   if tensor is not None)
+
+    default = stored_triplets()
+    wider = stored_triplets(broadening_cutoff=4.0)
+    namespaces = sorted(path.name for path in output_dir.iterdir())
+    assert len(namespaces) == 2 and namespaces[0] + "_bc_4.0" == namespaces[1]
+    assert wider > default
+
+
 @pytest.mark.parametrize("n_workers", [0, -1, 2.0, True])
 def test_invalid_n_workers_raises_at_construction(n_workers):
     """A count the executors would reject fails before any harmonic work."""

@@ -17,7 +17,7 @@ from kaldo.conductivity import Conductivity
 from kaldo.controllers import _amorphous_eigensystem
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables.harmonic_with_q import HarmonicWithQ
-from kaldo.observables.secondorder import shared_gamma_eigensystem
+from kaldo.observables.secondorder import harmonic_source_key, shared_gamma_eigensystem
 from kaldo.phonons import Phonons
 
 _FIXTURE = Path(__file__).resolve().parent / "data" / "input" / "amorphous-si-tersoff-32"
@@ -149,7 +149,7 @@ def test_driver_selection_bounds_workspace_by_the_allocation(monkeypatch):
     allocation[0] = 3 * 8 * n * n
     assert _amorphous_eigensystem._select_driver(n, True, lp64=False) == "evd"
     assert _amorphous_eigensystem._select_driver(n, True, lp64=False, resident_bytes=8 * n * n) == "evr"
-    allocation[0] = 8 * n * n
+    allocation[0] = 10 * n * n
     assert _amorphous_eigensystem._select_driver(n, True, lp64=False) == "evr"
     assert _amorphous_eigensystem._select_driver(n, False, lp64=False) == "evd"
     # The LP64 dsyevd workspace 1+6n+2n^2 overflows int32 above n=32766.
@@ -157,6 +157,17 @@ def test_driver_selection_bounds_workspace_by_the_allocation(monkeypatch):
     assert _amorphous_eigensystem._select_driver(32766, True, lp64=True) == "evd"
     assert _amorphous_eigensystem._select_driver(32767, True, lp64=True) == "evr"
     assert _amorphous_eigensystem._select_driver(32767, True, lp64=False) == "evd"
+
+
+def test_driver_selection_warns_above_budget_and_refuses_above_allocation(monkeypatch, caplog):
+    """dsyevr is the smallest driver: above the budget it warns, above the whole allocation it refuses up front."""
+    n = 1000
+    evr = _amorphous_eigensystem._workspace_bytes(n, True, "evr")
+    monkeypatch.setattr(_amorphous_eigensystem, "allocation_bytes", lambda: evr)
+    assert _amorphous_eigensystem._select_driver(n, True, lp64=False) == "evr"
+    assert "may run out of memory" in caplog.text
+    with pytest.raises(MemoryError, match="dsyevr for n=1000"):
+        _amorphous_eigensystem._select_driver(n, True, lp64=False, resident_bytes=1)
 
 
 _REAL_MKL = _amorphous_eigensystem._MKL.load()
@@ -295,6 +306,8 @@ def test_changed_ifc2_or_masses_refresh_every_harmonic_cache(change):
     _apply(change, expected_second)
     expected = _derived(expected_second)
     actual = _derived(second)
+    # Interpolation plans for the old state are released, not kept beside the new one.
+    assert {key[2:] for key in second._ifc_interpolation_plan_cache} == {harmonic_source_key(second)}
     for name in actual:
         scale = np.max(np.abs(expected[name]))
         np.testing.assert_allclose(actual[name], expected[name], rtol=0, atol=1e-12 * scale, err_msg=name)

@@ -433,8 +433,7 @@ class Phonons(Storable):
         discards 0.47% of a Gaussian's weight but 15.6% of a Lorentzian's, so
         Lorentzian results should be checked for convergence in this cutoff.
         A non-default value gets its own ``Phonons`` and ``Conductivity``
-        cache folders; ``projection_output_dir`` checkpoints are not
-        separated by it.
+        cache folders and ``projection_output_dir`` checkpoint namespace.
         Default: ``None``
     broadening_kernel : string
         Chooses how the adaptive σ of the energy-conservation δ is computed
@@ -538,8 +537,9 @@ class Phonons(Storable):
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
-        Checkpoints are keyed by the force constants only: use a separate
-        directory for each width, broadening shape, cutoff, and kernel.
+        Checkpoints are keyed by the force constants and a non-default
+        ``broadening_cutoff``: use a separate directory for each width,
+        broadening shape, and kernel.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.
@@ -1971,8 +1971,8 @@ class Phonons(Storable):
 
                 # ps_and_gamma = np.zeros(2)
                 if not physical_mode[0, nu_single]:
-                    sparse_phase[nu_single].extend([None, None])
-                    sparse_potential[nu_single].extend([None, None])
+                    sparse_phase[nu_single].append(None)
+                    sparse_potential[nu_single].append(None)
                     continue
 
                 dirac_delta_result = aha.calculate_dirac_delta_amorphous(is_plus, nu_single, omega, physical_mode, sigma_tf,
@@ -2121,10 +2121,11 @@ class Phonons(Storable):
             # Resume files are numerical results, not generic work markers.
             # Put each interpolation/support topology in its own namespace so
             # a periodic or pre-refactor checkpoint cannot satisfy a WS run.
-            output_dir = os.path.join(
-                output_dir,
-                "ifc_" + self.ifc_cache_key + "_" + interpolation.support.digest[:16],
-            )
+            namespace = "ifc_" + self.ifc_cache_key + "_" + interpolation.support.digest[:16]
+            # A non-default cutoff changes which triplets are kept; default runs keep their paths.
+            if self._broadening_cutoff != _DEFAULT_BROADENING_CUTOFFS.get(self.broadening_shape):
+                namespace += "_bc_" + repr(self._broadening_cutoff)
+            output_dir = os.path.join(output_dir, namespace)
 
         # Memory handling:
         # - output_dir set: write to disk inside the loop and DROP the

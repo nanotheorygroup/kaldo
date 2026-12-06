@@ -272,15 +272,36 @@ def _select_driver(n, vectors, lp64, resident_bytes=0):
     The allocation is the node's RAM or the job's cgroup memory limit, never
     free memory, so the choice repeats for the same inputs on the same
     allocation. ``resident_bytes`` counts the matrix and IFC2 already held.
-    ``dsyevr`` needs a separate n^2 eigenvector array instead. SciPy's LP64
-    ``dsyevd`` workspace is addressable only below about 32767 modes.
+    ``dsyevr`` needs a separate n^2 eigenvector array instead, about half the
+    ``dsyevd`` workspace. SciPy's LP64 ``dsyevd`` workspace is addressable
+    only below about 32767 modes.
+
+    Raises
+    ------
+    MemoryError
+        If even ``dsyevr`` would exceed the whole allocation, before anything
+        is allocated. Exceeding only the budget logs a warning instead.
     """
     if not vectors:
         return "evd"
-    if lp64 and 1 + 6 * n + 2 * n * n > _INT32_MAX:
-        return "evr"
-    budget = _ALLOCATION_FRACTION * allocation_bytes()
-    return "evd" if resident_bytes + _workspace_bytes(n, vectors, "evd") <= budget else "evr"
+    allocation = allocation_bytes()
+    budget = _ALLOCATION_FRACTION * allocation
+    fits_lp64 = not lp64 or 1 + 6 * n + 2 * n * n <= _INT32_MAX
+    if fits_lp64 and resident_bytes + _workspace_bytes(n, vectors, "evd") <= budget:
+        return "evd"
+    needed = resident_bytes + _workspace_bytes(n, vectors, "evr")
+    if needed > allocation:
+        raise MemoryError(
+            f"Amorphous Gamma eigensolver: dsyevr for n={n} needs about {needed} bytes including {resident_bytes} "
+            f"resident bytes, more than the {allocation}-byte allocation (RAM or cgroup limit)"
+        )
+    if needed > budget:
+        _logging.warning(
+            "Amorphous Gamma eigensolver: dsyevr for n=%d needs about %d bytes, above the %d-byte budget "
+            "(%.0f%% of the allocation); the solve may run out of memory", n, needed, int(budget),
+            100 * _ALLOCATION_FRACTION,
+        )
+    return "evr"
 
 
 def _load_backend():

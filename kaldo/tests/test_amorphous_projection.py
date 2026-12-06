@@ -71,8 +71,8 @@ def _dense_projection_reference(
     potentials = []
     for mode_index in range(phonons.n_modes):
         if not phonons.physical_mode[0, mode_index]:
-            phases.append([None] * 4)
-            potentials.append([None] * 4)
+            phases.append([None] * 2)
+            potentials.append([None] * 2)
             continue
         phases.append([])
         potentials.append([])

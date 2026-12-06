@@ -47,6 +47,7 @@ def _assert_same_sparse(original, reloaded) -> None:
     """Indices, values, and shapes agree exactly for every mode and channel."""
     assert len(original) == len(reloaded)
     for original_channels, reloaded_channels in zip(original, reloaded):
+        assert len(original_channels) == len(reloaded_channels)
         for original_tensor, reloaded_tensor in zip(original_channels, reloaded_channels):
             if original_tensor is None:
                 assert reloaded_tensor is None

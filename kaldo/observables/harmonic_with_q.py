@@ -794,6 +794,9 @@ class HarmonicWithQ(Observable, Storable):
                 *harmonic_source_key(self.second),
             )
             if key not in cache:
+                # Plans for an earlier IFC2 or mass state can no longer be requested: release them.
+                for stale in [old for old in cache if old[2:] != key[2:]]:
+                    del cache[stale]
                 cache[key] = _HarmonicIFCInterpolation.build(
                     # Pass the public request, not its internal resolution:
                     # ``file`` is provenance used by the plan builder, not a
