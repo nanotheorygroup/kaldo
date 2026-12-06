@@ -20,7 +20,8 @@ selection returns zeros. Other broadening shapes and balanced or
 collision-tensor calculations use the established projector.
 
 The IFC3 may be a NumPy array or a zero-filled `sparse.COO` of real values;
-dense storage is converted to `sparse.COO` on entry. Eigenvectors,
+dense storage is folded to Gamma a few partner atoms at a time, so packing
+holds about 64 MB beside the input. Eigenvectors,
 frequencies, and populations are converted to float64, and modes are
 reordered internally by frequency, so any mode order is accepted.
 

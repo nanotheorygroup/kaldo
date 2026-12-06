@@ -16,7 +16,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from sparse import COO
 
-from kaldo.observables.thirdorder import gamma_mode_coords
+from kaldo.observables.thirdorder import _rank8_ifc3, gamma_mode_coords
 
 if TYPE_CHECKING:
     from kaldo.observables.thirdorder import ThirdOrder
@@ -45,9 +45,9 @@ class GammaPairCSR:
 def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
     """Pack the Gamma-folded IFC3 of ``third`` into pair rows.
 
-    Dense storage is converted to ``sparse.COO`` on entry; a dense IFC3 is
-    practical only for small cells. Stored entries are first sorted by pair,
-    keeping one int64 key per entry, then gathered in chunks of at most
+    Dense storage is folded one block of partner atoms at a time (see
+    ``_pack_dense``). Sparse entries are first sorted by pair, keeping one
+    int64 key per entry, then gathered in chunks of at most
     ``_PAIR_CHUNK_ENTRIES`` entries; a chunk never splits a pair row, and
     duplicates from translation copies are summed within it.
 
@@ -59,15 +59,15 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
         If the storage does not match the atoms and translation support, the
         sparse fill value is nonzero, or the Gamma tensor is not finite.
     """
-    value = third.value
-    if not isinstance(value, COO):
-        value = COO.from_numpy(np.asarray(value))
+    value = third.value if isinstance(third.value, COO) else np.asarray(third.value)
     if value.dtype.kind not in "biuf":
         raise TypeError("pair projection requires real IFC3 values")
+    n_atoms, n_translations = len(third.atoms), third.n_translations
+    if not isinstance(value, COO):
+        return _pack_dense(value, n_atoms, n_translations)
     if value.fill_value != 0:
         raise ValueError("pair projection requires zero-filled sparse IFC3")
-    n_atoms, n_translations, n_entries = len(third.atoms), third.n_translations, value.nnz
-    n_modes = 3 * n_atoms
+    n_entries, n_modes = value.nnz, 3 * n_atoms
 
     def entries(selection):
         return gamma_mode_coords(value, n_atoms, n_translations, selection)
@@ -115,3 +115,34 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
         chunks.append((start, stop, matrix))
         start = stop
     return GammaPairCSR(n_modes, pair_i, j_ptr, tuple(chunks))
+
+
+def _pack_dense(value: np.ndarray, n_atoms: int, n_translations: int) -> GammaPairCSR:
+    """Pack a dense IFC3 one block of partner-``j`` atoms at a time.
+
+    Each block folds the translations of at most ``_PAIR_CHUNK_ENTRIES`` Gamma
+    entries and keeps its nonzero ``(j, i)`` rows as one chunk, so packing
+    holds one block beside the input instead of coordinate and sort arrays for
+    every entry.
+    """
+    n_modes = 3 * n_atoms
+    rank8 = _rank8_ifc3(value, n_atoms, n_translations)
+    atoms_per_block = max(1, _PAIR_CHUNK_ENTRIES // (3 * n_modes * n_modes))
+    pair_i, pair_j, chunks, n_pairs = [np.empty(0, np.int32)], [np.empty(0, np.int64)], [], 0
+    for first in range(0, n_atoms, atoms_per_block):
+        # (i, j-block, k) summed over both translations, then rows ordered (j, i) with k as the column.
+        block = rank8[:, :, :, first:first + atoms_per_block].sum(axis=(2, 5), dtype=np.float64)
+        rows = block.reshape(n_modes, -1, n_modes).transpose(1, 0, 2).reshape(-1, n_modes)
+        matrix = csr_matrix(rows)
+        stored = np.flatnonzero(np.diff(matrix.indptr))
+        if stored.size == 0:
+            continue
+        matrix = matrix[stored]
+        if not np.all(np.isfinite(matrix.data)):
+            raise ValueError("pair projection requires finite IFC3 after Gamma folding")
+        pair_i.append((stored % n_modes).astype(np.int32))
+        pair_j.append(3 * first + stored // n_modes)
+        chunks.append((n_pairs, n_pairs + stored.size, matrix))
+        n_pairs += stored.size
+    j_ptr = np.searchsorted(np.concatenate(pair_j), np.arange(n_modes + 1)).astype(np.int64)
+    return GammaPairCSR(n_modes, np.concatenate(pair_i), j_ptr, tuple(chunks))

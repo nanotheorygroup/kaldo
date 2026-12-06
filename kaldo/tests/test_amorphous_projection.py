@@ -5,6 +5,7 @@ on small synthetic IFC3 tensors.
 """
 
 from types import SimpleNamespace
+import tracemalloc
 
 from ase import Atoms
 import ase.units as units
@@ -194,6 +195,27 @@ def test_pair_layout_folds_translations_across_batches_and_chunks(monkeypatch, r
     np.testing.assert_array_equal(_unpack(layout), expected)
     assert len(layout.chunks) > 1
     np.testing.assert_array_equal(source if is_dense else source.todense(), before)
+
+
+def test_dense_packing_holds_one_block_beside_the_output(monkeypatch):
+    """A fully populated dense IFC3 is folded per partner atom, never as coordinate and sort arrays of every entry."""
+    import kaldo.controllers.gamma_pairs as gamma_pairs
+
+    n_atoms = 24
+    monkeypatch.setattr(gamma_pairs, "_PAIR_CHUNK_ENTRIES", 3 * (3 * n_atoms) ** 2)
+    value = np.random.default_rng(3).standard_normal((3 * n_atoms,) * 3)
+    third = _third(value)
+    tracemalloc.start()
+    try:
+        layout = pack_gamma_pairs(third)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    np.testing.assert_array_equal(_unpack(layout), value)
+    output = sum(matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes for *_, matrix in layout.chunks)
+    # Sparse conversion of every entry alone needs 3 int64 coordinates per entry, three times the input.
+    assert peak < output + value.nbytes / 2
 
 
 @pytest.mark.parametrize("n_modes", [96, 648])

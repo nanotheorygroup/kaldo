@@ -102,7 +102,7 @@ def test_scalar_projection_is_bitwise_reproducible_and_independent_of_workers(fo
         )
 
 
-def test_dense_ifc3_is_converted_on_entry(forceconstants, monkeypatch):
+def test_dense_ifc3_streams_and_matches_established_projector(forceconstants, monkeypatch):
     phonons = _phonons(forceconstants)
     expected = _established(phonons)
     monkeypatch.setattr(forceconstants.third, "value", forceconstants.third.value.todense())
