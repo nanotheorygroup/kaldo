@@ -13,7 +13,6 @@ from kaldo.observables.forceconstant import ForceConstant
 from ase import Atoms
 import os
 import ase.io
-import hashlib
 import numpy as np
 from scipy.sparse import load_npz, save_npz
 from sparse import COO
@@ -23,8 +22,10 @@ import kaldo.interfaces.shengbte_io as shengbte_io
 import kaldo.interfaces.qe_io as qe_io
 import ase.units as units
 from kaldo.controllers.displacement import calculate_third, try_symmetrize_ifc
+from kaldo.controllers.gamma_pairs import _rank8_ifc3, gamma_mode_coords
 from kaldo.parallel import is_parallel, validate_parallel_calculator, maybe_warn_ml_delta_shift
 from kaldo.helpers.logger import get_logger
+from kaldo.helpers.tools import array_digest
 
 logging = get_logger()
 
@@ -45,14 +46,9 @@ def _ifc3_source_digest(source_value):
     Hash the actual buffers instead (sparse coordinates and data, or the
     dense array).
     """
-    h = hashlib.sha256()
     if hasattr(source_value, "coords") and hasattr(source_value, "data"):
-        h.update(np.ascontiguousarray(source_value.coords).tobytes())
-        h.update(np.ascontiguousarray(source_value.data).tobytes())
-    else:
-        h.update(np.ascontiguousarray(source_value).tobytes())
-    h.update(str(source_value.shape).encode())
-    return h.hexdigest()[:16]
+        return array_digest(source_value.coords, source_value.data, source_value.shape, source_value.fill_value)
+    return array_digest(source_value)
 
 
 @dataclass(frozen=True)
@@ -75,67 +71,6 @@ def _as_coo(value):
     if isinstance(value, COO):
         return value
     return COO.from_numpy(np.asarray(value))
-
-
-def _rank8_ifc3(value, n_atoms, n_translations):
-    """Normalize legacy flattened IFC3 storage without densifying COO data."""
-    expected = (
-        n_atoms,
-        3,
-        n_translations,
-        n_atoms,
-        3,
-        n_translations,
-        n_atoms,
-        3,
-    )
-    if getattr(value, "ndim", None) == 8:
-        if value.shape != expected:
-            raise ValueError(
-                f"third-order IFC shape {value.shape} does not match {expected}"
-            )
-        return value
-    flattened = (
-        n_atoms * 3,
-        n_translations * n_atoms * 3,
-        n_translations * n_atoms * 3,
-    )
-    if getattr(value, "ndim", None) == 3 and value.shape == flattened:
-        return value.reshape(expected)
-    raise ValueError(
-        "third-order IFC value must have rank 8, or the legacy flattened "
-        f"shape {flattened}"
-    )
-
-
-def gamma_mode_coords(value, n_atoms, n_translations, selection=slice(None)):
-    """Int64 Gamma mode indices ``(3, batch)`` of the selected stored COO IFC3 entries.
-
-    ``selection`` is a slice or an integer array of positions among the stored
-    entries. The rows are the ``(central, partner-j, partner-k)`` Cartesian
-    mode indices with the translations dropped; at Gamma both Fourier phases
-    are one, so entries that share mode indices add. Accepts the rank-8 or the
-    flattened rank-3 layout of ``_rank8_ifc3``. Computing the indices directly
-    avoids sparse's multi-axis sum, which reshapes to ``n_modes**3`` rows and
-    promotes coordinates narrower than int64 to uint64 (rejected by
-    ``ufunc.reduceat``).
-    """
-    n_modes = 3 * n_atoms
-    coords = value.coords[:, selection]
-    modes = np.empty((3, coords.shape[1]), dtype=np.int64)
-    if value.shape == (n_modes, n_translations * n_modes, n_translations * n_modes):
-        modes[0] = coords[0]
-        np.remainder(coords[1], n_modes, out=modes[1], casting="unsafe")
-        np.remainder(coords[2], n_modes, out=modes[2], casting="unsafe")
-        return modes
-    rank8 = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
-    if value.shape == rank8:
-        for row, (atom, cartesian) in enumerate(((0, 1), (3, 4), (6, 7))):
-            np.multiply(coords[atom], 3, out=modes[row], casting="unsafe")
-            modes[row] += coords[cartesian].astype(np.int64, copy=False)
-        return modes
-    _rank8_ifc3(value, n_atoms, n_translations)  # Raises the shape error for any other layout.
-    raise AssertionError(f"unreachable for IFC3 shape {value.shape}")
 
 
 def _coalesced_coo(coords, data, shape, dtype):
@@ -193,6 +128,8 @@ class ThirdOrder(ForceConstant):
         when a single first-axis row is larger).
         """
         value = self.value
+        if value is None:
+            raise ValueError("third-order IFC value is not available")
         if isinstance(value, COO):
             if not np.isfinite(value.fill_value):
                 raise ValueError("third-order IFC contains NaN or infinite values")

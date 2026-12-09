@@ -128,9 +128,27 @@ def test_projection_checkpoints_are_separated_by_broadening_cutoff(si_forceconst
 
     default = stored_triplets()
     wider = stored_triplets(broadening_cutoff=4.0)
-    namespaces = sorted(path.name for path in output_dir.iterdir())
-    assert len(namespaces) == 2 and namespaces[0] + "_bc_4.0" == namespaces[1]
+    namespaces = {path.parent for path in output_dir.rglob("kpt_00000.done")}
+    assert len(namespaces) == 2
     assert wider > default
+
+
+def test_failed_checkpoint_write_is_not_marked_complete(si_forceconstants, tmp_path, monkeypatch):
+    import kaldo.phonons as module
+
+    output_dir = tmp_path / "checkpoints"
+    phonons = Phonons(
+        si_forceconstants, kpts=(2, 1, 1), temperature=300., third_bandwidth=.1,
+        storage="memory", projection_output_dir=output_dir, n_workers=1,
+    )
+
+    def fail_write(*args):
+        raise OSError("checkpoint write failed")
+
+    monkeypatch.setattr(module, "_save_kpoint_projection", fail_write)
+    with pytest.raises(OSError, match="checkpoint write failed"):
+        phonons.sparse_phase
+    assert not list(output_dir.rglob("*.done"))
 
 
 @pytest.mark.parametrize("n_workers", [0, -1, 2.0, True])

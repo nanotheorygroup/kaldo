@@ -16,13 +16,79 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from sparse import COO
 
-from kaldo.observables.thirdorder import _rank8_ifc3, gamma_mode_coords
-
 if TYPE_CHECKING:
     from kaldo.observables.thirdorder import ThirdOrder
 
 _PAIR_BATCH_ENTRIES = 1_000_000
 _PAIR_CHUNK_ENTRIES = 8_000_000
+
+
+def _rank8_ifc3(value, n_atoms, n_translations):
+    """Normalize legacy flattened IFC3 storage without densifying COO data."""
+    expected = (
+        n_atoms,
+        3,
+        n_translations,
+        n_atoms,
+        3,
+        n_translations,
+        n_atoms,
+        3,
+    )
+    if getattr(value, "ndim", None) == 8:
+        if value.shape != expected:
+            raise ValueError(
+                f"third-order IFC shape {value.shape} does not match {expected}"
+            )
+        return value
+    flattened = (
+        n_atoms * 3,
+        n_translations * n_atoms * 3,
+        n_translations * n_atoms * 3,
+    )
+    if getattr(value, "ndim", None) == 3 and value.shape == flattened:
+        return value.reshape(expected)
+    raise ValueError(
+        "third-order IFC value must have rank 8, or the legacy flattened "
+        f"shape {flattened}"
+    )
+
+
+def gamma_mode_coords(value, n_atoms, n_translations, selection=slice(None)):
+    """Int64 Gamma mode indices ``(3, batch)`` of the selected stored COO IFC3 entries.
+
+    ``selection`` is a slice or an integer array of positions among the stored
+    entries. The rows are the ``(central, partner-j, partner-k)`` Cartesian
+    mode indices with the translations dropped; at Gamma both Fourier phases
+    are one, so entries that share mode indices add. Accepts the rank-8 or the
+    flattened rank-3 layout of ``_rank8_ifc3``. Computing the indices directly
+    avoids sparse's multi-axis sum, which reshapes to ``n_modes**3`` rows and
+    promotes coordinates narrower than int64 to uint64 (rejected by
+    ``ufunc.reduceat``).
+    """
+    if value.fill_value != 0:
+        raise ValueError("Gamma folding requires zero-filled sparse IFC3")
+    n_modes = 3 * n_atoms
+    coords = value.coords[:, selection]
+    if coords.dtype.kind not in "iu":
+        raise ValueError("third-order IFC coordinates must be integers")
+    if any(np.any(axis < 0) or np.any(axis >= size) for axis, size in zip(coords, value.shape)):
+        raise ValueError("third-order IFC coordinates are outside its shape")
+    modes = np.empty((3, coords.shape[1]), dtype=np.int64)
+    if value.shape == (n_modes, n_translations * n_modes, n_translations * n_modes):
+        modes[0] = coords[0]
+        np.remainder(coords[1], n_modes, out=modes[1], dtype=np.int64, casting="unsafe")
+        np.remainder(coords[2], n_modes, out=modes[2], dtype=np.int64, casting="unsafe")
+        return modes
+    rank8 = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
+    if value.shape == rank8:
+        for row, (atom, cartesian) in enumerate(((0, 1), (3, 4), (6, 7))):
+            np.multiply(coords[atom], 3, out=modes[row], dtype=np.int64, casting="unsafe")
+            modes[row] += coords[cartesian].astype(np.int64, copy=False)
+        return modes
+    _rank8_ifc3(value, n_atoms, n_translations)  # Raises the shape error for any other layout.
+    raise AssertionError(f"unreachable for IFC3 shape {value.shape}")
+
 
 
 @dataclass(frozen=True)
@@ -65,8 +131,6 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
     n_atoms, n_translations = len(third.atoms), third.n_translations
     if not isinstance(value, COO):
         return _pack_dense(value, n_atoms, n_translations)
-    if value.fill_value != 0:
-        raise ValueError("pair projection requires zero-filled sparse IFC3")
     n_entries, n_modes = value.nnz, 3 * n_atoms
 
     def entries(selection):

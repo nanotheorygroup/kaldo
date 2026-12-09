@@ -1,6 +1,5 @@
 from kaldo.observables.forceconstant import ForceConstant
 from ase import Atoms
-from hashlib import sha256
 import os
 import weakref
 import tensorflow as tf
@@ -16,33 +15,18 @@ from kaldo.controllers.displacement import calculate_second, try_symmetrize_ifc
 from kaldo.parallel import is_parallel, validate_parallel_calculator, maybe_warn_ml_delta_shift
 import ase.units as units
 from kaldo.helpers.logger import get_logger, log_size
+from kaldo.helpers.tools import array_digest
 from kaldo.storable import Storable, lazy_property
 import kaldo.controllers.nac as nac
 
 logging = get_logger()
-_DIGEST_BLOCK_BYTES = 1 << 26
 
 
 def _ifc2_source_digest(source_value):
-    """Content digest of an IFC2 source tensor: its shape and its values in C order.
-
-    Dense sources are hashed in C-order blocks of at most 64 MiB, so a
-    non-contiguous source is never copied whole.
-    """
+    """Content identity of IFC2, including dtype, with bounded dense hashing scratch."""
     if hasattr(source_value, "todense"):
         source_value = source_value.todense()
-    array = np.asarray(source_value)
-    digest = sha256()
-    digest.update(str(array.shape).encode())
-    if array.flags.c_contiguous:
-        digest.update(memoryview(array).cast("B"))
-        return digest.hexdigest()[:16]
-    leading = 0
-    while leading < array.ndim and array[(0,) * leading].nbytes > _DIGEST_BLOCK_BYTES:
-        leading += 1
-    for index in np.ndindex(array.shape[:leading]):
-        digest.update(np.ascontiguousarray(array[index]).tobytes())
-    return digest.hexdigest()[:16]
+    return array_digest(source_value)
 
 
 def source_digest(second):
@@ -53,9 +37,9 @@ def source_digest(second):
     cannot alias it; replacing the array re-digests, in-place edits of the
     source are not detected.
     """
-    source_value = getattr(second, "value", None)
+    source_value = second.value if hasattr(second, "value") else second.dynmat
     if source_value is None:
-        source_value = second.dynmat
+        return "uninitialized"
     cached = getattr(second, "_ifc2_digest_cache", None)
     if cached is None or cached[0] is not source_value:
         cached = (source_value, _ifc2_source_digest(source_value))
@@ -70,7 +54,13 @@ def harmonic_source_key(second):
     that replacing the IFC2 array or changing the masses refreshes both.
     """
     masses = np.ascontiguousarray(second.atoms.get_masses(), dtype=np.float64)
-    return source_digest(second), sha256(masses.tobytes()).hexdigest()[:16]
+    return source_digest(second), array_digest(masses)
+
+
+def harmonic_geometry_key(second):
+    """Identity of the geometry used by Fourier images and displacement moments."""
+    atoms = second.atoms
+    return array_digest(atoms.positions, np.asarray(atoms.cell), atoms.pbc)
 
 
 def shared_gamma_eigensystem(second):

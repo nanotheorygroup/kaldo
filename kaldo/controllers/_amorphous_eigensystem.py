@@ -271,7 +271,7 @@ def _select_driver(n, vectors, lp64, resident_bytes=0):
 
     The allocation is the node's RAM or the job's cgroup memory limit, never
     free memory, so the choice repeats for the same inputs on the same
-    allocation. ``resident_bytes`` counts the matrix and IFC2 already held.
+    allocation. ``resident_bytes`` counts the planned output matrix and IFC2.
     ``dsyevr`` needs a separate n^2 eigenvector array instead, about half the
     ``dsyevd`` workspace. SciPy's LP64 ``dsyevd`` workspace is addressable
     only below about 32767 modes.
@@ -279,29 +279,28 @@ def _select_driver(n, vectors, lp64, resident_bytes=0):
     Raises
     ------
     MemoryError
-        If even ``dsyevr`` would exceed the whole allocation, before anything
-        is allocated. Exceeding only the budget logs a warning instead.
+        If the smallest applicable driver would exceed the whole allocation.
+        Exceeding only the budget logs a warning instead.
     """
-    if not vectors:
-        return "evd"
     allocation = allocation_bytes()
     budget = _ALLOCATION_FRACTION * allocation
     fits_lp64 = not lp64 or 1 + 6 * n + 2 * n * n <= _INT32_MAX
-    if fits_lp64 and resident_bytes + _workspace_bytes(n, vectors, "evd") <= budget:
-        return "evd"
-    needed = resident_bytes + _workspace_bytes(n, vectors, "evr")
+    driver = "evd"
+    if vectors and (not fits_lp64 or resident_bytes + _workspace_bytes(n, vectors, driver) > budget):
+        driver = "evr"
+    needed = resident_bytes + _workspace_bytes(n, vectors, driver)
     if needed > allocation:
         raise MemoryError(
-            f"Amorphous Gamma eigensolver: dsyevr for n={n} needs about {needed} bytes including {resident_bytes} "
+            f"Amorphous Gamma eigensolver: dsy{driver} for n={n} needs about {needed} bytes including {resident_bytes} "
             f"resident bytes, more than the {allocation}-byte allocation (RAM or cgroup limit)"
         )
     if needed > budget:
         _logging.warning(
-            "Amorphous Gamma eigensolver: dsyevr for n=%d needs about %d bytes, above the %d-byte budget "
-            "(%.0f%% of the allocation); the solve may run out of memory", n, needed, int(budget),
+            "Amorphous Gamma eigensolver: dsy%s for n=%d needs about %d bytes, above the %d-byte budget "
+            "(%.0f%% of the allocation); the solve may run out of memory", driver, n, needed, int(budget),
             100 * _ALLOCATION_FRACTION,
         )
-    return "evr"
+    return driver
 
 
 def _load_backend():
@@ -332,7 +331,7 @@ def _load_backend():
     return mkl
 
 
-def _diagonalize(a, vectors, workers, resident_bytes=0):
+def _diagonalize(a, vectors, workers, resident_bytes, *, mkl, driver):
     """Return eigenvalues; with ``vectors`` leave column eigenvectors in ``a``, sign convention applied.
 
     Raises
@@ -343,9 +342,7 @@ def _diagonalize(a, vectors, workers, resident_bytes=0):
         and the allocation budget.
     """
     n = a.shape[0]
-    mkl = _load_backend()
     backend = "MKL" if mkl is not None else "SciPy"
-    driver = _select_driver(n, vectors, lp64=mkl is None, resident_bytes=resident_bytes)
     _logging.info("Amorphous Gamma eigensolver: %s dsy%s, n=%d, workers=%d", backend, driver, n, workers)
     previous = numba.get_num_threads()
     numba.set_num_threads(min(workers, numba.config.NUMBA_NUM_THREADS))
@@ -383,15 +380,27 @@ def _assemble(second, out, workers):
         numba.set_num_threads(previous)
 
 
-def gamma_eigensystem(second, n_workers=1) -> np.ndarray:
-    """Return ``(n+1, n)``: eigenvalues (rad/ps)^2 above column eigenvectors."""
+def _gamma(second, n_workers, vectors):
+    """Preflight memory, assemble and solve either real Gamma request."""
     workers = worker_count(n_workers)
     n = second.value.shape[1] * 3
-    eigensystem = np.empty((n + 1, n), dtype=np.float64)
-    matrix = eigensystem[1:]
+    shape = (n + int(vectors), n)
+    resident_bytes = 8 * shape[0] * n + second.value.nbytes
+    mkl = _load_backend()
+    driver = _select_driver(n, vectors, lp64=mkl is None, resident_bytes=resident_bytes)
+    output = np.empty(shape, dtype=np.float64)
+    matrix = output[1:] if vectors else output
     _assemble(second, matrix, workers)
-    eigensystem[0] = _diagonalize(matrix, True, workers, resident_bytes=eigensystem.nbytes + second.value.nbytes)
-    return eigensystem
+    eigenvalues = _diagonalize(matrix, vectors, workers, resident_bytes, mkl=mkl, driver=driver)
+    if vectors:
+        output[0] = eigenvalues
+        return output
+    return eigenvalues
+
+
+def gamma_eigensystem(second, n_workers=1) -> np.ndarray:
+    """Return ``(n+1, n)``: eigenvalues (rad/ps)^2 above column eigenvectors."""
+    return _gamma(second, n_workers, vectors=True)
 
 
 def participation_ratio(eigenvectors, block=_PR_BLOCK) -> np.ndarray:
@@ -412,8 +421,4 @@ def participation_ratio(eigenvectors, block=_PR_BLOCK) -> np.ndarray:
 
 def gamma_eigenvalues(second, n_workers=1) -> np.ndarray:
     """Return ascending Gamma eigenvalues ``(n,)`` in (rad/ps)^2."""
-    workers = worker_count(n_workers)
-    n = second.value.shape[1] * 3
-    matrix = np.empty((n, n), dtype=np.float64)
-    _assemble(second, matrix, workers)
-    return _diagonalize(matrix, False, workers, resident_bytes=matrix.nbytes + second.value.nbytes)
+    return _gamma(second, n_workers, vectors=False)

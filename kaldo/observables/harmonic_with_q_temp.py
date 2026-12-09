@@ -1,7 +1,7 @@
 import kaldo.observables.harmonic_with_q as hwq
 import numpy as np
 import ase.units as units
-from kaldo.storable import lazy_property, Storable
+from kaldo.storable import lazy_property, Storable, _temperature_folder
 
 
 # Classical statistics are implemented as a numerical hbar -> 0 limit: the
@@ -46,7 +46,7 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
     def _get_folder_path_components(self, label):
         components = []
         if '<temperature>' in label:
-            components.append(str(int(self.temperature)))
+            components.append(_temperature_folder(self.temperature))
         if '<statistics>' in label:
             components.append('classic' if self.is_classic else 'quantum')
         return components

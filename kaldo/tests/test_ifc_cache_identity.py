@@ -18,6 +18,7 @@ def _forceconstants(
     second_grid = SupercellGrid(np.eye(3, dtype=int))
     second = SimpleNamespace(
         atoms=atoms,
+        value=np.zeros((1, 1, 3, 1, 1, 3)),
         translation_support=TranslationSupport.periodic(second_grid),
     )
     third = (

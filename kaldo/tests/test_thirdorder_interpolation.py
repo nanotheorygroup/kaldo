@@ -34,6 +34,69 @@ def _single_entry(shape, translation_j, translation_k, datum=1.0):
     return COO(coord, np.array([datum]), shape=shape)
 
 
+def test_gamma_folding_rejects_nonzero_sparse_fill_instead_of_dropping_it():
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    value = COO(np.empty((3, 0), dtype=np.int64), np.empty(0), shape=(3, 3, 3), fill_value=1.)
+    with pytest.raises(ValueError, match="zero-filled"):
+        _third(value, support).gamma_contracted_value()
+
+
+def test_interpolation_does_not_reuse_equal_bytes_with_a_different_numeric_dtype():
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    value = np.zeros((1, 3, 1, 1, 3, 1, 1, 3))
+    value.flat[0] = 1.
+    third = _third(value, support)
+    before = third.get_interpolation("periodic")
+    third.value = value.view(np.int64).copy()
+    after = third.get_interpolation("periodic")
+    assert after is not before
+    np.testing.assert_array_equal(after.value.todense(), third.value)
+
+
+@pytest.mark.parametrize("bad_coordinate", [-1, 3, .5])
+@pytest.mark.parametrize("operation", ["fold", "pack"])
+def test_gamma_rejects_invalid_stored_coordinates(bad_coordinate, operation):
+    from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+
+    coords = np.zeros((3, 1), dtype=float if bad_coordinate == .5 else np.int64)
+    coords[1, 0] = bad_coordinate
+    # COO accepts unchecked coordinates; Gamma must not wrap them into another interaction.
+    value = COO(coords, np.ones(1), shape=(3, 3, 3), sorted=True, has_duplicates=False)
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    third = _third(value, support)
+    with pytest.raises(ValueError, match="coordinates"):
+        third.gamma_contracted_value() if operation == "fold" else pack_gamma_pairs(third)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8])
+def test_gamma_promotes_coordinates_before_cartesian_multiplication(dtype):
+    from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+
+    coords = np.array([[99], [2], [0], [99], [2], [0], [99], [2]], dtype=dtype)
+    shape = (100, 3, 1, 100, 3, 1, 100, 3)
+    value = COO(coords, np.ones(1), shape=shape, sorted=True, has_duplicates=False)
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    third = _third(value, support, positions=np.zeros((100, 3)))
+    np.testing.assert_array_equal(third.gamma_contracted_value().coords, [[299], [299], [299]])
+    packed = pack_gamma_pairs(third)
+    np.testing.assert_array_equal(packed.pair_i, [299])
+    np.testing.assert_array_equal(packed.chunks[0][2].indices, [299])
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8])
+def test_flattened_gamma_promotes_coordinates_before_modulo(dtype):
+    from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+
+    value = COO(np.full((3, 1), 99, dtype=dtype), np.ones(1), shape=(300, 300, 300),
+                sorted=True, has_duplicates=False)
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    third = _third(value, support, positions=np.zeros((100, 3)))
+    np.testing.assert_array_equal(third.gamma_contracted_value().coords, [[99], [99], [99]])
+    packed = pack_gamma_pairs(third)
+    np.testing.assert_array_equal(packed.pair_i, [99])
+    np.testing.assert_array_equal(packed.chunks[0][2].indices, [99])
+
+
 def _fourier_value(interpolation, qj, qk):
     phases_j = interpolation.support.phases(qj)[0]
     phases_k = interpolation.support.phases(qk)[0]

@@ -3,7 +3,9 @@ from functools import cached_property
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.observable import Observable
-from kaldo.observables.secondorder import harmonic_source_key, share_gamma_eigensystem, shared_gamma_eigensystem
+from kaldo.observables.secondorder import (
+    harmonic_geometry_key, harmonic_source_key, share_gamma_eigensystem, shared_gamma_eigensystem,
+)
 import numpy as np
 from ase import units
 from ase import Atoms
@@ -436,10 +438,11 @@ class HarmonicWithQ(Observable, Storable):
                 self.second, self.ifc_interpolation
             )
         self.ifc_cache_key = (
-            "v2_"
+            "v3_"
             + self.ifc_interpolation_resolved
             + "_"
             + self.second.translation_support.digest[:16]
+            + "_" + "_".join((*harmonic_source_key(second), harmonic_geometry_key(second)))
         )
         self._ifc_interpolation_plan = None
         self._ifc_matrices = None
@@ -791,6 +794,7 @@ class HarmonicWithQ(Observable, Storable):
             key = (
                 self.ifc_interpolation_resolved,
                 self.second.translation_support.digest,
+                harmonic_geometry_key(self.second),
                 *harmonic_source_key(self.second),
             )
             if key not in cache:

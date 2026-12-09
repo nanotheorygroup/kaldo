@@ -265,18 +265,15 @@ def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
         population = HarmonicWithQTemp._calculate_population(phonons).flatten()
         phases, potentials = _dense_projection_reference(values, phonons)
     expected = anharmonic.calculate_ps_and_gamma(phases, potentials, population, False, 9, True, hbar_factor=1.0)
-    expected_counts = np.array([
-        [0 if phase is None else len(phase.values) for phase in channels[:2]] for channels in phases
-    ])
     order = random.permutation(9) if shuffled else np.arange(9)
 
-    actual, counts = _amorphous_projection._project(
+    actual = _amorphous_projection._project(
         pack_gamma_pairs(_third(COO.from_numpy(values))), phonons._rescaled_eigenvectors[0][:, order],
         2 * np.pi * phonons.frequency[0][order], phonons.physical_mode[0][order], phonons.third_bandwidth,
         population[order], 1.0, workers,
     )
 
-    np.testing.assert_array_equal(counts, expected_counts[order])
+    assert isinstance(actual, np.ndarray)
     np.testing.assert_allclose(actual[:, 0], expected[order, 0], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(actual[:, 1], expected[order, 1], rtol=1e-12, atol=1e-13)
 

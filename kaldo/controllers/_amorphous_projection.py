@@ -14,11 +14,12 @@ only the row/column tiles that enclose each energy window.
 from concurrent.futures import ThreadPoolExecutor
 
 import numba
+from numba.extending import register_jitable
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from kaldo.controllers.anharmonic import _three_phonon_prefactor
-from kaldo.controllers.dirac_kernel import _resolve_broadening_cutoff
+from kaldo.controllers.anharmonic import _three_phonon_prefactor, population_delta
+from kaldo.controllers.dirac_kernel import _resolve_broadening_cutoff, gaussian_delta
 from kaldo.controllers.gamma_pairs import GammaPairCSR, pack_gamma_pairs
 from kaldo.helpers.logger import get_logger
 from kaldo.parallel import worker_count
@@ -39,6 +40,10 @@ _WORKSPACE_FRACTION = 0.25
 _WORKSPACE_MULTIPLIER = 8
 _MIN_WORKSPACE_BYTES = 128 * 1024 ** 2
 
+# Reuse the ordinary arithmetic without coupling its owning modules to Numba.
+register_jitable(inline="always")(gaussian_delta)
+register_jitable(inline="always")(population_delta)
+
 
 def project_scalar(third, eigenvectors, frequency, physical, sigma, population, hbar_factor, n_workers,
                    broadening_cutoff):
@@ -55,7 +60,7 @@ def project_scalar(third, eigenvectors, frequency, physical, sigma, population, 
     return _project(
         pack_gamma_pairs(third), eigenvectors, 2 * np.pi * np.asarray(frequency, dtype=np.float64), physical,
         sigma, population, hbar_factor, n_workers, broadening_cutoff=broadening_cutoff,
-    )[0]
+    )
 
 
 def _block_sizes(layout: GammaPairCSR, workers: int) -> tuple[int, int, int]:
@@ -147,26 +152,24 @@ def _plan_tiles(modes: np.ndarray, omega: np.ndarray, physical: np.ndarray, thre
 @numba.njit(nogil=True, error_model="numpy", cache=True)
 def _reduce_tiles(tiles, eigenvectors_t, intermediate, column_offset, omega, physical, population,
                   hbar_factor, threshold, sigma, scales):
-    """Reduce int64 ``(tiles,7)`` plans into block-local ``(block,2)`` sums and channel counts.
+    """Reduce int64 ``(tiles,7)`` plans into block-local ``(block,2)`` sums.
 
     ``eigenvectors_t`` is the C-contiguous ``(n,n)`` transpose of the
     mass-rescaled eigenvectors and ``intermediate`` is ``(block,n,columns)``
     after the ``k`` and ``i`` contractions. ``omega``, ``threshold`` and the
     angular width ``sigma`` are in rad/ps; ``scales`` is
     ``anharmonic._three_phonon_prefactor(omega)`` on physical modes. The
-    Gaussian and the occupation factors repeat ``dirac_kernel.gaussian_delta``
-    and unbalanced ``anharmonic.population_delta`` (channel 1 = absorption).
+    Gaussian and occupation factors use the same jitable arithmetic as the
+    established projector (channel 1 = absorption).
     """
     n_modes = eigenvectors_t.shape[0]
     reduced = np.zeros((intermediate.shape[0], 2))
-    counts = np.zeros((intermediate.shape[0], 2), dtype=np.int64)
     max_rows, max_columns = 1, 1
     for tile in range(tiles.shape[0]):
         max_rows = max(max_rows, tiles[tile, 4] - tiles[tile, 3])
         max_columns = max(max_columns, tiles[tile, 6] - tiles[tile, 5])
     right_buffer = np.empty(n_modes * max_columns)
     potential_buffer = np.empty(max_rows * max_columns)
-    normalization = 1 / np.sqrt(np.pi * sigma ** 2)
     for tile in range(tiles.shape[0]):
         slot, initial, channel, row_start, row_stop, column_start, column_stop = tiles[tile]
         rows, columns = row_stop - row_start, column_stop - column_start
@@ -175,7 +178,7 @@ def _reduce_tiles(tiles, eigenvectors_t, intermediate, column_offset, omega, phy
         right[:] = intermediate[slot, :, column_start - column_offset:column_stop - column_offset]
         potential = potential_buffer[:rows * columns].reshape((rows, columns))
         np.dot(eigenvectors_t[row_start:row_stop], right, potential)
-        phase_sum, gamma_sum, selected = 0., 0., 0
+        phase_sum, gamma_sum = 0., 0.
         for row in range(rows):
             row_mode = row_start + row
             if not physical[row_mode]:
@@ -185,29 +188,26 @@ def _reduce_tiles(tiles, eigenvectors_t, intermediate, column_offset, omega, phy
                 column_mode = column_start + column
                 difference = base - omega[column_mode]
                 if physical[column_mode] and abs(difference) < threshold:
-                    phase = normalization * np.exp(-difference ** 2 / (sigma ** 2))
+                    phase = gaussian_delta(difference, sigma)
                     squared = potential[row, column] ** 2
                     squared /= omega[row_mode] * omega[column_mode]
                     squared *= scales[initial]
-                    if channel:
-                        population_delta = population[row_mode] - population[column_mode]
-                    else:
-                        population_delta = 0.5 * (1 + population[row_mode] + population[column_mode])
-                    phase_sum += phase * population_delta
-                    gamma_sum += ((squared * hbar_factor) * phase) * population_delta
-                    selected += 1
+                    occupation = population_delta(
+                        channel, population[row_mode], population[column_mode], population[initial], False,
+                    )
+                    phase_sum += phase * occupation
+                    gamma_sum += ((squared * hbar_factor) * phase) * occupation
         reduced[slot, 0] += phase_sum
         reduced[slot, 1] += gamma_sum
-        counts[slot, channel] += selected
-    return reduced, counts
+    return reduced
 
 
 def _project(
     layout: GammaPairCSR, eigenvectors: np.ndarray, omega: np.ndarray, physical: np.ndarray,
     sigma: float, population: np.ndarray, hbar_factor: float = 1.0, n_workers: int | None = 1,
     *, broadening_cutoff: float | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Project Gamma IFC3 to ``(n,2)`` phase-space/THz and int64 ``(n,2)`` channel counts.
+) -> np.ndarray:
+    """Project Gamma IFC3 to ``(n,2)`` phase-space/THz.
 
     ``layout`` owns IFC3 in eV/Angstrom^3. ``eigenvectors`` are the real
     mass-rescaled ``(n,n)`` eigenvectors, ``omega`` the ``(n,)`` angular
@@ -231,9 +231,8 @@ def _project(
     population = np.asarray(population, dtype=np.float64).reshape(-1)
     eigenvectors = np.asarray(eigenvectors, dtype=np.float64)
     reduced = np.zeros((n_modes, 2), dtype=np.float64)
-    counts = np.zeros((n_modes, 2), dtype=np.int64)
     if sigma <= 0 or not np.any(physical):
-        return reduced, counts
+        return reduced
 
     # The tile planner needs ascending frequencies; permute the modes if they are not.
     order = np.argsort(omega, kind="stable")
@@ -328,11 +327,10 @@ def _project(
                             population, hbar_factor, threshold, angular_sigma, scales,
                         )
 
-                    for partial, partial_counts in pool.map(reduce_tiles, np.split(tiles, cuts)):
+                    for partial in pool.map(reduce_tiles, np.split(tiles, cuts)):
                         reduced[block] += partial
-                        counts[block] += partial_counts
                 _logging.info("Amorphous pair-first projection: columns %d/%d", column_stop, n_modes)
 
     if not is_sorted:
-        reduced[order], counts[order] = reduced.copy(), counts.copy()
-    return reduced, counts
+        reduced[order] = reduced.copy()
+    return reduced

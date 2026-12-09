@@ -44,6 +44,13 @@ def _corrupt(source, storage: str, bad_value: float):
     return dense
 
 
+def test_missing_ifc3_raises_a_source_error(amorphous_forceconstants, monkeypatch):
+    monkeypatch.setattr(amorphous_forceconstants.third, "value", None)
+    phonons = Phonons(amorphous_forceconstants, temperature=300., third_bandwidth=.01, storage="memory")
+    with pytest.raises(ValueError, match="not available"):
+        phonons.sparse_phase
+
+
 @pytest.mark.parametrize("bad_value", [np.nan, np.inf])
 @pytest.mark.parametrize("storage", ["sparse", "dense"])
 @pytest.mark.parametrize("route", ["streaming", "established", "sparse-request", "crystal"])

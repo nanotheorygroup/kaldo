@@ -11,15 +11,18 @@ import os
 from kaldo.storable import is_calculated
 from kaldo.storable import lazy_property, Storable
 from kaldo.helpers.logger import log_size
-from kaldo.storable import FOLDER_NAME
+from kaldo.storable import FOLDER_NAME, _temperature_folder
 from kaldo.grid import QGrid
 from kaldo.observables.harmonic_with_q import (
     HarmonicWithQ,
     resolve_ifc_interpolation,
 )
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
+from kaldo.observables.secondorder import harmonic_geometry_key, harmonic_source_key
+from kaldo.observables.thirdorder import _ifc3_source_digest
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
+from kaldo.controllers.anharmonic import GAMMA_TO_THZ, THZ_TO_MEV  # Preserve the historical constant imports.
 from kaldo.controllers.dirac_kernel import _DEFAULT_BROADENING_CUTOFFS, _resolve_broadening_cutoff, \
     _validate_broadening_cutoff
 from kaldo.controllers import _amorphous_projection
@@ -38,8 +41,6 @@ from kaldo.helpers.logger import get_logger
 logging = get_logger()
 
 # Constants
-GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
-THZ_TO_MEV = units.J * units._hbar * 2 * np.pi * 1e15
 _SPARSE_LABEL = '<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<use_q_symmetry>'
 
 
@@ -223,6 +224,7 @@ def _compute_kpoint_projection(
     n_translations,
     is_sparse,
     kpoint_maps,
+    output_dir=None,
 ):
     """Project both three-phonon channels for every mode at one q point.
 
@@ -320,6 +322,11 @@ def _compute_kpoint_projection(
             potential_list.append(Phonons._sparse_tensor_to_numpy(potential_result))
 
         results.append((phase_list, potential_list))
+    if output_dir is not None:
+        # Persist before returning: dispatch_with_resume marks a successful
+        # worker complete, and must never mark an unwritten result complete.
+        _save_kpoint_projection(output_dir, index_k, results)
+        return None
     return results
 
 
@@ -537,9 +544,8 @@ class Phonons(Storable):
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
-        Checkpoints are keyed by the force constants and a non-default
-        ``broadening_cutoff``: use a separate directory for each width,
-        broadening shape, and kernel.
+        Checkpoints use the same force-constant, mesh, mode-selection and
+        broadening identity as the sparse result cache.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.
@@ -808,13 +814,17 @@ class Phonons(Storable):
         Reading this property at storage time incorporates that object's
         literal translation support without eagerly constructing it.
         """
-        digests = [self._second_support_digest, self._third_topology_digest]
+        second = self.forceconstants.second
+        digests = [self._second_support_digest, self._third_topology_digest,
+                   *harmonic_source_key(second), harmonic_geometry_key(second)]
         loaded_third = getattr(self.forceconstants, "_third", None)
         if loaded_third is not None:
             digests.append(loaded_third.translation_support.digest)
+            if getattr(loaded_third, "value", None) is not None:
+                digests.append(_ifc3_source_digest(loaded_third.value))
         third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
         return (
-            "v4_req-"
+            "v5_req-"
             + self.ifc_interpolation
             + "_harm-"
             + self.ifc_interpolation_resolved
@@ -829,7 +839,7 @@ class Phonons(Storable):
         components = []
         
         if '<temperature>' in label and hasattr(self, 'temperature'):
-            components.append(str(int(self.temperature)))
+            components.append(_temperature_folder(self.temperature))
             
         if '<statistics>' in label:
             if self.is_classic:
@@ -1332,7 +1342,7 @@ class Phonons(Storable):
         """
         gamma = self.anharmonic_bandwidth
         if self.include_isotopes:
-            gamma += self.isotopic_bandwidth
+            gamma = gamma + self.isotopic_bandwidth
         return gamma
 
 
@@ -1349,7 +1359,7 @@ class Phonons(Storable):
         """
         if self._is_amorphous:
             logging.warning('isotopic scattering not implemented for amorphous systems')
-            return np.zeros(self.n_k_points, self.n_modes)
+            return np.zeros((self.n_k_points, self.n_modes))
         else:
             if self.g_factor is not None:
                 isotopic_bw=isotopic.compute_isotopic_bw(self)
@@ -2115,17 +2125,13 @@ class Phonons(Storable):
             kpoint_maps=kpoint_maps,
         )
 
-        worker_fn = functools.partial(_compute_kpoint_projection, **shared)
         output_dir = self.projection_output_dir
         if output_dir is not None:
-            # Resume files are numerical results, not generic work markers.
-            # Put each interpolation/support topology in its own namespace so
-            # a periodic or pre-refactor checkpoint cannot satisfy a WS run.
-            namespace = "ifc_" + self.ifc_cache_key + "_" + interpolation.support.digest[:16]
-            # A non-default cutoff changes which triplets are kept; default runs keep their paths.
-            if self._broadening_cutoff != _DEFAULT_BROADENING_CUTOFFS.get(self.broadening_shape):
-                namespace += "_bc_" + repr(self._broadening_cutoff)
-            output_dir = os.path.join(output_dir, namespace)
+            output_dir = os.path.join(
+                self.get_folder_from_label(_SPARSE_LABEL, base_folder=output_dir),
+                "support_" + interpolation.support.digest[:16],
+            )
+        worker_fn = functools.partial(_compute_kpoint_projection, output_dir=output_dir, **shared)
 
         # Memory handling:
         # - output_dir set: write to disk inside the loop and DROP the
@@ -2143,10 +2149,7 @@ class Phonons(Storable):
             sentinel_prefix="kpt_",
             log_progress=False,
         ), start=1):
-            if output_dir is not None:
-                _save_kpoint_projection(output_dir, ik, result)
-                # result dropped here — assembly loop reads from disk.
-            else:
+            if kpoint_results is not None:
                 kpoint_results[ik] = result
             logging.info(f'Completed IBZ k-point {n_done}/{n_ibz} (index {ik})')
 

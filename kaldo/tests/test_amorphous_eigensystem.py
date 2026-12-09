@@ -170,6 +170,21 @@ def test_driver_selection_warns_above_budget_and_refuses_above_allocation(monkey
         _amorphous_eigensystem._select_driver(n, True, lp64=False, resident_bytes=1)
 
 
+@pytest.mark.parametrize("solve", ["gamma_eigensystem", "gamma_eigenvalues"])
+def test_impossible_request_is_refused_before_output_allocation_or_assembly(monkeypatch, solve):
+    second = _synthetic_second("C", translations=1)
+    monkeypatch.setenv(_amorphous_eigensystem.BACKEND_VARIABLE, "scipy")
+    monkeypatch.setattr(_amorphous_eigensystem, "allocation_bytes", lambda: second.value.nbytes)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("An impossible request must be refused before allocating or assembling its matrix")
+
+    monkeypatch.setattr(_amorphous_eigensystem.np, "empty", forbidden)
+    monkeypatch.setattr(_amorphous_eigensystem, "_assemble", forbidden)
+    with pytest.raises(MemoryError, match="more than the .* allocation"):
+        getattr(_amorphous_eigensystem, solve)(second)
+
+
 _REAL_MKL = _amorphous_eigensystem._MKL.load()
 
 
@@ -307,7 +322,7 @@ def test_changed_ifc2_or_masses_refresh_every_harmonic_cache(change):
     expected = _derived(expected_second)
     actual = _derived(second)
     # Interpolation plans for the old state are released, not kept beside the new one.
-    assert {key[2:] for key in second._ifc_interpolation_plan_cache} == {harmonic_source_key(second)}
+    assert {key[3:] for key in second._ifc_interpolation_plan_cache} == {harmonic_source_key(second)}
     for name in actual:
         scale = np.max(np.abs(expected[name]))
         np.testing.assert_allclose(actual[name], expected[name], rtol=0, atol=1e-12 * scale, err_msg=name)
