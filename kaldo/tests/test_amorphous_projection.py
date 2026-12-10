@@ -14,7 +14,7 @@ import pytest
 from sparse import COO
 import tensorflow as tf
 
-from kaldo.controllers import _amorphous_projection, anharmonic
+from kaldo.controllers import amorphous_projection, anharmonic
 from kaldo.controllers.gamma_pairs import pack_gamma_pairs
 from kaldo.grid import SupercellGrid, TranslationSupport
 from kaldo.observables.harmonic_with_q_temp import CLASSICAL_HBAR_SCALE, HarmonicWithQTemp
@@ -228,7 +228,7 @@ def test_tile_plan_covers_exactly_the_energy_window(n_modes):
     active = np.flatnonzero(physical)
     modes = active[[5, len(active) // 2, -2]]
     threshold = 1.
-    tiles = _amorphous_projection._plan_tiles(modes, omega, physical, threshold)
+    tiles = amorphous_projection._plan_tiles(modes, omega, physical, threshold)
     for slot, initial in enumerate(modes):
         for channel in (0, 1):
             expected = np.abs(omega[initial] + (2 * channel - 1) * omega[:, None] - omega[None, :]) < threshold
@@ -252,7 +252,7 @@ def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
     returned in the order given.
     """
     for name, value in (("_COLUMN_BLOCK", 4), ("_MODE_BLOCK", 2), ("_ROW_BLOCK", 2), ("_STAGE1_COLUMNS", 3)):
-        monkeypatch.setattr(_amorphous_projection, name, value)
+        monkeypatch.setattr(amorphous_projection, name, value)
     random = np.random.default_rng(602)
     values = random.normal(size=(9,) * 3)
     values[random.random(values.shape) < 0.7] = 0
@@ -267,7 +267,7 @@ def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
     expected = anharmonic.calculate_ps_and_gamma(phases, potentials, population, False, 9, True, hbar_factor=1.0)
     order = random.permutation(9) if shuffled else np.arange(9)
 
-    actual = _amorphous_projection._project(
+    actual = amorphous_projection._project(
         pack_gamma_pairs(_third(COO.from_numpy(values))), phonons._rescaled_eigenvectors[0][:, order],
         2 * np.pi * phonons.frequency[0][order], phonons.physical_mode[0][order], phonons.third_bandwidth,
         population[order], 1.0, workers,
@@ -281,10 +281,10 @@ def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
 def test_workspace_budget_shrinks_blocks_independently_of_workers(monkeypatch):
     """Blocks (hence summation order) follow the budget, not the worker count; an impossible budget raises."""
     layout = SimpleNamespace(n_modes=9, pair_i=np.arange(60), chunks=())
-    monkeypatch.setattr(_amorphous_projection, "allocation_bytes", lambda: 20000)
-    columns, modes, concurrent = _amorphous_projection._block_sizes(layout, 1)
+    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 20000)
+    columns, modes, concurrent = amorphous_projection._block_sizes(layout, 1)
     assert columns < 9 and modes <= 9 and concurrent == 1
-    assert _amorphous_projection._block_sizes(layout, 64)[:2] == (columns, modes)
-    monkeypatch.setattr(_amorphous_projection, "allocation_bytes", lambda: 1)
+    assert amorphous_projection._block_sizes(layout, 64)[:2] == (columns, modes)
+    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 1)
     with pytest.raises(MemoryError, match="allocation"):
-        _amorphous_projection._block_sizes(layout, 1)
+        amorphous_projection._block_sizes(layout, 1)

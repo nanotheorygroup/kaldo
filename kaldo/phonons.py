@@ -25,7 +25,7 @@ import kaldo.controllers.anharmonic as aha
 from kaldo.controllers.anharmonic import GAMMA_TO_THZ, THZ_TO_MEV  # Preserve the historical constant imports.
 from kaldo.controllers.dirac_kernel import _DEFAULT_BROADENING_CUTOFFS, _resolve_broadening_cutoff, \
     _validate_broadening_cutoff
-from kaldo.controllers import _amorphous_projection
+from kaldo.controllers import amorphous_projection
 import tensorflow as tf
 import kaldo.controllers.isotopic as isotopic
 from concurrent.futures import as_completed
@@ -1868,7 +1868,7 @@ class Phonons(Storable):
             sparse_projection = self._load_sparse_projection()
             if sparse_projection is None and self.broadening_shape == "gauss" and not self.is_balanced:
                 self.forceconstants.third._check_finite()
-                return _amorphous_projection.project_scalar(
+                return amorphous_projection.project_scalar(
                     self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
                     self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
                     self._broadening_cutoff,

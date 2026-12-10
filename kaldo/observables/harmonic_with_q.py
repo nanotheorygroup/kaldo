@@ -13,7 +13,7 @@ from opt_einsum import contract
 from kaldo.storable import FOLDER_NAME, lazy_property, Storable
 import tensorflow as tf
 from kaldo.helpers.logger import get_logger, log_size
-from kaldo.controllers import _amorphous_eigensystem
+from kaldo.controllers import amorphous_eigensystem
 from kaldo.controllers.nac import (
     normalize_bvk_supercell_matrix,
     ensure_kernel_cache,
@@ -822,7 +822,7 @@ class HarmonicWithQ(Observable, Storable):
     def calculate_participation_ratio(self):
         n_atoms = self.n_modes // 3
         if self._is_real_gamma():
-            return _amorphous_eigensystem.participation_ratio(self._eigensystem[1:])
+            return amorphous_eigensystem.participation_ratio(self._eigensystem[1:])
         eigenvectors = self._eigensystem[1:, :]
         eigenvectors = tf.transpose(eigenvectors)
         eigenvectors = np.reshape(eigenvectors, (self.n_modes, n_atoms, 3))
@@ -964,7 +964,7 @@ class HarmonicWithQ(Observable, Storable):
         """Whether the amorphous Gamma matrix takes the real dense eigensolver."""
         return (
             self.is_amorphous and (np.asarray(self.q_point) == 0).all()
-            and _amorphous_eigensystem.is_eligible(self.second, self.distance_threshold, self.is_nac)
+            and amorphous_eigensystem.is_eligible(self.second, self.distance_threshold, self.is_nac)
         )
 
     def _calculate_real_gamma_eigensystem(self, only_eigenvals):
@@ -978,8 +978,8 @@ class HarmonicWithQ(Observable, Storable):
         if eigensystem is not None:
             return eigensystem[0].copy() if only_eigenvals else eigensystem
         if only_eigenvals:
-            return _amorphous_eigensystem.gamma_eigenvalues(self.second, self.n_workers)
-        eigensystem = _amorphous_eigensystem.gamma_eigensystem(self.second, self.n_workers)
+            return amorphous_eigensystem.gamma_eigenvalues(self.second, self.n_workers)
+        eigensystem = amorphous_eigensystem.gamma_eigensystem(self.second, self.n_workers)
         share_gamma_eigensystem(self.second, eigensystem)
         return eigensystem
 
@@ -1001,7 +1001,7 @@ class HarmonicWithQ(Observable, Storable):
                 # Same eigenvector sign convention as the real Gamma route, so
                 # both routes return the same gauge.
                 esystem = esystem.numpy()
-                _amorphous_eigensystem.fix_column_signs(esystem[1:])
+                amorphous_eigensystem.fix_column_signs(esystem[1:])
                 esystem = tf.convert_to_tensor(esystem)
         return esystem
 

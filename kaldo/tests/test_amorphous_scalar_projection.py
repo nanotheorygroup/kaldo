@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from kaldo.controllers import _amorphous_projection, anharmonic
+from kaldo.controllers import amorphous_projection, anharmonic
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables.harmonic_with_q_temp import CLASSICAL_HBAR_SCALE
 from kaldo.phonons import Phonons
@@ -49,8 +49,8 @@ def _assert_reduced(actual: np.ndarray, expected: np.ndarray) -> None:
 
 
 def _spy(monkeypatch, name: str) -> Mock:
-    spy = Mock(wraps=getattr(_amorphous_projection, name))
-    monkeypatch.setattr(_amorphous_projection, name, spy)
+    spy = Mock(wraps=getattr(amorphous_projection, name))
+    monkeypatch.setattr(amorphous_projection, name, spy)
     return spy
 
 
@@ -75,7 +75,7 @@ def test_other_requests_use_established_projector(forceconstants, monkeypatch, c
     )
     tensor = case == "tensor"
     expected = _established(phonons, tensor)
-    monkeypatch.setattr(_amorphous_projection, "_project", Mock(side_effect=AssertionError("pair-first")))
+    monkeypatch.setattr(amorphous_projection, "_project", Mock(side_effect=AssertionError("pair-first")))
 
     _assert_reduced(phonons._select_algorithm_for_phase_space_and_gamma(tensor), expected)
 
@@ -87,17 +87,17 @@ def test_scalar_projection_is_bitwise_reproducible_and_independent_of_workers(fo
     LAPACK threads, whose rounding is not bitwise reproducible across thread counts.
     Two-row tiles and a small job area split each mode's sum over many jobs.
     """
-    monkeypatch.setattr(_amorphous_projection, "_ROW_BLOCK", 2)
-    monkeypatch.setattr(_amorphous_projection, "_REDUCTION_JOB_AREA", 64)
+    monkeypatch.setattr(amorphous_projection, "_ROW_BLOCK", 2)
+    monkeypatch.setattr(amorphous_projection, "_REDUCTION_JOB_AREA", 64)
     phonons = _phonons(forceconstants)
     inputs = (
         forceconstants.third, phonons._rescaled_eigenvectors[0], phonons.frequency, phonons.physical_mode,
         phonons.third_bandwidth, phonons.population.flatten(), 1.0,
     )
-    reference = _amorphous_projection.project_scalar(*inputs, 1, phonons._broadening_cutoff)
+    reference = amorphous_projection.project_scalar(*inputs, 1, phonons._broadening_cutoff)
     for n_workers in (1, 2, 8):
         np.testing.assert_array_equal(
-            _amorphous_projection.project_scalar(*inputs, n_workers, phonons._broadening_cutoff), reference,
+            amorphous_projection.project_scalar(*inputs, n_workers, phonons._broadening_cutoff), reference,
             err_msg=f"n_workers={n_workers}",
         )
 
@@ -118,7 +118,7 @@ def test_existing_reduced_cache_loads_before_projection(forceconstants, monkeypa
     cached = np.arange(phonons.n_modes * 2, dtype=np.float64).reshape(phonons.n_modes, 2)
     phonons._save_property("_ps_and_gamma", phonons.get_folder_from_label(_REDUCED_LABEL), cached, format="numpy")
     forbidden = Mock(side_effect=AssertionError("cache miss"))
-    monkeypatch.setattr(_amorphous_projection, "_project", forbidden)
+    monkeypatch.setattr(amorphous_projection, "_project", forbidden)
     monkeypatch.setattr(Phonons, "_project_amorphous", forbidden)
 
     np.testing.assert_array_equal(phonons._ps_and_gamma, cached)
@@ -134,7 +134,7 @@ def test_sparse_projection_on_disk_is_reweighted_at_another_temperature(forcecon
         phases, potentials, target.population.flatten(), False, target.n_phonons, True, False, 1,
     )
     forbidden = Mock(side_effect=AssertionError("new projection despite a stored sparse projection"))
-    monkeypatch.setattr(_amorphous_projection, "_project", forbidden)
+    monkeypatch.setattr(amorphous_projection, "_project", forbidden)
     monkeypatch.setattr(Phonons, "_project_amorphous", forbidden)
 
     np.testing.assert_array_equal(target._ps_and_gamma, expected)
