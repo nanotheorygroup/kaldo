@@ -15,7 +15,7 @@ from sparse import COO
 import tensorflow as tf
 
 from kaldo.controllers import amorphous_projection, anharmonic
-from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+from kaldo.controllers.amorphous_projection import pack_gamma_pairs
 from kaldo.grid import SupercellGrid, TranslationSupport
 from kaldo.observables.harmonic_with_q_temp import CLASSICAL_HBAR_SCALE, HarmonicWithQTemp
 from kaldo.observables.thirdorder import ThirdOrder
@@ -173,10 +173,8 @@ def _unpack(layout) -> np.ndarray:
 @pytest.mark.parametrize("is_dense", [False, True])
 def test_pair_layout_folds_translations_across_batches_and_chunks(monkeypatch, rank, is_dense):
     """Translation copies sum at Gamma; batch and chunk boundaries never split a pair row."""
-    import kaldo.controllers.gamma_pairs as gamma_pairs
-
-    monkeypatch.setattr(gamma_pairs, "_PAIR_BATCH_ENTRIES", 7)
-    monkeypatch.setattr(gamma_pairs, "_PAIR_CHUNK_ENTRIES", 9)
+    monkeypatch.setattr(amorphous_projection, "_PAIR_BATCH_ENTRIES", 7)
+    monkeypatch.setattr(amorphous_projection, "_PAIR_CHUNK_ENTRIES", 9)
     random = np.random.default_rng(601)
     values = random.integers(-4, 5, size=(2, 3, 2, 2, 3, 2, 2, 3)).astype(float)
     values[random.random(values.shape) < 0.7] = 0
@@ -199,10 +197,8 @@ def test_pair_layout_folds_translations_across_batches_and_chunks(monkeypatch, r
 
 def test_dense_packing_holds_one_block_beside_the_output(monkeypatch):
     """A fully populated dense IFC3 is folded per partner atom, never as coordinate and sort arrays of every entry."""
-    import kaldo.controllers.gamma_pairs as gamma_pairs
-
     n_atoms = 24
-    monkeypatch.setattr(gamma_pairs, "_PAIR_CHUNK_ENTRIES", 3 * (3 * n_atoms) ** 2)
+    monkeypatch.setattr(amorphous_projection, "_PAIR_CHUNK_ENTRIES", 3 * (3 * n_atoms) ** 2)
     value = np.random.default_rng(3).standard_normal((3 * n_atoms,) * 3)
     third = _third(value)
     tracemalloc.start()

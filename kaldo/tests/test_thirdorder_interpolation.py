@@ -56,7 +56,7 @@ def test_interpolation_does_not_reuse_equal_bytes_with_a_different_numeric_dtype
 @pytest.mark.parametrize("bad_coordinate", [-1, 3, .5])
 @pytest.mark.parametrize("operation", ["fold", "pack"])
 def test_gamma_rejects_invalid_stored_coordinates(bad_coordinate, operation):
-    from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+    from kaldo.controllers.amorphous_projection import pack_gamma_pairs
 
     coords = np.zeros((3, 1), dtype=float if bad_coordinate == .5 else np.int64)
     coords[1, 0] = bad_coordinate
@@ -70,7 +70,7 @@ def test_gamma_rejects_invalid_stored_coordinates(bad_coordinate, operation):
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.int8])
 def test_gamma_promotes_coordinates_before_cartesian_multiplication(dtype):
-    from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+    from kaldo.controllers.amorphous_projection import pack_gamma_pairs
 
     coords = np.array([[99], [2], [0], [99], [2], [0], [99], [2]], dtype=dtype)
     shape = (100, 3, 1, 100, 3, 1, 100, 3)
@@ -85,7 +85,7 @@ def test_gamma_promotes_coordinates_before_cartesian_multiplication(dtype):
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.int8])
 def test_flattened_gamma_promotes_coordinates_before_modulo(dtype):
-    from kaldo.controllers.gamma_pairs import pack_gamma_pairs
+    from kaldo.controllers.amorphous_projection import pack_gamma_pairs
 
     value = COO(np.full((3, 1), 99, dtype=dtype), np.ones(1), shape=(300, 300, 300),
                 sorted=True, has_duplicates=False)

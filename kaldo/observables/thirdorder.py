@@ -22,7 +22,6 @@ import kaldo.interfaces.shengbte_io as shengbte_io
 import kaldo.interfaces.qe_io as qe_io
 import ase.units as units
 from kaldo.controllers.displacement import calculate_third, try_symmetrize_ifc
-from kaldo.controllers.gamma_pairs import _rank8_ifc3, gamma_mode_coords
 from kaldo.parallel import is_parallel, validate_parallel_calculator, maybe_warn_ml_delta_shift
 from kaldo.helpers.logger import get_logger
 from kaldo.helpers.tools import array_digest
@@ -36,6 +35,73 @@ THIRD_ORDER_FILE = 'third.npy'
 
 _IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
 _FINITE_CHECK_ENTRIES = 8_000_000
+
+
+def rank8_ifc3(value, n_atoms, n_translations):
+    """Normalize legacy flattened IFC3 storage without densifying COO data."""
+    expected = (
+        n_atoms,
+        3,
+        n_translations,
+        n_atoms,
+        3,
+        n_translations,
+        n_atoms,
+        3,
+    )
+    if getattr(value, "ndim", None) == 8:
+        if value.shape != expected:
+            raise ValueError(
+                f"third-order IFC shape {value.shape} does not match {expected}"
+            )
+        return value
+    flattened = (
+        n_atoms * 3,
+        n_translations * n_atoms * 3,
+        n_translations * n_atoms * 3,
+    )
+    if getattr(value, "ndim", None) == 3 and value.shape == flattened:
+        return value.reshape(expected)
+    raise ValueError(
+        "third-order IFC value must have rank 8, or the legacy flattened "
+        f"shape {flattened}"
+    )
+
+
+def gamma_mode_coords(value, n_atoms, n_translations, selection=slice(None)):
+    """Int64 Gamma mode indices ``(3, batch)`` of the selected stored COO IFC3 entries.
+
+    ``selection`` is a slice or an integer array of positions among the stored
+    entries. The rows are the ``(central, partner-j, partner-k)`` Cartesian
+    mode indices with the translations dropped; at Gamma both Fourier phases
+    are one, so entries that share mode indices add. Accepts the rank-8 or the
+    flattened rank-3 layout of ``rank8_ifc3``. Computing the indices directly
+    avoids sparse's multi-axis sum, which reshapes to ``n_modes**3`` rows and
+    promotes coordinates narrower than int64 to uint64 (rejected by
+    ``ufunc.reduceat``).
+    """
+    if value.fill_value != 0:
+        raise ValueError("Gamma folding requires zero-filled sparse IFC3")
+    n_modes = 3 * n_atoms
+    coords = value.coords[:, selection]
+    if coords.dtype.kind not in "iu":
+        raise ValueError("third-order IFC coordinates must be integers")
+    if any(np.any(axis < 0) or np.any(axis >= size) for axis, size in zip(coords, value.shape)):
+        raise ValueError("third-order IFC coordinates are outside its shape")
+    modes = np.empty((3, coords.shape[1]), dtype=np.int64)
+    if value.shape == (n_modes, n_translations * n_modes, n_translations * n_modes):
+        modes[0] = coords[0]
+        np.remainder(coords[1], n_modes, out=modes[1], dtype=np.int64, casting="unsafe")
+        np.remainder(coords[2], n_modes, out=modes[2], dtype=np.int64, casting="unsafe")
+        return modes
+    rank8 = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
+    if value.shape == rank8:
+        for row, (atom, cartesian) in enumerate(((0, 1), (3, 4), (6, 7))):
+            np.multiply(coords[atom], 3, out=modes[row], dtype=np.int64, casting="unsafe")
+            modes[row] += coords[cartesian].astype(np.int64, copy=False)
+        return modes
+    rank8_ifc3(value, n_atoms, n_translations)  # Raises the shape error for any other layout.
+    raise AssertionError(f"unreachable for IFC3 shape {value.shape}")
 
 
 def _ifc3_source_digest(source_value):
@@ -163,7 +229,7 @@ class ThirdOrder(ForceConstant):
         source_value = self.value
         if source_value is None:
             raise ValueError("third-order IFC value is not available")
-        value = _rank8_ifc3(source_value, len(self.atoms), support.size)
+        value = rank8_ifc3(source_value, len(self.atoms), support.size)
 
         cache_key = (mode, _ifc3_source_digest(source_value), support.digest)
         cache = getattr(self, "_interpolation_cache", None)
@@ -221,7 +287,7 @@ class ThirdOrder(ForceConstant):
         if isinstance(self.value, COO):
             coords = gamma_mode_coords(self.value, len(self.atoms), self.n_translations)
             return _coalesced_coo(coords, self.value.data, (n_modes,) * 3, self.value.data.dtype)
-        rank8 = _rank8_ifc3(self.value, len(self.atoms), self.n_translations)
+        rank8 = rank8_ifc3(self.value, len(self.atoms), self.n_translations)
         return rank8.sum(axis=(2, 5)).reshape((n_modes, n_modes, n_modes))
 
     @staticmethod
