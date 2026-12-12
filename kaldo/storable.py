@@ -10,6 +10,12 @@ LAZY_PREFIX = '_lazy__'
 FOLDER_NAME = 'data'
 
 
+def _temperature_folder(temperature):
+    """Preserve integral cache names without merging distinct fractional temperatures."""
+    temperature = float(temperature)
+    return str(int(temperature)) if temperature.is_integer() else repr(temperature)
+
+
 class Storable:
     """
     Mixin class that provides storage functionality to classes using lazy_property.
@@ -184,15 +190,12 @@ class Storable:
             else:
                 base_folder = FOLDER_NAME
         
-        # Add k-point or q-point structure
-        base_folder = self._add_grid_components(base_folder)
-        
-        # Add label-specific components
-        if label != '':
-            components = self._get_folder_path_components(label)
-            for component in components:
-                if component:  # Only add non-empty components
-                    base_folder += '/' + component
+        # Labels may resolve lazy IFC3 state; do so before reading its source identity.
+        components = self._get_folder_path_components(label) if label else []
+        base_folder = self._add_grid_components(os.fspath(base_folder) or '.')
+        for component in components:
+            if component:
+                base_folder += '/' + component
         
         return base_folder
     
@@ -218,8 +221,20 @@ class Storable:
         # lazy IFC3 object was loaded. Resolve it from their Phonons owner at
         # path-construction time so literal third-order support is included.
         cache_owner = getattr(self, "phonons", self)
-        if hasattr(cache_owner, "ifc_cache_key"):
-            base_folder += "/ifc_" + str(cache_owner.ifc_cache_key)
+        ifc_key = getattr(cache_owner, "ifc_cache_key", None)
+        if ifc_key is not None:
+            base_folder += "/ifc_" + str(ifc_key)
+        order = getattr(cache_owner, "_grid_type", "C")
+        if order != "C":
+            base_folder += "/grid_" + order
+        # A physical-mode selection changes populations, scattering and transport,
+        # including properties whose label is empty (physical_mode itself).
+        for name, default in (("min_frequency", 0.), ("max_frequency", None)):
+            value = getattr(cache_owner, name, default)
+            if value != default:
+                base_folder += "/" + name + "_" + ("none" if value is None else repr(float(value)))
+        if getattr(cache_owner, "is_nw", False):
+            base_folder += "/nanowire"
         return base_folder
     
     def _get_folder_path_components(self, label):

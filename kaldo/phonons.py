@@ -11,19 +11,25 @@ import os
 from kaldo.storable import is_calculated
 from kaldo.storable import lazy_property, Storable
 from kaldo.helpers.logger import log_size
-from kaldo.storable import FOLDER_NAME
+from kaldo.storable import FOLDER_NAME, _temperature_folder
 from kaldo.grid import QGrid
 from kaldo.observables.harmonic_with_q import (
     HarmonicWithQ,
     resolve_ifc_interpolation,
 )
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
+from kaldo.observables.secondorder import harmonic_geometry_key, harmonic_source_key
+from kaldo.observables.thirdorder import _ifc3_source_digest
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
+from kaldo.controllers.anharmonic import GAMMA_TO_THZ, THZ_TO_MEV  # Preserve the historical constant imports.
+from kaldo.controllers.dirac_kernel import _DEFAULT_BROADENING_CUTOFFS, _resolve_broadening_cutoff, \
+    _validate_broadening_cutoff
+from kaldo.controllers import amorphous_projection
 import tensorflow as tf
 import kaldo.controllers.isotopic as isotopic
 from concurrent.futures import as_completed
-from kaldo.parallel import dispatch_with_resume, get_executor
+from kaldo.parallel import dispatch_with_resume, get_executor, worker_count
 from scipy import stats
 import numpy as np
 from scipy.integrate import trapezoid
@@ -35,8 +41,7 @@ from kaldo.helpers.logger import get_logger
 logging = get_logger()
 
 # Constants
-GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
-THZ_TO_MEV = units.J * units._hbar * 2 * np.pi * 1e15
+_SPARSE_LABEL = '<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<use_q_symmetry>'
 
 
 def _get_ir_kgrid_data(atoms, kpts, grid_type='C'):
@@ -211,6 +216,7 @@ def _compute_kpoint_projection(
     cell_inv,
     kpts,
     broadening_shape,
+    broadening_cutoff,
     broadening_kernel,
     sigma_mode_np,
     third_bandwidth,
@@ -218,6 +224,7 @@ def _compute_kpoint_projection(
     n_translations,
     is_sparse,
     kpoint_maps,
+    output_dir=None,
 ):
     """Project both three-phonon channels for every mode at one q point.
 
@@ -282,7 +289,7 @@ def _compute_kpoint_projection(
 
             dirac_delta_result = aha.calculate_dirac_delta_crystal(
                 omega, physical_mode, sigma_tf, broadening_shape,
-                index_kpp_full, index_k, mu, is_plus, n_k_points, n_modes,
+                index_kpp_full, index_k, mu, is_plus, n_k_points, n_modes, broadening_cutoff,
             )
             if not dirac_delta_result:
                 phase_list.append(None)
@@ -315,6 +322,11 @@ def _compute_kpoint_projection(
             potential_list.append(Phonons._sparse_tensor_to_numpy(potential_result))
 
         results.append((phase_list, potential_list))
+    if output_dir is not None:
+        # Persist before returning: dispatch_with_resume marks a successful
+        # worker complete, and must never mark an unwritten result complete.
+        _save_kpoint_projection(output_dir, index_k, results)
+        return None
     return results
 
 
@@ -418,6 +430,18 @@ class Phonons(Storable):
         energy conservation rules for three-phonon scattering.
         Options: 'gauss', 'lorentz' and 'triangle'.
         Default: ``'gauss'``
+    broadening_cutoff : float, optional
+        Truncates the energy-conservation delta: triplets whose energy
+        mismatch ``|omega ± omega' - omega''|`` (rad/ps) is at or above
+        ``broadening_cutoff * 2 * pi * sigma`` are excluded, with ``sigma``
+        the width in THz. A convergence parameter, dimensionless, finite and
+        positive. ``None`` uses 2 for ``'gauss'`` and ``'lorentz'`` and 1 for
+        ``'triangle'`` (whose support ends at one width). A 2-width cut
+        discards 0.47% of a Gaussian's weight but 15.6% of a Lorentzian's, so
+        Lorentzian results should be checked for convergence in this cutoff.
+        A non-default value gets its own ``Phonons`` and ``Conductivity``
+        cache folders and ``projection_output_dir`` checkpoint namespace.
+        Default: ``None``
     broadening_kernel : string
         Chooses how the adaptive σ of the energy-conservation δ is computed
         when ``third_bandwidth`` is ``None``.
@@ -501,12 +525,27 @@ class Phonons(Storable):
         partially periodic IFC interpolation is not currently implemented.
         Default: False
     n_workers : int, optional
-        Number of worker processes used for per-q projection calculations.
-        Set to 1 for serial execution.
+        Parallelism of the projection and eigensolver steps, with two
+        meanings. For crystals (and other per-q work) it is the number of
+        worker *processes*. For amorphous Gamma calculations it is the number
+        of *threads* of the real dense eigensolver and of the scalar
+        third-order projection, which run in this process. ``None`` uses the
+        CPUs available to this process (its affinity mask, e.g. a scheduler
+        allocation), via :func:`kaldo.parallel.worker_count`; 1 is serial.
+        Thread limits are set process-wide while those threaded steps run,
+        so two kALDo calculations must not run concurrently in one process.
+        Eigensolver rounding depends on the thread count, so results at
+        different ``n_workers`` agree to roundoff rather than bitwise. The
+        same script run again with the same ``n_workers``, LAPACK backend
+        (environment variable ``KALDO_GAMMA_LAPACK``) and memory allocation
+        repeats bitwise. See the amorphous documentation for the conditions
+        and for nearly degenerate modes.
         Default: 1
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
+        Checkpoints use the same force-constant, mesh, mode-selection and
+        broadening identity as the sparse result cache.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.
@@ -566,6 +605,7 @@ class Phonons(Storable):
         '_eigensystem': 'numpy',
         '_ps_and_gamma': 'numpy',
         '_ps_gamma_and_gamma_tensor': 'numpy',
+        '_sparse_phase_and_potential': 'numpy',
         '_generalized_diffusivity': 'numpy'
     }
 
@@ -579,6 +619,7 @@ class Phonons(Storable):
                  max_frequency: float | None = None,
                  third_bandwidth: float | None = None,
                  broadening_shape: str = "gauss",
+                 broadening_cutoff: float | None = None,
                  broadening_kernel: str = "shengbte",
                  smearing_prefactor: float = 1.0,
                  folder: str = FOLDER_NAME,
@@ -601,8 +642,8 @@ class Phonons(Storable):
                  _ifc_interpolation: str | None = None,
                  **kwargs):
         self.forceconstants = forceconstants
-        if n_workers is not None and n_workers < 1:
-            raise ValueError(f"n_workers must be >= 1 or None, got {n_workers}")
+        if n_workers is not None:
+            worker_count(n_workers)  # Reject non-integer or non-positive counts before any harmonic work.
         self.n_workers = n_workers
         self.projection_output_dir = projection_output_dir
         self.is_classic = is_classic
@@ -633,6 +674,7 @@ class Phonons(Storable):
         self.min_frequency = min_frequency
         self.max_frequency = max_frequency
         self.broadening_shape = broadening_shape
+        self.broadening_cutoff = _validate_broadening_cutoff(broadening_cutoff)
         valid_kernels = ("shengbte", "tdep")
         if broadening_kernel not in valid_kernels:
             raise ValueError(
@@ -772,13 +814,17 @@ class Phonons(Storable):
         Reading this property at storage time incorporates that object's
         literal translation support without eagerly constructing it.
         """
-        digests = [self._second_support_digest, self._third_topology_digest]
+        second = self.forceconstants.second
+        digests = [self._second_support_digest, self._third_topology_digest,
+                   *harmonic_source_key(second), harmonic_geometry_key(second)]
         loaded_third = getattr(self.forceconstants, "_third", None)
         if loaded_third is not None:
             digests.append(loaded_third.translation_support.digest)
+            if getattr(loaded_third, "value", None) is not None:
+                digests.append(_ifc3_source_digest(loaded_third.value))
         third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
         return (
-            "v4_req-"
+            "v5_req-"
             + self.ifc_interpolation
             + "_harm-"
             + self.ifc_interpolation_resolved
@@ -793,7 +839,7 @@ class Phonons(Storable):
         components = []
         
         if '<temperature>' in label and hasattr(self, 'temperature'):
-            components.append(str(int(self.temperature)))
+            components.append(_temperature_folder(self.temperature))
             
         if '<statistics>' in label:
             if self.is_classic:
@@ -821,6 +867,15 @@ class Phonons(Storable):
         # caches stay at the same paths.
         if '<broadening_shape>' in label and self.broadening_shape != 'gauss':
             components.append('br_' + str(self.broadening_shape))
+
+        # The energy-conservation cutoff truncates the broadened delta. Emit a
+        # component only when it differs from the per-shape default, so caches
+        # written before the option existed keep their paths.
+        if (
+            '<broadening_cutoff>' in label
+            and self._broadening_cutoff != _DEFAULT_BROADENING_CUTOFFS.get(self.broadening_shape)
+        ):
+            components.append('bc_' + repr(self._broadening_cutoff))
 
         # broadening_kernel (and its smearing prefactor) change the adaptive
         # sigma whenever third_bandwidth is None. Only emit a component for
@@ -888,6 +943,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
             physical_mode[ik] = phonon.physical_mode
@@ -924,6 +980,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
             frequency[ik] = phonon.frequency
@@ -959,6 +1016,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
             participation_ratio[ik] = phonon.participation_ratio
@@ -994,6 +1052,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
             velocity[ik] = phonon.velocity
@@ -1018,7 +1077,7 @@ class Phonons(Storable):
         q_points = self._reciprocal_grid.fractional_points
         shape = (self.n_k_points, self.n_modes + 1, self.n_modes)
         log_size(shape, name='eigensystem', type=type)
-        eigensystem = np.zeros(shape, dtype=type)
+        eigensystem = None if self._is_amorphous else np.zeros(shape, dtype=type)
         for ik in range(len(q_points)):
             q_point = q_points[ik]
             phonon = HarmonicWithQ(
@@ -1033,9 +1092,14 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
-            eigensystem[ik] = phonon._eigensystem
+            if eigensystem is None:
+                # The single amorphous Gamma point is viewed, not copied.
+                eigensystem = np.asarray(phonon._eigensystem, dtype=type)[np.newaxis]
+            else:
+                eigensystem[ik] = phonon._eigensystem
 
         return eigensystem
 
@@ -1072,6 +1136,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
             c_v[ik] = phonon.heat_capacity
         return c_v
@@ -1108,6 +1173,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
             heat_capacity_2d[ik] = phonon.heat_capacity_2d
@@ -1148,6 +1214,7 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                n_workers=self.n_workers,
             )
 
             population[ik] = phonon.population
@@ -1263,7 +1330,7 @@ class Phonons(Storable):
         return zpe_cell / self.n_k_points
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>')
     def bandwidth(self):
         """
         Calculate the phonons bandwidth, the inverse of the lifetime, for each k point in k_points and each mode.
@@ -1275,7 +1342,7 @@ class Phonons(Storable):
         """
         gamma = self.anharmonic_bandwidth
         if self.include_isotopes:
-            gamma += self.isotopic_bandwidth
+            gamma = gamma + self.isotopic_bandwidth
         return gamma
 
 
@@ -1292,7 +1359,7 @@ class Phonons(Storable):
         """
         if self._is_amorphous:
             logging.warning('isotopic scattering not implemented for amorphous systems')
-            return np.zeros(self.n_k_points, self.n_modes)
+            return np.zeros((self.n_k_points, self.n_modes))
         else:
             if self.g_factor is not None:
                 isotopic_bw=isotopic.compute_isotopic_bw(self)
@@ -1306,7 +1373,7 @@ class Phonons(Storable):
             return isotopic_bw
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def anharmonic_bandwidth(self):
         """
         Calculate the phonons bandwidth, the inverse of the lifetime, for each k point in k_points and each mode.
@@ -1320,7 +1387,7 @@ class Phonons(Storable):
         return gamma
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def phase_space(self):
         """
         Calculate the 3-phonons-processes phase_space, for each k point in k_points and each mode.
@@ -1367,11 +1434,11 @@ class Phonons(Storable):
         return eigenvectors
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def _ps_and_gamma(self):
         store_format = self._store_formats.get('_ps_gamma_and_gamma_tensor', 'numpy') \
             if self.storage == 'formatted' else self.storage
-        if is_calculated('_ps_gamma_and_gamma_tensor', self, '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>', \
+        if is_calculated('_ps_gamma_and_gamma_tensor', self, '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>', \
                          format=store_format):
             ps_and_gamma = self._ps_gamma_and_gamma_tensor[:, :2]
         else:
@@ -1379,12 +1446,12 @@ class Phonons(Storable):
         return ps_and_gamma
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def _ps_gamma_and_gamma_tensor(self):
         ps_gamma_and_gamma_tensor = self._select_algorithm_for_phase_space_and_gamma(is_gamma_tensor_enabled=True)
         return ps_gamma_and_gamma_tensor
 
-    @lazy_property(label='<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>')
+    @lazy_property(label=_SPARSE_LABEL)
     def _sparse_phase_and_potential(self):
         """
         Calculate both sparse phase and potential tensors for anharmonic interactions.
@@ -1393,12 +1460,35 @@ class Phonons(Storable):
         -------
         tuple : (sparse_phase, sparse_potential)
             Both sparse tensor data structures
+
+        Raises
+        ------
+        ValueError
+            If the IFC3 contains NaN or infinite values.
         """
-        # Calculate from scratch
+        self.forceconstants.third._check_finite()
         if self._is_amorphous:
             return self._project_amorphous()
         else:
             return self._project_crystal()
+
+    def _load_sparse_projection(self):
+        """Return an existing ``(sparse_phase, sparse_potential)``, or None; never project.
+
+        Looks in memory under ``storage='memory'`` and in this object's cache
+        folder otherwise, at the width, shape, kernel, and q-symmetry of
+        ``_sparse_phase_and_potential``'s label. Disk-backed lazy properties
+        are not kept in memory, so the caller uses the returned value rather
+        than reading the property again.
+        """
+        store_format = self._store_formats.get('_sparse_phase_and_potential', 'numpy') \
+            if self.storage == 'formatted' else self.storage
+        try:
+            return self._load_property(
+                '_sparse_phase_and_potential', self.get_folder_from_label(_SPARSE_LABEL), format=store_format,
+            )
+        except (FileNotFoundError, OSError, KeyError):
+            return None
 
     @staticmethod
     def _sparse_tensor_to_numpy(sparse_tensor):
@@ -1513,8 +1603,12 @@ class Phonons(Storable):
     def _load_property(self, property_name, folder, format='formatted'):
         """
         Override to handle custom loading for sparse tensors.
+
+        ``_save_property`` writes ``_sparse_phase_and_potential`` as per-mode
+        NumPy records whatever disk ``format`` is requested, so it is read back
+        the same way for every disk format. ``'memory'`` never touches disk.
         """
-        if property_name == '_sparse_phase_and_potential' and format == 'numpy':
+        if property_name == '_sparse_phase_and_potential' and format != 'memory':
             # Custom loading for sparse tensors from per-mu numpy arrays
             base_name = folder + '/' + property_name
             
@@ -1625,6 +1719,11 @@ class Phonons(Storable):
         rescaled_eigenvectors = rescaled_eigenvectors.reshape((self.n_k_points, n_modes, n_modes))
         return rescaled_eigenvectors
 
+
+    @property
+    def _broadening_cutoff(self):
+        """Resolved energy-conservation cutoff, in multiples of the angular width ``2*pi*sigma``."""
+        return _resolve_broadening_cutoff(self.broadening_shape, self.broadening_cutoff)
 
     @property
     def _is_amorphous(self):
@@ -1760,9 +1859,27 @@ class Phonons(Storable):
         # by scaling the potential with the matching factor.
         hbar_factor = CLASSICAL_HBAR_SCALE if self.is_classic else 1
 
+        # Dispatch order: a compatible reduced result was already tried by the
+        # caller; an existing sparse projection is reweighted; a scalar
+        # Gaussian, unbalanced request streams through the pair-first
+        # projector; everything else uses the sparse projector.
+        sparse_projection = None
+        if self._is_amorphous and not is_gamma_tensor_enabled:
+            sparse_projection = self._load_sparse_projection()
+            if sparse_projection is None and self.broadening_shape == "gauss" and not self.is_balanced:
+                self.forceconstants.third._check_finite()
+                return amorphous_projection.project_scalar(
+                    self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
+                    self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
+                    self._broadening_cutoff,
+                )
+        if sparse_projection is None:
+            sparse_projection = self._sparse_phase_and_potential
+        sparse_phase, sparse_potential = sparse_projection
+
         ps_and_gamma = aha.calculate_ps_and_gamma(
-            self.sparse_phase,
-            self.sparse_potential,
+            sparse_phase,
+            sparse_potential,
             population_flat,
             self.is_balanced,
             self.n_phonons,
@@ -1843,9 +1960,9 @@ class Phonons(Storable):
         # Same canonical-ordering requirement as the crystal projection above.
         third_tf = tf.sparse.reorder(third_tf)
         third_tf = tf.sparse.reshape(third_tf, (self.n_modes**2, self.n_modes))
+        del gamma_third, coords, data
         physical_mode = self.physical_mode.reshape((self.n_k_points, self.n_modes))
         logging.info("Projection started")
-        hbar = units._hbar
         sigma_tf = tf.constant(self.third_bandwidth, dtype=tf.float64)
         n_modes = self.n_modes
         broadening_shape = self.broadening_shape
@@ -1859,16 +1976,18 @@ class Phonons(Storable):
 
             sparse_phase.append([])
             sparse_potential.append([])
+            scaled_potential_tf = None
             for is_plus in (0, 1):
 
                 # ps_and_gamma = np.zeros(2)
                 if not physical_mode[0, nu_single]:
-                    sparse_phase[nu_single].extend([None, None])
-                    sparse_potential[nu_single].extend([None, None])
+                    sparse_phase[nu_single].append(None)
+                    sparse_potential[nu_single].append(None)
                     continue
 
                 dirac_delta_result = aha.calculate_dirac_delta_amorphous(is_plus, nu_single, omega, physical_mode, sigma_tf,
-                                                                     broadening_shape, n_phonons)
+                                                                     broadening_shape, n_phonons,
+                                                                     self._broadening_cutoff)
                 if not dirac_delta_result:
                     sparse_phase[nu_single].append(None)
                     sparse_potential[nu_single].append(None)
@@ -1876,17 +1995,18 @@ class Phonons(Storable):
                 sparse_phase[nu_single].append(dirac_delta_result)
                 mup_vec, mupp_vec = tf.unstack(dirac_delta_result.indices, axis=1)
 
-                third_nu_tf = tf.sparse.sparse_dense_matmul(
-                    third_tf, tf.reshape(evect_tf[:, nu_single], (n_modes, 1))
-                )
-                third_nu_tf = tf.reshape(third_nu_tf, (n_modes, n_modes))
-                scaled_potential_tf = tf.einsum(
-                    "ij,in,jm->nm", third_nu_tf, evect_tf, evect_tf
-                )
+                if scaled_potential_tf is None:
+                    third_nu_tf = tf.sparse.sparse_dense_matmul(
+                        third_tf, tf.reshape(evect_tf[:, nu_single], (n_modes, 1))
+                    )
+                    third_nu_tf = tf.reshape(third_nu_tf, (n_modes, n_modes))
+                    scaled_potential_tf = tf.einsum(
+                        "ij,in,jm->nm", third_nu_tf, evect_tf, evect_tf
+                    )
                 coords = tf.stack((mup_vec, mupp_vec), axis=-1)
                 pot_times_dirac = tf.gather_nd(scaled_potential_tf, coords) ** 2
                 pot_times_dirac /= tf.gather(omega[0], mup_vec) * tf.gather(omega[0], mupp_vec)
-                pot_times_dirac *= np.pi * hbar / 4.0 * GAMMA_TO_THZ / omega.flatten()[nu_single]
+                pot_times_dirac *= aha._three_phonon_prefactor(omega.flatten()[nu_single])
                 
                 # Convert to sparse tensor using the same indices as sparse_phase
                 sparse_potential_tensor = tf.SparseTensor(
@@ -1995,6 +2115,7 @@ class Phonons(Storable):
             third_sparse_data=third_sparse_data, chi_k_np=chi_k_np,
             velocity_np=velocity_np, cell_inv=cell_inv, kpts=kpts,
             broadening_shape=self.broadening_shape,
+            broadening_cutoff=self._broadening_cutoff,
             broadening_kernel=self.broadening_kernel,
             sigma_mode_np=sigma_mode_np,
             third_bandwidth=self.third_bandwidth,
@@ -2004,16 +2125,13 @@ class Phonons(Storable):
             kpoint_maps=kpoint_maps,
         )
 
-        worker_fn = functools.partial(_compute_kpoint_projection, **shared)
         output_dir = self.projection_output_dir
         if output_dir is not None:
-            # Resume files are numerical results, not generic work markers.
-            # Put each interpolation/support topology in its own namespace so
-            # a periodic or pre-refactor checkpoint cannot satisfy a WS run.
             output_dir = os.path.join(
-                output_dir,
-                "ifc_" + self.ifc_cache_key + "_" + interpolation.support.digest[:16],
+                self.get_folder_from_label(_SPARSE_LABEL, base_folder=output_dir),
+                "support_" + interpolation.support.digest[:16],
             )
+        worker_fn = functools.partial(_compute_kpoint_projection, output_dir=output_dir, **shared)
 
         # Memory handling:
         # - output_dir set: write to disk inside the loop and DROP the
@@ -2031,10 +2149,7 @@ class Phonons(Storable):
             sentinel_prefix="kpt_",
             log_progress=False,
         ), start=1):
-            if output_dir is not None:
-                _save_kpoint_projection(output_dir, ik, result)
-                # result dropped here — assembly loop reads from disk.
-            else:
+            if kpoint_results is not None:
                 kpoint_results[ik] = result
             logging.info(f'Completed IBZ k-point {n_done}/{n_ibz} (index {ik})')
 

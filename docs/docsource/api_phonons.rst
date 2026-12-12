@@ -46,6 +46,27 @@ out-of-plane direction to 1, and for nanowires use a value greater than 1 for di
 .. hint::
    Kaldo assumes a q-grid that goes from 0 to :math:`\frac{2\pi}{a}` and will output with that convention.
 
+Scalar amorphous Gaussian calculations automatically use a float64 CPU
+projection that reduces phase space and linewidths without retaining every
+allowed triplet. Eligible calculations do not create the per-triplet sparse
+cache; explicit sparse outputs remain available. On this route,
+``n_workers`` controls CPU threads, with its default of 1 unchanged.
+
+``n_workers`` therefore has two meanings: worker *processes* for per-q
+(crystal) projection, and *threads* for the amorphous Gamma eigensolver and
+scalar projection, which run in the calling process. ``n_workers=None`` uses
+the CPUs available to this process (its affinity mask, such as a scheduler
+allocation) in both cases. The threaded steps set thread limits process-wide,
+so do not run two kALDo calculations concurrently in one Python process.
+Because eigensolver rounding depends on the thread count, results at
+different ``n_workers`` agree to roundoff rather than bitwise. The same
+script run again with the same ``n_workers``, LAPACK backend (environment
+variable ``KALDO_GAMMA_LAPACK``) and memory allocation repeats bitwise.
+See :doc:`Amorphous third-order projection <amorphous_third_order>` for
+eligibility, cache behavior, memory limits, reproducibility, and benchmarks,
+and :doc:`Amorphous Gamma eigensystem <amorphous_eigensystem>` for the
+eigensolver.
+
 ***************************************
 Polar crystals and non-analytic effects
 ***************************************
@@ -171,7 +192,7 @@ cases the :doc:`Introduction <introduction>` section.
      - projection_output_dir
      - use_q_symmetry
    * - nac_bvk_supercell_matrix
-     -
+     - broadening_cutoff
      -
      -
 

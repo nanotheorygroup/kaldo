@@ -34,6 +34,69 @@ def _single_entry(shape, translation_j, translation_k, datum=1.0):
     return COO(coord, np.array([datum]), shape=shape)
 
 
+def test_gamma_folding_rejects_nonzero_sparse_fill_instead_of_dropping_it():
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    value = COO(np.empty((3, 0), dtype=np.int64), np.empty(0), shape=(3, 3, 3), fill_value=1.)
+    with pytest.raises(ValueError, match="zero-filled"):
+        _third(value, support).gamma_contracted_value()
+
+
+def test_interpolation_does_not_reuse_equal_bytes_with_a_different_numeric_dtype():
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    value = np.zeros((1, 3, 1, 1, 3, 1, 1, 3))
+    value.flat[0] = 1.
+    third = _third(value, support)
+    before = third.get_interpolation("periodic")
+    third.value = value.view(np.int64).copy()
+    after = third.get_interpolation("periodic")
+    assert after is not before
+    np.testing.assert_array_equal(after.value.todense(), third.value)
+
+
+@pytest.mark.parametrize("bad_coordinate", [-1, 3, .5])
+@pytest.mark.parametrize("operation", ["fold", "pack"])
+def test_gamma_rejects_invalid_stored_coordinates(bad_coordinate, operation):
+    from kaldo.controllers.amorphous_projection import pack_gamma_pairs
+
+    coords = np.zeros((3, 1), dtype=float if bad_coordinate == .5 else np.int64)
+    coords[1, 0] = bad_coordinate
+    # COO accepts unchecked coordinates; Gamma must not wrap them into another interaction.
+    value = COO(coords, np.ones(1), shape=(3, 3, 3), sorted=True, has_duplicates=False)
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    third = _third(value, support)
+    with pytest.raises(ValueError, match="coordinates"):
+        third.gamma_contracted_value() if operation == "fold" else pack_gamma_pairs(third)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8])
+def test_gamma_promotes_coordinates_before_cartesian_multiplication(dtype):
+    from kaldo.controllers.amorphous_projection import pack_gamma_pairs
+
+    coords = np.array([[99], [2], [0], [99], [2], [0], [99], [2]], dtype=dtype)
+    shape = (100, 3, 1, 100, 3, 1, 100, 3)
+    value = COO(coords, np.ones(1), shape=shape, sorted=True, has_duplicates=False)
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    third = _third(value, support, positions=np.zeros((100, 3)))
+    np.testing.assert_array_equal(third.gamma_contracted_value().coords, [[299], [299], [299]])
+    packed = pack_gamma_pairs(third)
+    np.testing.assert_array_equal(packed.pair_i, [299])
+    np.testing.assert_array_equal(packed.chunks[0][2].indices, [299])
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8])
+def test_flattened_gamma_promotes_coordinates_before_modulo(dtype):
+    from kaldo.controllers.amorphous_projection import pack_gamma_pairs
+
+    value = COO(np.full((3, 1), 99, dtype=dtype), np.ones(1), shape=(300, 300, 300),
+                sorted=True, has_duplicates=False)
+    support = TranslationSupport.periodic(SupercellGrid(np.eye(3, dtype=int)))
+    third = _third(value, support, positions=np.zeros((100, 3)))
+    np.testing.assert_array_equal(third.gamma_contracted_value().coords, [[99], [99], [99]])
+    packed = pack_gamma_pairs(third)
+    np.testing.assert_array_equal(packed.pair_i, [99])
+    np.testing.assert_array_equal(packed.chunks[0][2].indices, [99])
+
+
 def _fourier_value(interpolation, qj, qk):
     phases_j = interpolation.support.phases(qj)[0]
     phases_k = interpolation.support.phases(qk)[0]
@@ -91,7 +154,8 @@ def test_legacy_rank3_sparse_storage_is_normalized_without_densifying():
     np.testing.assert_allclose(wigner_seitz.value.data.sum(), 2.0, rtol=0, atol=1e-15)
 
 
-def test_gamma_contraction_sums_literal_translation_axes_exactly():
+@pytest.mark.parametrize("is_dense", [False, True])
+def test_gamma_contraction_sums_literal_translation_axes_exactly(is_dense: bool) -> None:
     """Gamma-only amorphous projection depends on the IFC3 zeroth moment."""
     grid = SupercellGrid(np.diag([2, 1, 1]))
     support = TranslationSupport([[0, 0, 0], [2, 0, 0]], grid, provenance="file")
@@ -109,14 +173,68 @@ def test_gamma_contraction_sums_literal_translation_axes_exactly():
         ]
     )
     value = COO(coords, np.array([1.0, 2.0, 4.0]), shape=shape)
-    third = _third(value, support)
+    third = _third(value.todense() if is_dense else value, support)
+
+    gamma = third.gamma_contracted_value()
+
+    assert isinstance(gamma, np.ndarray if is_dense else COO)
+    assert gamma.shape == (3, 3, 3)
+    np.testing.assert_allclose(gamma[0, 0, 0], 7.0, rtol=0.0, atol=0.0)
+    assert (np.count_nonzero(gamma) if is_dense else gamma.nnz) == 1
+
+
+@pytest.mark.parametrize("n_modes", [96, 5760])
+@pytest.mark.parametrize("coordinate_dtype", [np.int64, np.uint64, np.int32, np.int16])
+@pytest.mark.parametrize("rank", [3, 8])
+@pytest.mark.parametrize("n_translations", [1, 2])
+def test_gamma_contraction_preserves_sparse_coordinate_inputs(
+    n_modes: int,
+    coordinate_dtype: type,
+    rank: int,
+    n_translations: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fold 1000 IFC3 entries exactly without densifying or changing source buffers."""
+    entry_indices = np.arange(1000)
+    mode_indices = (entry_indices // n_translations) * 97
+    mode_coords = np.array(np.unravel_index(mode_indices, (n_modes,) * 3))
+    coords = mode_coords.copy()
+    coords[1] += (entry_indices % n_translations) * n_modes
+    coords[2] += ((entry_indices // 2) % n_translations) * n_modes
+    data = np.arange(1, 1001, dtype=np.float64)
+    value = COO(coords, data, shape=(n_modes,) + (n_translations * n_modes,) * 2)
+    if rank == 8:
+        value = value.reshape(
+            (n_modes // 3, 3, n_translations, n_modes // 3, 3,
+             n_translations, n_modes // 3, 3)
+        )
+    value = COO(
+        value.coords.astype(coordinate_dtype), value.data, shape=value.shape,
+        has_duplicates=False, sorted=True,
+    )
+    expected = COO(mode_coords, data, shape=(n_modes,) * 3)
+    source_buffers = value.coords, value.data
+    coords_before = value.coords.copy()
+    data_before = value.data.copy()
+    grid = SupercellGrid(np.eye(3, dtype=int))
+    translations = np.zeros((n_translations, 3), dtype=int)
+    translations[:, 0] = np.arange(n_translations)
+    support = TranslationSupport(translations, grid, provenance="file")
+    third = _third(value, support, positions=np.zeros((n_modes // 3, 3)))
+    monkeypatch.setattr(COO, "todense", lambda source: pytest.fail("IFC3 must stay sparse"))
 
     gamma = third.gamma_contracted_value()
 
     assert isinstance(gamma, COO)
-    assert gamma.shape == (3, 3, 3)
-    np.testing.assert_allclose(gamma[0, 0, 0], 7.0, rtol=0.0, atol=0.0)
-    assert gamma.nnz == 1
+    assert gamma.shape == (n_modes,) * 3
+    np.testing.assert_array_equal(gamma.coords, expected.coords)
+    np.testing.assert_array_equal(gamma.data, expected.data)
+    assert third.value is value
+    assert value.coords is source_buffers[0]
+    assert value.data is source_buffers[1]
+    assert value.coords.dtype == coordinate_dtype
+    np.testing.assert_array_equal(value.coords, coords_before)
+    np.testing.assert_array_equal(value.data, data_before)
 
 
 def test_sparse_save_keeps_replicated_atoms_inside_output_folder(tmp_path):
@@ -373,3 +491,12 @@ def test_wigner_seitz_fc3_magnitude_is_invariant_to_wrapped_origin_shift():
         rtol=2e-14,
         atol=2e-14,
     )
+
+
+@pytest.mark.parametrize("shape", [(3, 6, 6), (1, 3, 1, 1, 3, 1, 1, 2)])
+def test_gamma_contraction_rejects_a_sparse_shape_of_neither_layout(shape: tuple) -> None:
+    support = TranslationSupport(np.zeros((1, 3), dtype=int), SupercellGrid(np.eye(3, dtype=int)), provenance="file")
+    value = COO(np.zeros((len(shape), 1), dtype=np.int64), np.ones(1), shape=shape)
+
+    with pytest.raises(ValueError, match="third-order IFC"):
+        _third(value, support).gamma_contracted_value()
