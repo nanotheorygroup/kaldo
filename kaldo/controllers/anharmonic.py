@@ -435,11 +435,23 @@ def calculate_default_smearing_per_band(frequency):
 
 def calculate_adaptive_sigma_tdep(radius, velocity, default_sigma, scale=1.0):
     """
-    TDEP per-mode adaptive σ.
+    TDEP per-mode adaptive σ, matching TDEP ``adaptive_sigma`` and the Julia
+    LDT ``_adaptive_sigma`` port (pinned by kaldo/tests/test_broadening_tdep.py).
 
         σ = scale * (2π/√2) * radius * ‖v(q, μ)‖
 
     clamped into [0.25 · default_σ · scale, 4 · default_σ · scale].
+
+    Unit contract. The radius is in 1/Å and excludes 2π. The prefactor
+    includes 2π. The main term inherits the frequency convention of
+    ``radius * ‖v‖`` times that 2π; the clamp bounds inherit the convention
+    of ``default_sigma``. The cumulant F2 caller
+    (kaldo/cumulant/free_energy.py) evaluates dω/dq with ω in rad/s and q
+    in rad/Å, passes a rad/s baseline, and receives widths in rad/s; the Ne
+    and Si cumulant reference pins depend on this exact output. The BTE
+    caller (calculate_broadening_tdep below) supplies Å/ps velocities and a
+    THz baseline; see its units note. Unit changes belong in the callers,
+    not here.
 
     Args:
         radius        (float):       effective per-q-point BZ-cell radius
@@ -459,44 +471,6 @@ def calculate_adaptive_sigma_tdep(radius, velocity, default_sigma, scale=1.0):
     sigma = np.maximum(sigma, low)
     sigma = np.minimum(sigma, high)
     return sigma
-
-
-def calculate_smearingparameter_tdep(scaled_rec_basis, velocity, default_sigma, scale=1.0):
-    """
-    TDEP ``qp%smearingparameter`` — the adaptive σ used by
-    ``anharmonic_free_energy`` (thirdorder.f90 / fourthorder.f90).
-
-    This is **not** the same helper as :func:`calculate_adaptive_sigma_tdep`
-    (``qp%adaptive_sigma``, used by conductivity / DOS). Free-energy
-    Fortran calls ``smearingparameter``:
-
-        w² = Σ_i [ |v| · (b_i / N_i) ]²
-        σ  = scale · √(w² / 12)
-
-    then clamped into ``[0.25, 4] · default_σ · scale``. ``|v|`` is
-    component-wise absolute value. ``scaled_rec_basis[:, i]`` is the
-    Cartesian reciprocal lattice vector ``b_i`` (with 2π) divided by the
-    mesh density ``N_i``.
-
-    Args:
-        scaled_rec_basis (np.ndarray): shape (3, 3), columns ``b_i / N_i``
-        velocity         (np.ndarray): shape (n_k, n_m, 3)
-        default_sigma    (np.ndarray): shape (n_m,)
-        scale            (float):      smearing prefactor (default 1.0)
-
-    Returns:
-        np.ndarray, shape (n_k, n_m)
-    """
-    velocity = np.abs(np.asarray(velocity, dtype=np.float64))  # (n_k, n_m, 3)
-    basis = np.asarray(scaled_rec_basis, dtype=np.float64)  # (3, 3)
-    # proj[k, m, i] = |v[k,m]| · basis[:, i]
-    proj = np.einsum('kma,ai->kmi', velocity, basis)
-    w = np.sqrt(np.sum(proj ** 2, axis=-1) / 12.0) * scale
-    low = default_sigma[np.newaxis, :] * ADAPTIVE_SIGMA_SMALLFACTOR * scale
-    high = default_sigma[np.newaxis, :] * ADAPTIVE_SIGMA_LARGEFACTOR * scale
-    w = np.maximum(w, low)
-    w = np.minimum(w, high)
-    return w
 
 
 def calculate_bz_cell_radius(cell_inv, n_k_points):
@@ -546,7 +520,14 @@ def calculate_broadening_tdep(velocity, frequency, cell_inv, n_k_points,
         smearing_prefactor (float):      TDEP `scale`; default 1.0
 
     Returns:
-        np.ndarray, shape (n_k, n_m): per-mode σ (units match `frequency`).
+        np.ndarray, shape (n_k, n_m): per-mode σ.
+
+    Units note. The BTE caller supplies velocities in Å/ps and frequencies
+    in THz, so the baseline and clamp bounds are in THz while the main σ
+    term carries the prefactor's 2π, and `calculate_dirac_delta_crystal`
+    multiplies the returned width by 2π once more. Resolving the BTE unit
+    convention belongs in this function, leaving the cumulant F2 pins
+    untouched.
 
     Reference
     ---------
