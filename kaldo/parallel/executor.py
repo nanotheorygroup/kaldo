@@ -10,6 +10,33 @@ import sys
 import warnings
 from concurrent.futures import Future, ProcessPoolExecutor
 
+import numpy as np
+
+
+def worker_count(n_workers=None):
+    """Return a positive worker count: ``n_workers``, or the CPUs available to this process for ``None``.
+
+    ``None`` counts the CPUs in this process's affinity mask where the platform
+    exposes one (``os.process_cpu_count`` or ``os.sched_getaffinity``), so a
+    job restricted by a scheduler or ``taskset`` does not oversubscribe, and
+    falls back to ``os.cpu_count()`` elsewhere. The count means worker
+    processes for the process backend and threads for in-process kernels.
+
+    Raises
+    ------
+    ValueError
+        If ``n_workers`` is not None or an integer of at least 1.
+    """
+    if n_workers is None:
+        if hasattr(os, "process_cpu_count"):
+            return os.process_cpu_count() or 1
+        if hasattr(os, "sched_getaffinity"):
+            return len(os.sched_getaffinity(0)) or 1
+        return os.cpu_count() or 1
+    if isinstance(n_workers, bool) or not isinstance(n_workers, (int, np.integer)) or n_workers < 1:
+        raise ValueError(f"n_workers must be an integer >= 1 or None, got {n_workers!r}")
+    return int(n_workers)
+
 
 def _default_mp_context():
     """Return a multiprocessing context safe for TF and CUDA calculators.
@@ -146,7 +173,8 @@ def get_executor(backend='process', n_workers=None, mp_context=None,
     backend : str
         One of ``'serial'``, ``'process'``, or ``'mpi'``.
     n_workers : int or None
-        Number of worker processes. ``None`` uses all available CPUs.
+        Number of worker processes. ``None`` uses :func:`worker_count`, the
+        CPUs available to this process (MPI: the pool's own default).
     mp_context : multiprocessing context or None
         Start method for worker processes. If ``None`` (default), picks
         ``spawn`` when CUDA is active in this process (required for
@@ -187,7 +215,7 @@ def get_executor(backend='process', n_workers=None, mp_context=None,
                 "Set worker_threads=1 (default) or export OMP_NUM_THREADS explicitly.",
                 RuntimeWarning, stacklevel=2,
             )
-        return ProcessPoolExecutor(max_workers=n_workers, mp_context=mp_context, **kwargs)
+        return ProcessPoolExecutor(max_workers=worker_count(n_workers), mp_context=mp_context, **kwargs)
 
     elif backend == 'mpi':
         try:

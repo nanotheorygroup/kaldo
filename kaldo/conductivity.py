@@ -12,6 +12,12 @@ from kaldo.helpers.logger import get_logger, log_size
 
 logging = get_logger()
 
+_TRANSPORT_LABEL = (
+    '<diffusivity_bandwidth>/<diffusivity_threshold>/<diffusivity_shape>/<is_diffusivity_including_antiresonant>/'
+    '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/'
+    '<is_balanced>/<include_isotopes>/<use_q_symmetry>/<method>/<length>/<finite_length_method>'
+)
+
 
 def calculate_conductivity_per_mode(heat_capacity, velocity, mfp, physical_mode, n_phonons):
     conductivity_per_mode = np.zeros((n_phonons, 3, 3))
@@ -172,6 +178,10 @@ class Conductivity(Storable):
             
         if '<diffusivity_threshold>' in label and self.diffusivity_threshold is not None:
             components.append('dt_' + str(self.diffusivity_threshold))
+        if '<diffusivity_shape>' in label and self.diffusivity_shape != 'lorentz':
+            components.append('ds_' + self.diffusivity_shape)
+        if '<is_diffusivity_including_antiresonant>' in label and self.is_diffusivity_including_antiresonant:
+            components.append('antiresonant')
             
         if '<method>' in label:
             components.append(str(self.method))
@@ -200,10 +210,9 @@ class Conductivity(Storable):
     def _load_formatted_property(self, property_name, name):
         """Override formatted loading for Conductivity-specific properties"""
         if property_name == 'mean_free_path':
-            loaded = []
-            for alpha in range(3):
-                loaded.append(np.loadtxt(name + '_' + str(alpha) + '.dat', skiprows=1))
-            return np.array(loaded).transpose(1, 2, 0)
+            return np.column_stack([
+                np.loadtxt(name + '_' + str(alpha) + '.dat', skiprows=1) for alpha in range(3)
+            ])
         elif property_name == 'conductivity':
             loaded = []
             for alpha in range(3):
@@ -230,8 +239,7 @@ class Conductivity(Storable):
             # Use default implementation for other properties
             super()._save_formatted_property(property_name, name, data)
 
-    @lazy_property(
-        label='<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/<include_isotopes>/<method>/<length>/<finite_length_method>')
+    @lazy_property(label=_TRANSPORT_LABEL)
     def conductivity(self):
         """
         Calculate the thermal conductivity per mode in W/m/K
@@ -270,8 +278,7 @@ class Conductivity(Storable):
         logging.info('Conductivity calculated')
         return cond.real
 
-    @lazy_property(
-        label='<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/<include_isotopes>/<method>/<length>/<finite_length_method>')
+    @lazy_property(label=_TRANSPORT_LABEL)
     def mean_free_path(self):
         """
         Calculate the mean_free_path per mode in A
@@ -298,8 +305,7 @@ class Conductivity(Storable):
             logging.warning('The conductivity has an immaginary part. Sum(Im(k)) = ' + str(sum))
         return mfp.real
 
-    @lazy_property(
-        label='<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/<statistics>/<third_bandwidth>/<include_isotopes>/<method>/<length>/<finite_length_method>')
+    @lazy_property(label=_TRANSPORT_LABEL)
     def diffusivity(self):
         """
         Calculate the diffusivity, for each k point in k_points and each mode.
@@ -309,10 +315,9 @@ class Conductivity(Storable):
         diffusivity : np.array(n_k_points, n_modes)
             diffusivity in mm^2/s
         """
-        try:
-            return self._diffusivity
-        except AttributeError:
-            logging.info('You need to calculate the conductivity QHGK first.')
+        if not hasattr(self, '_diffusivity') and self.method == 'qhgk':
+            _, self._diffusivity = self.calculate_conductivity_and_diffusivity_qhgk()
+        return getattr(self, '_diffusivity', None)
 
     def calculate_scattering_matrix(self, is_including_diagonal, is_rescaling_omega, is_rescaling_population):
         """Calculate the scattering matrix for phonons."""
@@ -397,6 +402,7 @@ class Conductivity(Storable):
                 is_amorphous=phonons._is_amorphous,
                 is_nac=phonons.is_nac,
                 nac_bvk_supercell_matrix=phonons.nac_bvk_supercell_matrix,
+                n_workers=phonons.n_workers,
             )
             heat_capacity_2d = phonon.heat_capacity_2d
             if phonons.n_modes > 100:

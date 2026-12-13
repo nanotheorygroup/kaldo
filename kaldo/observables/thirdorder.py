@@ -13,7 +13,6 @@ from kaldo.observables.forceconstant import ForceConstant
 from ase import Atoms
 import os
 import ase.io
-import hashlib
 import numpy as np
 from scipy.sparse import load_npz, save_npz
 from sparse import COO
@@ -25,6 +24,7 @@ import ase.units as units
 from kaldo.controllers.displacement import calculate_third, try_symmetrize_ifc
 from kaldo.parallel import is_parallel, validate_parallel_calculator, maybe_warn_ml_delta_shift
 from kaldo.helpers.logger import get_logger
+from kaldo.helpers.tools import array_digest
 
 logging = get_logger()
 
@@ -34,49 +34,10 @@ THIRD_ORDER_FILE_SPARSE = 'third.npz'
 THIRD_ORDER_FILE = 'third.npy'
 
 _IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
+_FINITE_CHECK_ENTRIES = 8_000_000
 
 
-def _ifc3_source_digest(source_value):
-    """Content digest of the raw IFC3 tensor, for interpolation caching.
-
-    ``id()`` is not a safe cache key: in-place mutation keeps the id while
-    changing the content, and a freed id can be reused by a new object.
-    Hash the actual buffers instead (sparse coordinates and data, or the
-    dense array).
-    """
-    h = hashlib.sha256()
-    if hasattr(source_value, "coords") and hasattr(source_value, "data"):
-        h.update(np.ascontiguousarray(source_value.coords).tobytes())
-        h.update(np.ascontiguousarray(source_value.data).tobytes())
-    else:
-        h.update(np.ascontiguousarray(source_value).tobytes())
-    h.update(str(source_value.shape).encode())
-    return h.hexdigest()[:16]
-
-
-@dataclass(frozen=True)
-class _ThirdOrderIFCInterpolation:
-    """Immutable result of compiling IFC3 onto a translation support.
-
-    ``value`` follows ``(i,a,Rj,j,b,Rk,k,c)``.  Its two translation axes
-    refer to the same ``support``.  Wigner--Seitz compilation changes only
-    those integer translations and partitions tied images by their geometric
-    weights; it does not add basis offsets to kALDo's Fourier phase gauge.
-    """
-
-    value: object
-    support: TranslationSupport
-    resolved_mode: str
-
-
-def _as_coo(value):
-    """Return a pydata/sparse COO without densifying an existing sparse IFC."""
-    if isinstance(value, COO):
-        return value
-    return COO.from_numpy(np.asarray(value))
-
-
-def _rank8_ifc3(value, n_atoms, n_translations):
+def rank8_ifc3(value, n_atoms, n_translations):
     """Normalize legacy flattened IFC3 storage without densifying COO data."""
     expected = (
         n_atoms,
@@ -105,6 +66,77 @@ def _rank8_ifc3(value, n_atoms, n_translations):
         "third-order IFC value must have rank 8, or the legacy flattened "
         f"shape {flattened}"
     )
+
+
+def gamma_mode_coords(value, n_atoms, n_translations, selection=slice(None)):
+    """Int64 Gamma mode indices ``(3, batch)`` of the selected stored COO IFC3 entries.
+
+    ``selection`` is a slice or an integer array of positions among the stored
+    entries. The rows are the ``(central, partner-j, partner-k)`` Cartesian
+    mode indices with the translations dropped; at Gamma both Fourier phases
+    are one, so entries that share mode indices add. Accepts the rank-8 or the
+    flattened rank-3 layout of ``rank8_ifc3``. Computing the indices directly
+    avoids sparse's multi-axis sum, which reshapes to ``n_modes**3`` rows and
+    promotes coordinates narrower than int64 to uint64 (rejected by
+    ``ufunc.reduceat``).
+    """
+    if value.fill_value != 0:
+        raise ValueError("Gamma folding requires zero-filled sparse IFC3")
+    n_modes = 3 * n_atoms
+    coords = value.coords[:, selection]
+    if coords.dtype.kind not in "iu":
+        raise ValueError("third-order IFC coordinates must be integers")
+    if any(np.any(axis < 0) or np.any(axis >= size) for axis, size in zip(coords, value.shape)):
+        raise ValueError("third-order IFC coordinates are outside its shape")
+    modes = np.empty((3, coords.shape[1]), dtype=np.int64)
+    if value.shape == (n_modes, n_translations * n_modes, n_translations * n_modes):
+        modes[0] = coords[0]
+        np.remainder(coords[1], n_modes, out=modes[1], dtype=np.int64, casting="unsafe")
+        np.remainder(coords[2], n_modes, out=modes[2], dtype=np.int64, casting="unsafe")
+        return modes
+    rank8 = (n_atoms, 3, n_translations, n_atoms, 3, n_translations, n_atoms, 3)
+    if value.shape == rank8:
+        for row, (atom, cartesian) in enumerate(((0, 1), (3, 4), (6, 7))):
+            np.multiply(coords[atom], 3, out=modes[row], dtype=np.int64, casting="unsafe")
+            modes[row] += coords[cartesian].astype(np.int64, copy=False)
+        return modes
+    rank8_ifc3(value, n_atoms, n_translations)  # Raises the shape error for any other layout.
+    raise AssertionError(f"unreachable for IFC3 shape {value.shape}")
+
+
+def _ifc3_source_digest(source_value):
+    """Content digest of the raw IFC3 tensor, for interpolation caching.
+
+    ``id()`` is not a safe cache key: in-place mutation keeps the id while
+    changing the content, and a freed id can be reused by a new object.
+    Hash the actual buffers instead (sparse coordinates and data, or the
+    dense array).
+    """
+    if hasattr(source_value, "coords") and hasattr(source_value, "data"):
+        return array_digest(source_value.coords, source_value.data, source_value.shape, source_value.fill_value)
+    return array_digest(source_value)
+
+
+@dataclass(frozen=True)
+class _ThirdOrderIFCInterpolation:
+    """Immutable result of compiling IFC3 onto a translation support.
+
+    ``value`` follows ``(i,a,Rj,j,b,Rk,k,c)``.  Its two translation axes
+    refer to the same ``support``.  Wigner--Seitz compilation changes only
+    those integer translations and partitions tied images by their geometric
+    weights; it does not add basis offsets to kALDo's Fourier phase gauge.
+    """
+
+    value: object
+    support: TranslationSupport
+    resolved_mode: str
+
+
+def _as_coo(value):
+    """Return a pydata/sparse COO without densifying an existing sparse IFC."""
+    if isinstance(value, COO):
+        return value
+    return COO.from_numpy(np.asarray(value))
 
 
 def _coalesced_coo(coords, data, shape, dtype):
@@ -151,6 +183,28 @@ class ThirdOrder(ForceConstant):
     explicit periodic or Wigner--Seitz diagnostics to coexist safely.
     """
 
+    def _check_finite(self) -> None:
+        """Raise ``ValueError`` if any IFC3 value is NaN or infinite.
+
+        Non-finite force constants are defective input, not an unsupported
+        option, so every projection rejects them before any work. Sparse
+        storage is checked through its fill value and stored entries, never
+        densified. Values are read in blocks along the first axis, so the
+        boolean scratch stays near ``_FINITE_CHECK_ENTRIES`` bytes (more only
+        when a single first-axis row is larger).
+        """
+        value = self.value
+        if value is None:
+            raise ValueError("third-order IFC value is not available")
+        if isinstance(value, COO):
+            if not np.isfinite(value.fill_value):
+                raise ValueError("third-order IFC contains NaN or infinite values")
+            value = value.data
+        value = np.asarray(value)
+        rows = max(1, _FINITE_CHECK_ENTRIES * value.shape[0] // max(1, value.size))
+        if not all(np.isfinite(value[start:start + rows]).all() for start in range(0, value.shape[0], rows)):
+            raise ValueError("third-order IFC contains NaN or infinite values")
+
     def get_interpolation(self, mode="auto"):
         """Compile IFC3 for the requested real-space interpolation rule.
 
@@ -175,7 +229,7 @@ class ThirdOrder(ForceConstant):
         source_value = self.value
         if source_value is None:
             raise ValueError("third-order IFC value is not available")
-        value = _rank8_ifc3(source_value, len(self.atoms), support.size)
+        value = rank8_ifc3(source_value, len(self.atoms), support.size)
 
         cache_key = (mode, _ifc3_source_digest(source_value), support.digest)
         cache = getattr(self, "_interpolation_cache", None)
@@ -218,9 +272,10 @@ class ThirdOrder(ForceConstant):
         At Gamma the two IFC3 Fourier phases are identically one. The exact
         tensor consumed by a Gamma-only amorphous calculation is therefore
         ``sum_Rj,Rk Phi(Rj,Rk)``. Performing that reduction on the canonical
-        rank-eight representation supports compact, literal, and expanded
+        rank-eight indices supports compact, literal, and expanded
         translation supports without confusing their size with the physical
-        replica count.
+        replica count. Sparse sources are folded through int64 mode indices,
+        so any coordinate dtype and any system size is reduced exactly.
 
         Returns
         -------
@@ -228,8 +283,11 @@ class ThirdOrder(ForceConstant):
             Tensor with shape ``(3*n_atoms, 3*n_atoms, 3*n_atoms)`` in the
             historical ``(central, partner-j, partner-k)`` mode ordering.
         """
-        rank8 = _rank8_ifc3(self.value, len(self.atoms), self.n_translations)
         n_modes = 3 * len(self.atoms)
+        if isinstance(self.value, COO):
+            coords = gamma_mode_coords(self.value, len(self.atoms), self.n_translations)
+            return _coalesced_coo(coords, self.value.data, (n_modes,) * 3, self.value.data.dtype)
+        rank8 = rank8_ifc3(self.value, len(self.atoms), self.n_translations)
         return rank8.sum(axis=(2, 5)).reshape((n_modes, n_modes, n_modes))
 
     @staticmethod

@@ -26,7 +26,7 @@ from kaldo.conductivity import Conductivity
 from kaldo.forceconstants import ForceConstants
 from kaldo.grid import TranslationSupport
 from kaldo.observables.harmonic_with_q import HarmonicWithQ
-from kaldo.observables.thirdorder import _rank8_ifc3
+from kaldo.observables.thirdorder import rank8_ifc3
 from kaldo.phonons import Phonons
 
 FIXTURE = Path(__file__).parent / "data" / "input" / "amorphous-si-tersoff-32"
@@ -153,7 +153,7 @@ def _boundary_weight(forceconstants):
     second_boundary = float(np.sum(second_block_weight[boundary_pair]))
 
     third = forceconstants.third
-    rank8 = _rank8_ifc3(third.value, len(atoms), third.n_translations)
+    rank8 = rank8_ifc3(third.value, len(atoms), third.n_translations)
     sparse = rank8 if isinstance(rank8, COO) else COO.from_numpy(np.asarray(rank8))
     coords = np.asarray(sparse.coords)
     boundary_entry = (
@@ -198,7 +198,7 @@ def _expand_literal_gamma_support(forceconstants):
     dimensions were interchangeable in the amorphous projection.
     """
     third = forceconstants.third
-    source = _rank8_ifc3(third.value, len(third.atoms), third.n_translations)
+    source = rank8_ifc3(third.value, len(third.atoms), third.n_translations)
     source = source if isinstance(source, COO) else COO.from_numpy(np.asarray(source))
     coords = np.asarray(source.coords)
     expanded_coords = np.concatenate((coords, coords), axis=1)

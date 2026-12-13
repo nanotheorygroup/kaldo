@@ -145,3 +145,31 @@ def test_default_mp_context_picks_spawn_when_tf_loaded(monkeypatch):
     monkeypatch.setitem(_sys.modules, 'tensorflow', object())
     ctx = _default_mp_context()
     assert ctx.get_start_method() == 'spawn'
+
+
+def test_worker_count_honors_the_cpu_affinity_mask(monkeypatch):
+    """``None`` counts CPUs this process may run on, not CPUs in the machine."""
+    from kaldo.parallel import worker_count
+
+    monkeypatch.delattr(os, "process_cpu_count", raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 3}, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    assert worker_count(None) == 2
+    monkeypatch.delattr(os, "sched_getaffinity")
+    assert worker_count(None) == 64
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "2"])
+def test_worker_count_rejects_non_positive_or_non_integer_requests(value):
+    from kaldo.parallel import worker_count
+
+    with pytest.raises(ValueError, match="n_workers"):
+        worker_count(value)
+
+
+def test_worker_count_passes_explicit_requests_through():
+    import numpy as np
+
+    from kaldo.parallel import worker_count
+
+    assert worker_count(3) == 3 and worker_count(np.int64(5)) == 5

@@ -1,6 +1,7 @@
 from kaldo.observables.forceconstant import ForceConstant
 from ase import Atoms
 import os
+import weakref
 import tensorflow as tf
 import ase.io
 import numpy as np
@@ -14,10 +15,70 @@ from kaldo.controllers.displacement import calculate_second, try_symmetrize_ifc
 from kaldo.parallel import is_parallel, validate_parallel_calculator, maybe_warn_ml_delta_shift
 import ase.units as units
 from kaldo.helpers.logger import get_logger, log_size
+from kaldo.helpers.tools import array_digest
 from kaldo.storable import Storable, lazy_property
 import kaldo.controllers.nac as nac
 
 logging = get_logger()
+
+
+def _ifc2_source_digest(source_value):
+    """Content identity of IFC2, including dtype, with bounded dense hashing scratch."""
+    if hasattr(source_value, "todense"):
+        source_value = source_value.todense()
+    return array_digest(source_value)
+
+
+def source_digest(second):
+    """Content digest of ``second``'s IFC2 source (``value``, else ``dynmat``), memoized on ``second``.
+
+    Accepts any object with those attributes, not only ``SecondOrder``. The
+    memo holds a strong reference to the source, so a recycled object id
+    cannot alias it; replacing the array re-digests, in-place edits of the
+    source are not detected.
+    """
+    source_value = second.value if hasattr(second, "value") else second.dynmat
+    if source_value is None:
+        return "uninitialized"
+    cached = getattr(second, "_ifc2_digest_cache", None)
+    if cached is None or cached[0] is not source_value:
+        cached = (source_value, _ifc2_source_digest(source_value))
+        second._ifc2_digest_cache = cached
+    return cached[1]
+
+
+def harmonic_source_key(second):
+    """Identity of everything derived from ``second``: the IFC2 digest and a digest of the masses.
+
+    Keys the shared Gamma eigensystem and the Fourier interpolation plan, so
+    that replacing the IFC2 array or changing the masses refreshes both.
+    """
+    masses = np.ascontiguousarray(second.atoms.get_masses(), dtype=np.float64)
+    return source_digest(second), array_digest(masses)
+
+
+def harmonic_geometry_key(second):
+    """Identity of the geometry used by Fourier images and displacement moments."""
+    atoms = second.atoms
+    return array_digest(atoms.positions, np.asarray(atoms.cell), atoms.pbc)
+
+
+def shared_gamma_eigensystem(second):
+    """The live real Gamma eigensystem for ``second``'s current IFC2 and masses, or None.
+
+    Only a weak reference is kept on ``second``, so an eigensystem is shared
+    while something else keeps it alive and is released with its last user.
+    The returned array is borrowed: copy it before modifying it.
+    """
+    cached = getattr(second, "_gamma_eigensystem_cache", None)
+    if cached is None or cached[0] != harmonic_source_key(second):
+        return None
+    return cached[1]()
+
+
+def share_gamma_eigensystem(second, eigensystem):
+    """Offer ``eigensystem`` ``(n+1, n)`` for reuse by later Gamma requests on the same IFC2 and masses."""
+    second._gamma_eigensystem_cache = (harmonic_source_key(second), weakref.ref(eigensystem))
 
 
 def acoustic_sum_rule(dynmat):
@@ -50,6 +111,8 @@ class SecondOrder(ForceConstant, Storable):
         super().__init__(value=value, *kargs, **kwargs)
 
         self.n_modes = self.atoms.positions.shape[0] * 3
+        self._ifc2_digest_cache = None
+        self._gamma_eigensystem_cache = None
         self._nac_precomputed_cache = {}
         self._nac_short_range_force_constants_cache = {}
         self.storage = "numpy"
@@ -563,11 +626,19 @@ class SecondOrder(ForceConstant, Storable):
 
     @property
     def dynmat(self):
-        try:
-            return self._dynmat
-        except AttributeError:
+        """Mass-weighted IFC2 in (rad/ps)^2, recomputed when ``value`` is replaced or the masses change.
+
+        In-place edits of ``value`` are not detected; assign a new array.
+        """
+        masses = np.asarray(self.atoms.get_masses(), dtype=np.float64)
+        key = getattr(self, "_dynmat_key", None)
+        if (
+            not hasattr(self, "_dynmat") or key is None or key[0] is not self.value
+            or not np.array_equal(key[1], masses)
+        ):
             self._dynmat = self.calculate_dynmat()
-            return self._dynmat
+            self._dynmat_key = (self.value, masses.copy())
+        return self._dynmat
 
     def calculate(self, calculator=None, delta_shift=1e-3, is_storing=True, is_verbose=False, n_workers=1,
                   scratch_dir=None, keep_scratch=False, use_symmetry=False, symprec=1e-5, symmetrize=True):

@@ -108,6 +108,7 @@ def test_qhgk_propagates_nac_bvk_matrix(monkeypatch) -> None:
         _is_amorphous=False,
         is_nac=False,
         nac_bvk_supercell_matrix=matrix,
+        n_workers=1,
     )
     conductivity = object.__new__(Conductivity)
     conductivity.phonons = fake_phonons

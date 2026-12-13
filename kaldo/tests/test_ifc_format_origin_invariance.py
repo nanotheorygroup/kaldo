@@ -20,7 +20,7 @@ from sparse import COO
 from kaldo.conductivity import Conductivity
 from kaldo.forceconstants import ForceConstants
 from kaldo.grid import TranslationSupport
-from kaldo.observables.thirdorder import _coalesced_coo, _rank8_ifc3
+from kaldo.observables.thirdorder import _coalesced_coo, rank8_ifc3
 from kaldo.phonons import Phonons
 
 TESTS = Path(__file__).parent
@@ -252,7 +252,7 @@ def _regauge_third(third, face_offsets):
     """Relabel both IFC3 partner translations under the wrapped basis."""
     source_support = third.translation_support
     target_support = _translated_support(third, face_offsets)
-    source = _rank8_ifc3(
+    source = rank8_ifc3(
         third.value,
         len(third.atoms),
         source_support.size,
