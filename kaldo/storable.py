@@ -209,18 +209,17 @@ class Storable:
         elif hasattr(self, 'q_point'):
             q_point = self.q_point
             base_folder += '/single_q/' + str(q_point[0]) + '_' + str(q_point[1]) + '_' + str(q_point[2])
+        cache_owner = getattr(self, "phonons", self)
         # An explicit NAC-off calculation is a distinct harmonic model. Keep
         # it out of the automatic/NAC-on namespace so a diagnostic comparison
         # cannot silently reuse polar frequencies, velocities, or flux data.
-        if getattr(self, "_nac_requested", None) is False:
+        if getattr(cache_owner, "_nac_requested", None) is False:
             base_folder += "/nac_off"
         # IFC interpolation changes every downstream harmonic and anharmonic
-        # observable. Always use a versioned, support-specific namespace so
-        # pre-refactor periodic caches cannot be read as Wigner--Seitz data.
-        # Conductivity and other wrappers may have copied the key before a
-        # lazy IFC3 object was loaded. Resolve it from their Phonons owner at
-        # path-construction time so literal third-order support is included.
-        cache_owner = getattr(self, "phonons", self)
+        # observable. Conductivity and other wrappers may have copied the key
+        # before a lazy IFC3 object was loaded. Resolve it from their Phonons
+        # owner at path-construction time so literal third-order support is
+        # included.
         ifc_key = getattr(cache_owner, "ifc_cache_key", None)
         if ifc_key is not None:
             base_folder += "/ifc_" + str(ifc_key)
@@ -233,7 +232,7 @@ class Storable:
             value = getattr(cache_owner, name, default)
             if value != default:
                 base_folder += "/" + name + "_" + ("none" if value is None else repr(float(value)))
-        if getattr(cache_owner, "is_nw", False):
+        if bool(getattr(cache_owner, "is_nw", False)):
             base_folder += "/nanowire"
         return base_folder
     

@@ -4,7 +4,11 @@ from functools import cached_property
 from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.observable import Observable
 from kaldo.observables.secondorder import (
-    harmonic_geometry_key, harmonic_source_key, share_gamma_eigensystem, shared_gamma_eigensystem,
+    harmonic_cache_key,
+    harmonic_geometry_key,
+    harmonic_source_key,
+    share_gamma_eigensystem,
+    shared_gamma_eigensystem,
 )
 import numpy as np
 from ase import units
@@ -288,8 +292,10 @@ def _resolve_nac_activation(atoms, requested):
     NAC-off diagnostics. ``True`` requires a complete, nonzero polar block so
     an explicit request cannot silently evaluate the ordinary IFC path.
     """
-    if requested is not None and not isinstance(requested, (bool, np.bool_)):
-        raise TypeError("is_nac must be True, False, or None for automatic detection")
+    if requested is not None:
+        if not isinstance(requested, (bool, np.bool_)):
+            raise TypeError("is_nac must be True, False, or None for automatic detection")
+        requested = bool(requested)
     if requested is False:
         return False
 
@@ -417,8 +423,8 @@ class HarmonicWithQ(Observable, Storable):
         if is_unfolding:
             ifc_interpolation = "wigner-seitz"
         self.ifc_interpolation = _validate_ifc_interpolation(ifc_interpolation)
-        self._nac_requested = is_nac
         self.is_nac = _resolve_nac_activation(self.atoms, is_nac)
+        self._nac_requested = None if is_nac is None else bool(is_nac)
         if self.is_nac and self.ifc_interpolation == "periodic":
             raise ValueError(
                 "ifc_interpolation='periodic' is incompatible with active NAC: "
@@ -433,13 +439,6 @@ class HarmonicWithQ(Observable, Storable):
             self.ifc_interpolation_resolved = resolve_ifc_interpolation(
                 self.second, self.ifc_interpolation
             )
-        self.ifc_cache_key = (
-            "v3_"
-            + self.ifc_interpolation_resolved
-            + "_"
-            + self.second.translation_support.digest[:16]
-            + "_" + "_".join((*harmonic_source_key(second), harmonic_geometry_key(second)))
-        )
         self._ifc_interpolation_plan = None
         self._ifc_matrices = None
         self.nac_bvk_supercell_matrix = normalize_bvk_supercell_matrix(
@@ -464,6 +463,20 @@ class HarmonicWithQ(Observable, Storable):
                 "distance_threshold is not applied on the non-analytic path "
                 "yet; pass is_nac=False for a thresholded diagnostic."
             )
+        is_gamma = bool(np.allclose(np.asarray(self.q_point, dtype=float), 0.0))
+        self.ifc_cache_key = (
+            "harm-"
+            + self.ifc_interpolation_resolved
+            + "_"
+            + harmonic_cache_key(
+                self.second,
+                self.ifc_interpolation_resolved,
+                distance_threshold=self.distance_threshold,
+                is_nac=self.is_nac,
+                nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
+                nac_q_direction=self.nac_q_direction if (self.is_nac and is_gamma) else None,
+            )
+        )
         self._nac_precomputed = None
         self._nac_runtime_cache = {}
         if self.is_nac and self._nac_precomputed is None:

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from sparse import COO
 
-from kaldo.controllers import _amorphous_projection
+from kaldo.controllers import amorphous_projection
 from kaldo.forceconstants import ForceConstants
 from kaldo.phonons import Phonons
 
@@ -64,7 +64,7 @@ def test_non_finite_ifc3_raises_before_projection(request, monkeypatch, route, s
         options["kpts"] = (2, 2, 2)
     phonons = Phonons(forceconstants=forceconstants, **options)
     started = Mock(side_effect=AssertionError("projection started on non-finite IFC3"))
-    monkeypatch.setattr(_amorphous_projection, "pack_gamma_pairs", started)
+    monkeypatch.setattr(amorphous_projection, "pack_gamma_pairs", started)
     monkeypatch.setattr(Phonons, "_project_amorphous", started)
     monkeypatch.setattr(Phonons, "_project_crystal", started)
 

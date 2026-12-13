@@ -18,8 +18,8 @@ from kaldo.observables.harmonic_with_q import (
     resolve_ifc_interpolation,
 )
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
-from kaldo.observables.secondorder import harmonic_geometry_key, harmonic_source_key
-from kaldo.observables.thirdorder import _ifc3_source_digest
+from kaldo.observables.secondorder import harmonic_cache_key
+from kaldo.observables.thirdorder import third_source_digest
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
 from kaldo.controllers.anharmonic import GAMMA_TO_THZ, THZ_TO_MEV  # Preserve the historical constant imports.
@@ -637,7 +637,7 @@ class Phonons(Storable):
             worker_count(n_workers)  # Reject non-integer or non-positive counts before any harmonic work.
         self.n_workers = n_workers
         self.projection_output_dir = projection_output_dir
-        self.is_classic = is_classic
+        self.is_classic = bool(is_classic)
         if temperature is not None:
             self.temperature = float(temperature)
         self.folder = folder
@@ -673,12 +673,12 @@ class Phonons(Storable):
             )
         self.broadening_kernel = broadening_kernel
         self.smearing_prefactor = float(smearing_prefactor)
-        self.is_nw = is_nw
+        self.is_nw = bool(is_nw)
         self.third_bandwidth = third_bandwidth
         self.storage = storage
-        self.is_symmetrizing_frequency = is_symmetrizing_frequency
-        self.is_antisymmetrizing_velocity = is_antisymmetrizing_velocity
-        self.is_balanced = is_balanced
+        self.is_symmetrizing_frequency = bool(is_symmetrizing_frequency)
+        self.is_antisymmetrizing_velocity = bool(is_antisymmetrizing_velocity)
+        self.is_balanced = bool(is_balanced)
         self.nac_bvk_supercell_matrix = nac_bvk_supercell_matrix
         self.nac_q_direction = nac_q_direction
         self.atoms = self.forceconstants.atoms
@@ -717,6 +717,15 @@ class Phonons(Storable):
         self._second_support_digest = (
             self.forceconstants.second.translation_support.digest
         )
+        nac_active = bool(self.is_nac is not False and has_polar_data)
+        self._harmonic_cache_digest = harmonic_cache_key(
+            self.forceconstants.second,
+            self.ifc_interpolation_resolved,
+            distance_threshold=getattr(self.forceconstants, "distance_threshold", None),
+            is_nac=nac_active,
+            nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
+            nac_q_direction=self.nac_q_direction if nac_active else None,
+        )
         # Third-order IFCs are commonly constructed lazily.  Include their
         # declared lattice topology without forcing that construction, so two
         # calculations with different IFC3 supercells cannot share a cache
@@ -741,8 +750,8 @@ class Phonons(Storable):
         self.n_modes = self.forceconstants.n_modes
         self.n_phonons = self.n_k_points * self.n_modes
         self.g_factor = g_factor
-        self.include_isotopes = include_isotopes
-        self.iso_speed_up = iso_speed_up
+        self.include_isotopes = bool(include_isotopes)
+        self.iso_speed_up = bool(iso_speed_up)
         self.use_q_symmetry = use_q_symmetry
 
         # Warn when combining IBZ replication with the ShengBTE broadening
@@ -805,24 +814,23 @@ class Phonons(Storable):
         Reading this property at storage time incorporates that object's
         literal translation support without eagerly constructing it.
         """
-        second = self.forceconstants.second
-        digests = [self._second_support_digest, self._third_topology_digest,
-                   *harmonic_source_key(second), harmonic_geometry_key(second)]
+        digests = [self._harmonic_cache_digest, self._third_topology_digest[:16]]
         loaded_third = getattr(self.forceconstants, "_third", None)
         if loaded_third is not None:
-            digests.append(loaded_third.translation_support.digest)
-            if getattr(loaded_third, "value", None) is not None:
-                digests.append(_ifc3_source_digest(loaded_third.value))
+            digests.append(loaded_third.translation_support.digest[:16])
+            third_digest = third_source_digest(loaded_third)
+            if third_digest is not None:
+                digests.append(third_digest)
         third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
         return (
-            "v5_req-"
+            "req-"
             + self.ifc_interpolation
             + "_harm-"
             + self.ifc_interpolation_resolved
             + "_third-"
             + str(third_hint or "source")
             + "_"
-            + "_".join(digest[:16] for digest in digests)
+            + "_".join(digests)
         )
 
     def _get_folder_path_components(self, label):
@@ -874,7 +882,7 @@ class Phonons(Storable):
         if '<broadening_kernel>' in label and self.broadening_kernel != 'shengbte':
             component = 'kern_' + str(self.broadening_kernel)
             if self.smearing_prefactor != 1.0:
-                component += '_sp' + format(self.smearing_prefactor, 'g')
+                component += '_sp' + repr(float(self.smearing_prefactor))
             components.append(component)
 
         if '<is_balanced>' in label and self.is_balanced:
@@ -1417,14 +1425,50 @@ class Phonons(Storable):
         return eigenvectors
 
 
+    def _load_ps_and_gamma_from_tensor(self, label, store_format):
+        """Read only ``[:, :2]`` from an existing ``_ps_gamma_and_gamma_tensor`` without loading the full matrix."""
+        if store_format == 'memory':
+            attr = '_lazy___ps_gamma_and_gamma_tensor'
+            if hasattr(self, attr):
+                return np.array(getattr(self, attr)[:, :2], copy=True)
+            return None
+        folder = self.get_folder_from_label(label)
+        name = folder + '/_ps_gamma_and_gamma_tensor'
+        if store_format == 'numpy':
+            path = name + '.npy'
+            if not os.path.exists(path):
+                return None
+            mmap = np.load(path, mmap_mode='r')
+            try:
+                return np.array(mmap[:, :2], copy=True)
+            finally:
+                del mmap
+        if store_format == 'hdf5':
+            import h5py
+            hdf5_path = name.split('/')[0] + '.hdf5'
+            if not os.path.exists(hdf5_path):
+                return None
+            try:
+                with h5py.File(hdf5_path, 'r') as storage:
+                    if name not in storage:
+                        return None
+                    return np.array(storage[name][:, :2], copy=True)
+            except OSError:
+                return None
+        if is_calculated('_ps_gamma_and_gamma_tensor', self, label, format=store_format):
+            return np.array(self._ps_gamma_and_gamma_tensor[:, :2], copy=True)
+        return None
+
     @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
     def _ps_and_gamma(self):
+        label = (
+            '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/'
+            '<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>'
+        )
         store_format = self._store_formats.get('_ps_gamma_and_gamma_tensor', 'numpy') \
             if self.storage == 'formatted' else self.storage
-        if is_calculated('_ps_gamma_and_gamma_tensor', self, '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>', \
-                         format=store_format):
-            ps_and_gamma = self._ps_gamma_and_gamma_tensor[:, :2]
-        else:
+        ps_and_gamma = self._load_ps_and_gamma_from_tensor(label, store_format)
+        if ps_and_gamma is None:
             ps_and_gamma = self._select_algorithm_for_phase_space_and_gamma(is_gamma_tensor_enabled=False)
         return ps_and_gamma
 

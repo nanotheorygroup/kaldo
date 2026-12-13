@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from kaldo.conductivity import Conductivity
-from kaldo.controllers import _amorphous_projection, anharmonic
+from kaldo.controllers import amorphous_projection, anharmonic
 from kaldo.forceconstants import ForceConstants
 from kaldo.phonons import Phonons
 
@@ -50,8 +50,8 @@ def _phonons(forceconstants, system: str, **options) -> Phonons:
 def _reduced_and_route(phonons: Phonons, monkeypatch) -> tuple[np.ndarray, str]:
     """Compute ``_ps_and_gamma`` and report which projector served it."""
     with monkeypatch.context() as patch:
-        streaming = Mock(wraps=_amorphous_projection._project)
-        patch.setattr(_amorphous_projection, "_project", streaming)
+        streaming = Mock(wraps=amorphous_projection._project)
+        patch.setattr(amorphous_projection, "_project", streaming)
         result = phonons._ps_and_gamma
     if not phonons._is_amorphous:
         return result, "crystal"

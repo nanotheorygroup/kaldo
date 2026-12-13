@@ -1,5 +1,6 @@
 from kaldo.observables.forceconstant import ForceConstant
 from ase import Atoms
+from hashlib import sha256
 import os
 import weakref
 import tensorflow as tf
@@ -37,7 +38,9 @@ def source_digest(second):
     cannot alias it; replacing the array re-digests, in-place edits of the
     source are not detected.
     """
-    source_value = second.value if hasattr(second, "value") else second.dynmat
+    source_value = getattr(second, "value", None)
+    if source_value is None:
+        source_value = getattr(second, "dynmat", None)
     if source_value is None:
         return "uninitialized"
     cached = getattr(second, "_ifc2_digest_cache", None)
@@ -61,6 +64,70 @@ def harmonic_geometry_key(second):
     """Identity of the geometry used by Fourier images and displacement moments."""
     atoms = second.atoms
     return array_digest(atoms.positions, np.asarray(atoms.cell), atoms.pbc)
+
+
+def harmonic_cache_key(
+    second,
+    resolved_mode,
+    *,
+    distance_threshold=None,
+    is_nac=False,
+    nac_bvk_supercell_matrix=None,
+    nac_q_direction=None,
+):
+    """Unified unversioned harmonic cache identity for mesh and single-q paths.
+
+    Includes IFC2 content, atomic masses, cell/positions/pbc geometry,
+    translation support, resolved interpolation, ``distance_threshold``, and
+    (when NAC is active) Born charges, dielectric tensor, effective BvK cell,
+    convention, native q2r header metadata, and optional directional limit.
+    """
+    digest = sha256()
+    parts = [
+        str(resolved_mode),
+        str(second.translation_support.digest),
+        *harmonic_source_key(second),
+        harmonic_geometry_key(second),
+        "none" if distance_threshold is None else repr(float(distance_threshold)),
+        "nac1" if bool(is_nac) else "nac0",
+    ]
+    if bool(is_nac):
+        atoms = second.atoms
+        qe_header = getattr(second, "_qe_q2r_header", None)
+        is_qe_q2r = bool(getattr(qe_header, "has_zstar", False))
+        parts.append("qe_q2r" if is_qe_q2r else "gonze_total")
+        if "dielectric" in atoms.info:
+            parts.append(array_digest(np.asarray(atoms.info["dielectric"], dtype=np.float64)))
+        if "charges" in atoms.arrays:
+            parts.append(array_digest(np.asarray(atoms.get_array("charges"), dtype=np.float64)))
+        effective_bvk = (
+            nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
+            if nac_bvk_supercell_matrix is not None
+            else getattr(second, "supercell", None)
+        )
+        if effective_bvk is not None:
+            parts.append(array_digest(np.asarray(effective_bvk, dtype=np.int64)))
+        if is_qe_q2r:
+            parts.append(
+                array_digest(
+                    np.asarray(qe_header.cell_rows_bohr, dtype=np.float64),
+                    np.asarray(qe_header.tau, dtype=np.float64),
+                    np.asarray([qe_header.alat_bohr, qe_header.alpha], dtype=np.float64),
+                    np.asarray(qe_header.q_grid, dtype=np.int64),
+                    np.asarray(qe_header.dielectric, dtype=np.float64),
+                    np.asarray(qe_header.born, dtype=np.float64),
+                )
+            )
+        if nac_q_direction is not None:
+            direction = np.asarray(nac_q_direction, dtype=np.float64).reshape(-1)
+            norm = float(np.linalg.norm(direction))
+            if norm > 0:
+                direction = direction / norm
+            parts.append(array_digest(direction))
+    for part in parts:
+        digest.update(part.encode())
+        digest.update(b"\x00")
+    return digest.hexdigest()[:16]
 
 
 def shared_gamma_eigensystem(second):
@@ -116,6 +183,12 @@ class SecondOrder(ForceConstant, Storable):
         self._nac_precomputed_cache = {}
         self._nac_short_range_force_constants_cache = {}
         self.storage = "numpy"
+
+    def __getstate__(self):
+        """Exclude the non-picklable weakref cache when pickling or spawning workers."""
+        state = self.__dict__.copy()
+        state["_gamma_eigensystem_cache"] = None
+        return state
 
     @lazy_property(label="", format="numpy")
     def nac_short_range_force_constants(self):
