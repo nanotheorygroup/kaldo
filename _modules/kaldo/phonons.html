@@ -1388,9 +1388,13 @@
 <span class="sd">        NAC-off model; ``True`` requires complete polar metadata.</span>
 <span class="sd">        Default: None</span>
 <span class="sd">    g_factor : (n_atoms) array , optional</span>
-<span class="sd">        It contains the isotopic g factor for each atom of the unit cell. </span>
-<span class="sd">        g factor is the natural isotopic distributions of each element. </span>
+<span class="sd">        It contains the isotopic g factor for each atom of the unit cell.</span>
+<span class="sd">        The g factor is the relative mass variance of an element&#39;s natural isotopic distribution.</span>
 <span class="sd">        More reference can be found: M. Berglund, M.E. Wieser, Isotopic compositions of the elements 2009 (IUPAC technical report), Pure Appl. Chem. 83 (2011) 397–410.</span>
+<span class="sd">        When left to None, the g factors are downloaded from the NIST database, falling back to the</span>
+<span class="sd">        bundled legacy copy of that database when the network is unreachable. Elements without a</span>
+<span class="sd">        usable natural isotopic composition in either source (such as Tc and Pm) raise a ValueError,</span>
+<span class="sd">        so pass this argument explicitly to study them.</span>
 <span class="sd">        Default: None</span>
 <span class="sd">    is_symmetrizing_frequency : bool, optional</span>
 <span class="sd">        Reserved compatibility option. It is retained in the public</span>
