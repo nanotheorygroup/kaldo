@@ -182,3 +182,252 @@ def test_n_workers_zero_raises_F1(ne_fc):
             ne_fc, masses_amu=masses, kmesh=(2, 2, 2), T_K=REF_T_K,
             use_q_symmetry=True, n_workers=0,
         )
+
+
+@pytest.mark.skipif(not _have_ne_fixture(), reason="LJ Ne 14K_4UC fixture unavailable")
+def test_q2_batch_size_kwarg_matches_default(ne_fc):
+    """Explicit q2 batch sizes change only the summation grouping."""
+    masses = np.asarray(ne_fc.atoms.get_masses())
+    default = F2_from_fc(
+        ne_fc, masses_amu=masses, kmesh=THERMO_MESH, T_K=REF_T_K,
+        sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
+    )
+    batched = F2_from_fc(
+        ne_fc, masses_amu=masses, kmesh=THERMO_MESH, T_K=REF_T_K,
+        sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
+        q2_batch_size=1,
+    )
+    for key in ("F2", "S2", "Cv2", "U2"):
+        np.testing.assert_allclose(
+            batched[key], default[key], rtol=1e-10,
+            err_msg=f"q2_batch_size=1 drifted from the default batch on {key}",
+        )
+
+
+@pytest.mark.skipif(not _have_ne_fixture(), reason="LJ Ne 14K_4UC fixture unavailable")
+def test_parallel_harmonic_preserves_dynmat(ne_fc):
+    """Sharding frequencies over processes must not mutate the cached dynmat."""
+    from kaldo.cumulant.thermodynamics import _parallel_phonon_frequencies
+    from kaldo.phonons import Phonons
+
+    ph = Phonons(
+        forceconstants=ne_fc, kpts=list(THERMO_MESH), temperature=REF_T_K,
+        is_classic=False, storage="memory",
+    )
+    dyn_before = ne_fc.second.dynmat
+    assert hasattr(dyn_before, "numpy")  # cached as a TF tensor
+    freqs = _parallel_phonon_frequencies(ph, 2)
+    assert np.all(np.isfinite(freqs))
+    # Row-by-row parity with the serial Phonons loop (same HarmonicWithQ
+    # kwargs, same q points in the same order).
+    np.testing.assert_allclose(
+        freqs, np.asarray(ph.frequency), rtol=1e-10, atol=1e-12,
+    )
+    assert ne_fc.second._dynmat is dyn_before
+    ne_fc.second.dynmat.numpy()  # the call sites the mutation used to break
+
+
+def test_q2_batch_size_validation():
+    """Only None selects the default; everything else must be a positive int."""
+    from kaldo.cumulant.free_energy import _validate_q2_batch_size
+
+    assert _validate_q2_batch_size(None) is None
+    assert _validate_q2_batch_size(3) == 3
+    assert _validate_q2_batch_size(np.int64(2)) == 2
+    for bad in (True, False, np.bool_(True), 1.9, 2.0, 0, -1, "4"):
+        with pytest.raises(ValueError):
+            _validate_q2_batch_size(bad)
+
+
+@pytest.mark.parametrize("bad", [-1, 0, 1.9, True, np.bool_(True), "4"])
+@pytest.mark.parametrize("fn_name", ["F1_vectorized", "F2_vectorized"])
+def test_q2_batch_size_rejected_before_eigensolves(monkeypatch, fn_name, bad):
+    """Both evaluators reject a bad batch size before any eigensolve runs."""
+    import kaldo.cumulant.free_energy as fe
+
+    def _sentinel(*args, **kwargs):
+        raise AssertionError("eigensolver ran before q2_batch_size validation")
+
+    monkeypatch.setattr(fe, "dynmat_and_eigs", _sentinel)
+    fn = getattr(fe, fn_name)
+    with pytest.raises(ValueError, match="q2_batch_size"):
+        fn([], [], np.ones(2), np.zeros((2, 3)), np.eye(3), (1, 1, 1), 10.0,
+           q2_batch_size=bad)
+
+
+def _synthetic_triplet_table(cancel, seed=3):
+    rng = np.random.default_rng(seed)
+    ifc1 = rng.standard_normal((3, 3, 3))
+    ifc2 = -ifc1 if cancel else rng.standard_normal((3, 3, 3))
+    return dict(
+        a1=np.array([0, 0], dtype=np.int32),
+        a2=np.array([1, 1], dtype=np.int32),
+        a3=np.array([0, 0], dtype=np.int32),
+        lv2c=np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        lv3c=np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]),
+        ifc=np.stack([ifc1, ifc2]),
+        nb=6,
+    )
+
+
+def test_psi3_term_tiling_preserves_complex_interference():
+    """Tiles sum the complex amplitude before squaring: a cancelling pair stays zero."""
+    from kaldo.cumulant.free_energy import (
+        _TD_ARRAY_KEYS, _build_psi3_modes_triplet_batch, _prepare_psi3_q1,
+        _psi3_batch_tiled, _slice_terms,
+    )
+
+    rng = np.random.default_rng(7)
+    TD = _synthetic_triplet_table(cancel=True)
+    nb = TD["nb"]
+    e1 = rng.standard_normal((nb, nb)) + 1j * rng.standard_normal((nb, nb))
+    e2 = rng.standard_normal((1, nb, nb)) + 1j * rng.standard_normal((1, nb, nb))
+    e3 = rng.standard_normal((1, nb, nb)) + 1j * rng.standard_normal((1, nb, nb))
+    q2 = rng.standard_normal((1, 3))
+    q3 = rng.standard_normal((1, 3))
+
+    left = _prepare_psi3_q1(TD, e1)
+    untiled = _build_psi3_modes_triplet_batch(TD, left, e2, e3, q2, q3)
+    tiled = _psi3_batch_tiled(TD, None, e1, e2, e3, q2, q3, term_tile=1)
+    # Tile sums cancel bitwise (a + (-a)); the untiled einsum leaves only
+    # contraction-order float noise.
+    assert np.max(np.abs(tiled)) == 0.0  # exact complex cancellation survives tiling
+    np.testing.assert_allclose(tiled, untiled, rtol=0.0, atol=1e-13)
+    # One term alone is far from zero, so squaring per tile would not cancel.
+    one = _build_psi3_modes_triplet_batch(
+        _slice_terms(TD, _TD_ARRAY_KEYS, slice(0, 1)), left[:1], e2, e3, q2, q3,
+    )
+    assert np.max(np.abs(one)) > 0.0
+
+    TD_mix = _synthetic_triplet_table(cancel=False)
+    left_mix = _prepare_psi3_q1(TD_mix, e1)
+    untiled_mix = _build_psi3_modes_triplet_batch(TD_mix, left_mix, e2, e3, q2, q3)
+    tiled_mix = _psi3_batch_tiled(TD_mix, None, e1, e2, e3, q2, q3, term_tile=1)
+    np.testing.assert_allclose(tiled_mix, untiled_mix, rtol=1e-14, atol=1e-14)
+
+
+def test_psi4_term_tiling_is_exact():
+    """The quartet kernel is linear in the term axis; a cancelling pair stays zero."""
+    from kaldo.cumulant.free_energy import (
+        _QD_ARRAY_KEYS, _build_psi4_modes_quartet_batch, _prepare_psi4_q1,
+        _psi4_batch_tiled, _slice_terms,
+    )
+
+    rng = np.random.default_rng(11)
+    nb = 6
+    ifc1 = rng.standard_normal((3, 3, 3, 3))
+    QD = dict(
+        a1=np.array([0, 0], dtype=np.int32),
+        a2=np.array([1, 1], dtype=np.int32),
+        a3=np.array([0, 0], dtype=np.int32),
+        a4=np.array([1, 1], dtype=np.int32),
+        lv2c=np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        lv3c=np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]),
+        lv4c=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]),
+        ifc=np.stack([ifc1, -ifc1]),
+        nb=nb,
+    )
+    e = rng.standard_normal((nb, nb)) + 1j * rng.standard_normal((nb, nb))
+    M1 = np.einsum("ib,jb->bij", e, np.conj(e))
+    M2 = M1[None]
+    q1 = rng.standard_normal(3)
+    q2 = rng.standard_normal((1, 3))
+
+    left = _prepare_psi4_q1(QD, M1, q1)
+    untiled = _build_psi4_modes_quartet_batch(QD, left, M2, q2)
+    tiled = _psi4_batch_tiled(QD, None, M1, q1, M2, q2, term_tile=1)
+    assert np.array_equal(tiled, untiled)
+    assert np.max(np.abs(tiled)) == 0.0
+    one = _build_psi4_modes_quartet_batch(
+        _slice_terms(QD, _QD_ARRAY_KEYS, slice(0, 1)), left[:1], M2, q2,
+    )
+    assert np.max(np.abs(one)) > 0.0
+
+
+@pytest.mark.skipif(not _have_ne_fixture(), reason="LJ Ne 14K_4UC fixture unavailable")
+def test_tiny_workspace_budget_forces_term_tiling(ne_fc, monkeypatch):
+    """A budget that fits only a few IFC terms per tile reproduces the default result."""
+    import kaldo.cumulant.free_energy as fe
+    from kaldo.cumulant.constants import AMU
+
+    masses = np.asarray(ne_fc.atoms.get_masses())
+    default = F2_from_fc(
+        ne_fc, masses_amu=masses, kmesh=THERMO_MESH, T_K=REF_T_K,
+        sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
+    )
+    TD = fe.flatten_triplets(
+        fe._triplets_from_fc(ne_fc), masses * AMU, np.asarray(ne_fc.atoms.cell),
+    )
+    n_terms, m = TD["a1"].shape[0], int(TD["nb"])
+    assert n_terms > 3  # the tiling below must actually split the term axis
+    prep = 16 * 9 * m
+    per_b_term = 48 * m * m + 144 * m + 16
+    per_tile_term = max(3 * prep, prep + per_b_term)
+    # Target sized so the headroom-adjusted budget admits about three terms
+    # per tile: usable = 0.9 * target - 512 KiB.
+    budget = int((169 * m ** 3 + 3 * per_tile_term + 512 * 1024) / 0.9) + 1
+    monkeypatch.setattr(fe, "_Q2_WORKSPACE_BYTES", budget)
+    usable = int(0.9 * budget) - 512 * 1024
+    tile_cap = (usable - 169 * m ** 3) // per_tile_term
+    seen_tiles = []
+    orig_prepare = fe._prepare_psi3_q1
+
+    def _spy(TD_t, e1):
+        seen_tiles.append(int(TD_t["a1"].shape[0]))
+        return orig_prepare(TD_t, e1)
+
+    monkeypatch.setattr(fe, "_prepare_psi3_q1", _spy)
+    tiled = F2_from_fc(
+        ne_fc, masses_amu=masses, kmesh=THERMO_MESH, T_K=REF_T_K,
+        sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
+    )
+    for key in ("F2", "S2", "Cv2", "U2"):
+        np.testing.assert_allclose(
+            tiled[key], default[key], rtol=1e-10,
+            err_msg=f"term tiling drifted from the default batch on {key}",
+        )
+    # The preparation really ran per tile and every tile respected the plan.
+    assert seen_tiles, "term tiling never reached the q1 preparation"
+    assert max(seen_tiles) <= tile_cap
+    assert max(seen_tiles) < n_terms
+
+
+@pytest.mark.parametrize("n_terms,m,target_bytes", [(4096, 3, 2 * 1024 ** 2), (9000, 6, 16 * 1024 ** 2)])
+def test_tiled_kernel_traced_peak_under_budget(monkeypatch, n_terms, m, target_bytes):
+    """tracemalloc peak of a tiled contraction stays under the injected target."""
+    import tracemalloc
+
+    import kaldo.cumulant.free_energy as fe
+
+    rng = np.random.default_rng(5)
+    n_atoms = m // 3
+    TD = dict(
+        a1=rng.integers(0, n_atoms, n_terms).astype(np.int32),
+        a2=rng.integers(0, n_atoms, n_terms).astype(np.int32),
+        a3=rng.integers(0, n_atoms, n_terms).astype(np.int32),
+        lv2c=rng.standard_normal((n_terms, 3)),
+        lv3c=rng.standard_normal((n_terms, 3)),
+        ifc=rng.standard_normal((n_terms, 3, 3, 3)),
+        nb=m,
+    )
+    e1 = rng.standard_normal((m, m)) + 1j * rng.standard_normal((m, m))
+    e2 = rng.standard_normal((1, m, m)) + 1j * rng.standard_normal((1, m, m))
+    e3 = rng.standard_normal((1, m, m)) + 1j * rng.standard_normal((1, m, m))
+    q2 = rng.standard_normal((1, 3))
+    q3 = rng.standard_normal((1, 3))
+
+    monkeypatch.setattr(fe, "_Q2_WORKSPACE_BYTES", target_bytes)
+    q2_batch, term_tile = fe._plan_q2_batches(
+        None, 8, n_terms,
+        prep_per_term_bytes=16 * 9 * m,
+        per_b_term_bytes=48 * m * m + 144 * m + 16,
+        per_b_free_bytes=169 * m ** 3,
+    )
+    assert q2_batch == 1 and term_tile < n_terms  # tiling must be active
+
+    tracemalloc.start()
+    out = fe._psi3_batch_tiled(TD, None, e1, e2, e3, q2, q3, term_tile)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert np.all(np.isfinite(np.abs(out)))
+    assert peak <= target_bytes, f"traced peak {peak} exceeds target {target_bytes}"

@@ -2,7 +2,7 @@
 
 This module is imported by spawn workers. It must not import
 ``kaldo.cumulant.thermodynamics`` or ``kaldo.forceconstants`` itself; those
-pull TensorFlow. Parent-package ``__init__`` may still run on spawn — that
+pull TensorFlow. Parent-package ``__init__`` may still run on spawn, which
 is a separate issue. Keep *this* file's imports limited to sampler,
 contractors, the energy evaluator, and ASE.
 
@@ -20,15 +20,41 @@ import numpy as np
 from kaldo.cumulant._energy_evaluator import BatchEnergyEvaluator
 
 
-def _lammps_log_path(spec=None):
-    """Per-process LAMMPS log so n_workers>1 does not collide on one file."""
-    log_dir = None
-    if spec:
-        log_dir = spec.get("log_dir")
-    if not log_dir:
-        log_dir = os.environ.get("KALDO_CUMULANT_LAMMPS_LOG_DIR", "/tmp")
+def _lammps_log_path():
+    """Per-process LAMMPS log so n_workers>1 does not collide on one file.
+
+    The caller removes the file after a clean run; it survives on failure
+    as a debug aid. ``KALDO_CUMULANT_LAMMPS_LOG_DIR`` redirects it.
+    """
+    import tempfile
+    log_dir = os.environ.get("KALDO_CUMULANT_LAMMPS_LOG_DIR", tempfile.gettempdir())
     os.makedirs(log_dir, exist_ok=True)
     return os.path.join(log_dir, f"cumulant_thermo_lammps_{os.getpid()}.log")
+
+
+def close_calc_and_remove_log(calc, log_path):
+    """Close a keep_alive LAMMPS handle, then remove its log.
+
+    Called only after a clean run; on failure the log stays as a debug aid.
+    The handle must close first so the file is not unlinked under an open
+    writer.
+    """
+    if log_path is None:
+        return
+    lmp = getattr(calc, "lmp", None)
+    if lmp is not None:
+        try:
+            lmp.close()
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                "could not close the LAMMPS handle (%s); keeping %s", exc, log_path,
+            )
+            return
+    try:
+        os.unlink(log_path)
+    except OSError:
+        pass
 
 
 def _load_contractors(spec):
@@ -50,20 +76,12 @@ def _load_contractors(spec):
     return contractors
 
 
-def _instantiate_calculator(calculator):
-    """Return a calculator instance from a class, factory, or live instance."""
-    if calculator is None:
-        return None
-    if isinstance(calculator, type):
-        return calculator()
-    # ASE calculators have ``calculate``; factories are bare callables.
-    if callable(calculator) and not hasattr(calculator, "calculate"):
-        return calculator()
-    return calculator
-
-
 def build_energy_eval(spec):
-    """Build a worker-local ``BatchEnergyEvaluator`` from picklable spec fields."""
+    """Build a worker-local ``BatchEnergyEvaluator`` from picklable spec fields.
+
+    The returned evaluator carries ``lammps_log_path`` (or None) so the
+    caller can remove the log after a clean run.
+    """
     from ase import Atoms
 
     atoms = Atoms(
@@ -72,21 +90,29 @@ def build_energy_eval(spec):
         cell=spec["cell"],
         pbc=True,
     )
+    log_path = None
     if spec.get("lammps_cmds") is not None:
         from ase.calculators.lammpslib import LAMMPSlib
 
         kwargs = dict(spec.get("lammps_kwargs") or {})
+        log_path = _lammps_log_path()
         atoms.calc = LAMMPSlib(
             lmpcmds=list(spec["lammps_cmds"]),
             keep_alive=True,
-            log_file=_lammps_log_path(spec),
+            log_file=log_path,
             **kwargs,
         )
     else:
-        atoms.calc = _instantiate_calculator(spec["calculator"])
-        if atoms.calc is None:
+        calculator = spec["calculator"]
+        if calculator is None:
             raise ValueError("Phase-5 worker needs lammps_cmds= or calculator=")
-    return BatchEnergyEvaluator(atoms, spec["eq"])
+        # One rule repo-wide (finite difference and Phase 5 alike): a class
+        # or factory is called once per worker, an instance is used as is.
+        # validate_parallel_calculator vetted it in the parent.
+        atoms.calc = calculator() if callable(calculator) else calculator
+    evaluator = BatchEnergyEvaluator(atoms, spec["eq"])
+    evaluator.lammps_log_path = log_path
+    return evaluator
 
 
 def run_phase5_loop(nconf, sampler, contractors, energy_eval, verbose=False, logger=None,
@@ -134,6 +160,7 @@ def eval_u_chunk(spec):
         V2[i] = contractors.V2(u)
         V3[i] = contractors.V3(u)
         V4[i] = contractors.V4(u)
+    close_calc_and_remove_log(energy_eval.atoms.calc, energy_eval.lammps_log_path)
     return V, V2, V3, V4
 
 
@@ -141,8 +168,11 @@ def run_phase5_chunk(spec):
     """Process-pool entry: jumped RNG, own LAMMPS, serial contractors."""
     contractors = _load_contractors(spec)
     sampler = spec["sampler"]
+    # worker_id + 1: jumped(0) is the identity, so worker 0 would otherwise
+    # draw the exact serial stream and pooling a serial and a parallel run
+    # at one seed would silently duplicate a whole worker's samples.
     sampler.rng = np.random.Generator(
-        np.random.PCG64(spec["seed"]).jumped(int(spec["worker_id"]))
+        np.random.PCG64(spec["seed"]).jumped(int(spec["worker_id"]) + 1)
     )
     energy_eval = build_energy_eval(spec)
     progress_shm = None
@@ -154,10 +184,12 @@ def run_phase5_chunk(spec):
             tuple(spec["progress_shape"]), dtype=np.int64, buffer=progress_shm.buf,
         )
     try:
-        return run_phase5_loop(
+        result = run_phase5_loop(
             int(spec["n_local"]), sampler, contractors, energy_eval,
             progress=progress, progress_index=int(spec["worker_id"]),
         )
+        close_calc_and_remove_log(energy_eval.atoms.calc, energy_eval.lammps_log_path)
+        return result
     finally:
         if progress_shm is not None:
             progress_shm.close()

@@ -56,7 +56,7 @@ def _lammps_importable():
 
 
 def _tiny_contractors(n_atoms=4):
-    """A few synthetic pairs/triplets/quartets — small enough to pickle."""
+    """A few synthetic pairs/triplets/quartets, small enough to pickle."""
     n_pair = 3
     a1_2 = np.array([0, 1, 2], dtype=np.int64) % n_atoms
     a2_2 = np.array([1, 2, 3], dtype=np.int64) % n_atoms
@@ -167,7 +167,27 @@ def test_run_phase5_chunk_n_workers_2_finite():
     assert np.all(np.isfinite(V))
     assert np.all(np.isfinite(np.concatenate([p[1] for p in parts])))
     assert np.all(np.isfinite(serial[0]))
-    # Jumped streams are independent of serial default_rng; not bit-identical.
+    # Worker streams use jumped(worker_id + 1): jumped(0) is the identity,
+    # so without the +1 worker 0 would replay the serial stream exactly.
+    # Pin each chunk's actual output to a loop driven by the independently
+    # jumped stream, not just the BitGenerator in isolation.
+    from kaldo.cumulant._phase5_worker import (
+        run_phase5_loop, _load_contractors, build_energy_eval,
+    )
+    for wid, spec in enumerate(specs):
+        sampler_w = _einstein_sampler(n, seed=11)
+        sampler_w.rng = np.random.Generator(
+            np.random.PCG64(spec["seed"]).jumped(wid + 1)
+        )
+        expected = run_phase5_loop(
+            int(spec["n_local"]), sampler_w,
+            _load_contractors(spec), build_energy_eval(spec),
+        )
+        for j in range(4):
+            np.testing.assert_allclose(
+                parts[wid][j], expected[j], rtol=1e-12, atol=1e-15,
+                err_msg=f"worker {wid} output differs from its jumped stream",
+            )
 
 
 def test_cumulant_thermo_n_workers_zero_raises(tmp_path):
@@ -200,7 +220,7 @@ def test_cumulant_thermo_n_workers_2_ase_calculator():
 @pytest.mark.skipif(not _have_ar(), reason="LJ Ar cumulant fixture missing")
 @pytest.mark.skipif(not _lammps_importable(), reason="Python lammps module unavailable")
 def test_phase5_n_workers_2_lammps_smoke(tmp_path, monkeypatch):
-    """Two LAMMPS processes: unique logs, finite energies on a tiny sample."""
+    """Two LAMMPS processes: finite energies, no orphan logs after a clean run."""
     from kaldo.cumulant import cumulant_thermo
 
     monkeypatch.setenv("KALDO_CUMULANT_LAMMPS_LOG_DIR", str(tmp_path))
@@ -218,6 +238,58 @@ def test_phase5_n_workers_2_lammps_smoke(tmp_path, monkeypatch):
     assert np.isfinite(r.F_0)
     assert r.V.shape == (4,)
     assert np.all(np.isfinite(r.V))
+    # Per-PID logs are debug aids: removed after a clean run, kept on failure.
     logs = list(tmp_path.glob("cumulant_thermo_lammps_*.log"))
-    assert len(logs) >= 2
-    assert len({p.name for p in logs}) == len(logs)
+    assert logs == []
+
+
+def test_worker0_rng_stream_differs_from_serial():
+    """jumped(0) replays the serial stream; the workers use jumped(id + 1)."""
+    seed = 987654
+    serial = np.random.default_rng(seed).standard_normal(8)
+    collide = np.random.Generator(np.random.PCG64(seed).jumped(0)).standard_normal(8)
+    np.testing.assert_allclose(collide, serial)  # why the +1 is needed
+    worker0 = np.random.Generator(np.random.PCG64(seed).jumped(1)).standard_normal(8)
+    assert not np.allclose(worker0, serial)
+
+
+def test_cumulant_thermo_nconf_zero_raises(tmp_path):
+    from kaldo.cumulant import cumulant_thermo
+    with pytest.raises(ValueError, match="nconf"):
+        cumulant_thermo(
+            str(tmp_path), (1, 1, 1), 80.0, True,
+            calculator=object(), nconf=0, n_workers=2,
+        )
+
+
+def test_nonpicklable_calculator_fails_fast(tmp_path):
+    """Validation runs before any phase: no folder read, no compute, clear error."""
+    from kaldo.cumulant import cumulant_thermo
+
+    calc = LennardJones(epsilon=0.0104, sigma=3.4, rc=8.5)
+    calc.unpicklable = lambda: None  # instances holding locals cannot pickle
+    with pytest.raises(TypeError, match="picklable"):
+        cumulant_thermo(
+            str(tmp_path / "missing"), (4, 4, 4), temperature=80.0, is_classic=True,
+            calculator=calc, n_workers=2,
+        )
+
+
+def _make_lj():
+    return LennardJones(epsilon=0.0104, sigma=3.4, rc=8.5)
+
+
+@pytest.mark.skipif(not _have_ar(), reason="LJ Ar cumulant fixture missing")
+def test_factory_calculator_n_workers_1():
+    """A no-arg factory works serially too, same rule as the parallel path."""
+    from kaldo.cumulant import cumulant_thermo
+
+    r = cumulant_thermo(
+        str(AR_IFC), (4, 4, 4), temperature=80.0, is_classic=True,
+        calculator=_make_lj,
+        nconf=4, nboot=8,
+        harmonic_mesh=(2, 2, 2), free_energy_mesh=(2, 2, 2),
+        use_q_symmetry=True, verbose=False, n_workers=1,
+    )
+    assert np.isfinite(r.F_0)
+    assert r.V.shape == (4,) and np.all(np.isfinite(r.V))
