@@ -77,16 +77,24 @@ preserves that fact and kALDo restores QE's matching term without performing a
 second subtraction. The input provenance selects the path; the two
 conventions are not user-selectable methods or interchangeable fallbacks.
 
-The default real-space handling is source aware. Compact IFC tensors from VASP, ShengBTE, numpy, and similar inputs store one representative of each periodic supercell class, and those blocks are partitioned over the pair-dependent Wigner--Seitz shortest images. Formats such as TDEP can record actual lattice translations for individual IFC terms, which are retained directly. Every QE q2r harmonic body uses the header geometry and pair-dependent Wigner--Seitz reconstruction validated against ``matdyn.x``, whether or not the optional polar metadata is present; for a polar q2r file, those same weights keep the short-range body consistent with QE's long-range restoration. QE d3q IFC3 files retain d3q's native direct-periodic third-order gauge. The default ``is_unfolding=False`` preserves these source-aware choices, while ``is_unfolding=True`` folds translations by periodic class and applies pair-dependent shortest images to every source.
+The default real-space handling is source aware. Compact IFC tensors from
+VASP, ShengBTE, numpy, and similar inputs store one representative of each
+periodic supercell class, and those blocks are partitioned over the
+pair-dependent Wigner--Seitz shortest images. Formats such as TDEP can record
+actual lattice translations for individual IFC terms, which are retained
+directly. Every QE q2r harmonic body uses the header geometry and
+pair-dependent Wigner--Seitz reconstruction validated against ``matdyn.x``,
+whether or not the optional polar metadata is present; for a polar q2r file,
+those same weights keep the short-range body consistent with QE's long-range
+restoration. QE d3q IFC3 files retain d3q's native direct-periodic
+third-order gauge. The default ``ifc_interpolation="auto"`` preserves these
+source-aware choices. ``"wigner-seitz"`` explicitly folds translations by
+periodic class and applies pair-dependent shortest images, while
+``"periodic"`` selects the historical direct-periodic diagnostic.
 
-See :doc:`Choosing IFC interpolation <ifc_interpolation>` for user-facing guidance, examples, and source-specific behavior.
+See :doc:`Choosing IFC interpolation <ifc_interpolation>` for user-facing guidance, examples, source-specific behavior, and the relation to the ``is_unfolding`` alias.
 
-A periodically repeated amorphous simulation cell follows the same geometry
-without assuming any space-group symmetry: the entire disordered cell is the
-reference cell and atom pairs crossing its boundary receive their nearest
-periodic images. Slabs, wires, and isolated clusters keep the historical
-periodic translation model; kALDo does not invent images through a
-nonperiodic direction.
+A periodically repeated amorphous simulation cell follows the same geometry without assuming any space-group symmetry: the entire disordered cell is the reference cell and atom pairs crossing its boundary receive their nearest periodic images. Slabs, wires, and isolated clusters keep literal file translations and move unhinted compact IFCs to the historical periodic translation model. kALDo does not invent images through a nonperiodic direction.
 
 The optional
 ``nac_bvk_supercell_matrix`` identifies the Born--von Karman cell that defines
@@ -144,7 +152,7 @@ cases the :doc:`Introduction <introduction>` section.
      - is_symmetrizing_frequency
      - is_antisymmetrizing_velocity
    * - is_balanced
-     - is_unfolding
+     - ifc_interpolation
      - is_nac
      - is_nw
    * - g_factor

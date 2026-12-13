@@ -405,3 +405,25 @@ def test_explicit_wigner_seitz_rejects_partial_pbc_even_after_warming():
     third.atoms.pbc = (True, False, False)
     with pytest.raises(NotImplementedError, match="all three directions"):
         third.get_interpolation("wigner-seitz")
+
+
+def test_partial_pbc_fallback_warns_once_per_source_and_pbc(caplog):
+    """The compact fallback is reported once, not once per projection."""
+    import logging as _logging
+
+    grid = SupercellGrid(np.diag([2, 1, 1]))
+    support = TranslationSupport.periodic(grid)
+    shape = (1, 3, 2, 1, 3, 2, 1, 3)
+    third = _third(_single_entry(shape, 1, 1), support)
+    third.atoms.pbc = (True, False, False)
+
+    with caplog.at_level(_logging.WARNING):
+        third.get_interpolation("auto")
+        third.get_interpolation("auto")
+    assert sum("fall back" in message for message in caplog.messages) == 1
+
+    caplog.clear()
+    third.atoms.pbc = (True, True, False)
+    with caplog.at_level(_logging.WARNING):
+        third.get_interpolation("auto")
+    assert sum("fall back" in message for message in caplog.messages) == 1

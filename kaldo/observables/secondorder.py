@@ -1,4 +1,4 @@
-from kaldo.observables.forceconstant import ForceConstant
+from kaldo.observables.forceconstant import ForceConstant, require_full_pbc_for_nac
 from ase import Atoms
 import os
 import tensorflow as tf
@@ -88,6 +88,7 @@ class SecondOrder(ForceConstant, Storable):
         Total-IFC inputs are converted once through the Gonze
         commensurate-mesh subtraction and cached by BvK matrix.
         """
+        require_full_pbc_for_nac(self.atoms)
         self._refuse_dipole_subtracted_fc()
         matrix = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
         if getattr(getattr(self, "_qe_q2r_header", None), "has_zstar", False):
@@ -133,6 +134,7 @@ class SecondOrder(ForceConstant, Storable):
 
     def get_nac_precomputed(self, nac_bvk_supercell_matrix=None):
         """Return cached NAC kernel data and any convention-required mapping."""
+        require_full_pbc_for_nac(self.atoms)
         matrix = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
         key = nac.bvk_supercell_matrix_key(matrix) if matrix is not None else "default"
         if key not in self._nac_precomputed_cache:

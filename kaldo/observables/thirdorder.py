@@ -9,7 +9,11 @@ projects the tensor into phonon modes.
 from dataclasses import dataclass
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
-from kaldo.observables.forceconstant import ForceConstant
+from kaldo.observables.forceconstant import (
+    ForceConstant,
+    resolve_ifc_interpolation,
+    warn_partial_pbc_fallback,
+)
 from ase import Atoms
 import os
 import ase.io
@@ -32,9 +36,6 @@ REPLICATED_ATOMS_THIRD_FILE = 'replicated_atoms_third.xyz'
 REPLICATED_ATOMS_FILE = 'replicated_atoms.xyz'
 THIRD_ORDER_FILE_SPARSE = 'third.npz'
 THIRD_ORDER_FILE = 'third.npy'
-
-_IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
-
 
 def _ifc3_source_digest(source_value):
     """Content digest of the raw IFC3 tensor, for interpolation caching.
@@ -170,11 +171,6 @@ class ThirdOrder(ForceConstant):
         cached by resolved mode, boundary conditions and source identity.
         Wigner-Seitz plans also depend on cell and positions.
         """
-        if mode not in _IFC_INTERPOLATION_MODES:
-            raise ValueError(
-                f"ifc_interpolation={mode!r} is invalid; choose one of "
-                f"{_IFC_INTERPOLATION_MODES}"
-            )
         support = self.translation_support
         source_value = self.value
         if source_value is None:
@@ -183,14 +179,8 @@ class ThirdOrder(ForceConstant):
 
         # Resolve the effective rule before any cache lookup: the resolution
         # depends on atoms.pbc, which can change on a live object.
-        hint = getattr(self, "ifc_interpolation_hint", None)
         pbc = tuple(bool(p) for p in self.atoms.pbc)
-        if mode == "auto" and support.provenance == "file":
-            resolved = "file"
-        else:
-            # Like second order: Wigner-Seitz images need all three directions periodic.
-            default = "wigner-seitz" if all(pbc) else "periodic"
-            resolved = (hint or default) if mode == "auto" else mode
+        resolved = resolve_ifc_interpolation(self, mode)
         if resolved == "wigner-seitz" and not all(pbc):
             raise NotImplementedError(
                 "Wigner-Seitz IFC interpolation currently requires periodic "
@@ -198,6 +188,13 @@ class ThirdOrder(ForceConstant):
                 "nanowires and slabs need an axis-restricted image search, which "
                 "is not implemented."
             )
+        if (
+            mode == "auto"
+            and resolved == "periodic"
+            and not all(pbc)
+            and getattr(self, "ifc_interpolation_hint", None) is None
+        ):
+            warn_partial_pbc_fallback(self, pbc, "Unhinted compact third-order")
 
         cache_key = (resolved, pbc, _ifc3_source_digest(source_value), support.digest)
         if resolved == "wigner-seitz":
@@ -216,7 +213,18 @@ class ThirdOrder(ForceConstant):
         if resolved == "file":
             result = _ThirdOrderIFCInterpolation(value, support, "file")
         else:
-            if support.provenance == "file" and mode != "auto":
+            folded, periodic_support = self._fold_periodic_classes(value, support)
+            # Compare literal translations against their class representatives:
+            # folding can change the Fourier phases even when the support size
+            # equals the supercell size (for example 0, +-2 -> 0, +-1).
+            if (
+                support.provenance == "file"
+                and mode != "auto"
+                and not np.array_equal(
+                    support.translations,
+                    periodic_support.translations[support.class_ids],
+                )
+            ):
                 logging.warning(
                     "%r interpolation folds %d file-provided IFC3 "
                     "translations into %d periodic classes.",
@@ -224,7 +232,6 @@ class ThirdOrder(ForceConstant):
                     support.size,
                     support.supercell.size,
                 )
-            folded, periodic_support = self._fold_periodic_classes(value, support)
             if resolved == "periodic":
                 result = _ThirdOrderIFCInterpolation(folded, periodic_support, resolved)
             else:

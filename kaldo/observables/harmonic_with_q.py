@@ -2,6 +2,12 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
+from kaldo.observables.forceconstant import (
+    require_full_pbc_for_nac,
+    resolve_ifc_interpolation,
+    validate_ifc_interpolation,
+    warn_partial_pbc_fallback,
+)
 from kaldo.observables.observable import Observable
 import numpy as np
 from hashlib import sha256
@@ -34,9 +40,6 @@ MIN_N_MODES_TO_STORE = 1000
 # Used to convert kALDo-unit DM to phonopy-unit DM for cross-validation.
 
 
-_IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
-
-
 def _ifc2_source_digest(source_value):
     """Content digest of an IFC2 source tensor for plan-cache identity."""
     if hasattr(source_value, "todense"):
@@ -48,33 +51,18 @@ def _ifc2_source_digest(source_value):
     return digest.hexdigest()[:16]
 
 
-def _validate_ifc_interpolation(mode):
-    """Validate the public IFC interpolation selector without aliases."""
-    if mode not in _IFC_INTERPOLATION_MODES:
-        raise ValueError(
-            f"ifc_interpolation={mode!r} is invalid; choose one of "
-            f"{_IFC_INTERPOLATION_MODES}"
-        )
-    return mode
+# The shared source-aware resolution lives in
+# kaldo.observables.forceconstant.resolve_ifc_interpolation and is re-exported
+# here for import compatibility.
+_validate_ifc_interpolation = validate_ifc_interpolation
 
 
-def resolve_ifc_interpolation(second, requested_mode):
-    """Resolve source-aware ``auto`` for an ordinary (NAC-off) IFC2 body."""
-    requested_mode = _validate_ifc_interpolation(requested_mode)
-    if requested_mode != "auto":
-        return requested_mode
-    hint = getattr(second, "ifc_interpolation_hint", None)
-    if hint is not None:
-        if hint not in ("periodic", "wigner-seitz"):
-            raise ValueError(f"second.ifc_interpolation_hint={hint!r} is invalid")
-        return hint
-    if not np.all(np.asarray(second.atoms.pbc, dtype=bool)):
-        # Slabs, wires, and molecules keep the historical periodic
-        # convention; the pair-image search needs full periodicity.
-        return "periodic"
-    if second.translation_support.provenance == "file":
-        return "file"
-    return "wigner-seitz"
+def _geometry_digest(atoms):
+    """Content digest of the live positions and cell for plan-cache identity."""
+    digest = sha256()
+    digest.update(np.ascontiguousarray(atoms.positions, dtype=float).tobytes())
+    digest.update(np.ascontiguousarray(np.asarray(atoms.cell), dtype=float).tobytes())
+    return digest.hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -101,10 +89,11 @@ class _HarmonicIFCInterpolation:
     include_pair_displacement: bool = True
 
     @classmethod
-    def build(cls, second, requested_mode):
+    def build(cls, second, requested_mode, resolved=None):
         """Resolve provenance, fold only on request, and prepare pair images."""
         support = second.translation_support
-        resolved = resolve_ifc_interpolation(second, requested_mode)
+        if resolved is None:
+            resolved = resolve_ifc_interpolation(second, requested_mode)
         values = np.asarray(second.dynmat)[0]
         if values.shape[2] != support.size:
             raise ValueError(
@@ -127,7 +116,20 @@ class _HarmonicIFCInterpolation:
             )
             for source_id, class_id in enumerate(support.class_ids):
                 folded[:, :, class_id, :, :] += values[:, :, source_id, :, :]
-            if support.provenance == "file" and support.size != support.supercell.size:
+            periodic_support = TranslationSupport.periodic(
+                support.supercell, order=support.supercell.order
+            )
+            # Compare literal translations against their class representatives:
+            # folding can change the Fourier phases even when the support size
+            # equals the supercell size (for example 0, +-2 -> 0, +-1).
+            if (
+                support.provenance == "file"
+                and requested_mode != "auto"
+                and not np.array_equal(
+                    support.translations,
+                    periodic_support.translations[support.class_ids],
+                )
+            ):
                 logging.warning(
                     "%r interpolation folds %d file-provided translations "
                     "into %d periodic classes.",
@@ -135,9 +137,7 @@ class _HarmonicIFCInterpolation:
                     support.size,
                     support.supercell.size,
                 )
-            support = TranslationSupport.periodic(
-                support.supercell, order=support.supercell.order
-            )
+            support = periodic_support
             values = folded
 
         positions = np.array(second.atoms.positions, dtype=float, copy=True)
@@ -296,8 +296,14 @@ def _resolve_nac_activation(atoms, requested):
     NAC-off diagnostics. ``True`` requires a complete, nonzero polar block so
     an explicit request cannot silently evaluate the ordinary IFC path.
     """
-    if requested is not None and not isinstance(requested, (bool, np.bool_)):
-        raise TypeError("is_nac must be True, False, or None for automatic detection")
+    if requested is not None:
+        if not isinstance(requested, (bool, np.bool_)):
+            raise TypeError(
+                "is_nac must be True, False, or None for automatic detection"
+            )
+        # np.bool_(False) is not the singleton False, so normalize before any
+        # identity comparison.
+        requested = bool(requested)
     if requested is False:
         return False
 
@@ -422,9 +428,19 @@ class HarmonicWithQ(Observable, Storable):
         self.physical_mode = np.ones((1, self.n_modes), dtype=bool)
         # Arguments for specific physical assumptions
         self.is_amorphous = is_amorphous
-        if is_unfolding:
+        # Validate the requested mode first: a bogus string is an error even
+        # when is_unfolding would override it.
+        ifc_interpolation = _validate_ifc_interpolation(ifc_interpolation)
+        if bool(is_unfolding):
+            if ifc_interpolation == "periodic":
+                raise ValueError(
+                    "is_unfolding=True requests Wigner-Seitz interpolation and "
+                    "contradicts ifc_interpolation='periodic'; pass only one "
+                    "of them."
+                )
             ifc_interpolation = "wigner-seitz"
-        self.ifc_interpolation = _validate_ifc_interpolation(ifc_interpolation)
+        self.is_unfolding = bool(is_unfolding)
+        self.ifc_interpolation = ifc_interpolation
         self._nac_requested = is_nac
         self.is_nac = _resolve_nac_activation(self.atoms, is_nac)
         if self.is_nac and self.ifc_interpolation == "periodic":
@@ -441,12 +457,6 @@ class HarmonicWithQ(Observable, Storable):
             self.ifc_interpolation_resolved = resolve_ifc_interpolation(
                 self.second, self.ifc_interpolation
             )
-        self.ifc_cache_key = (
-            "v2_"
-            + self.ifc_interpolation_resolved
-            + "_"
-            + self.second.translation_support.digest[:16]
-        )
         self._ifc_interpolation_plan = None
         self._ifc_matrices = None
         self.nac_bvk_supercell_matrix = normalize_bvk_supercell_matrix(
@@ -487,6 +497,29 @@ class HarmonicWithQ(Observable, Storable):
             self.storage = storage
         else:
             self.storage = 'memory'
+
+    def _resolve_live_interpolation(self):
+        """Resolve the interpolation rule against the live boundary conditions."""
+        pbc = tuple(bool(p) for p in self.atoms.pbc)
+        if self.is_nac:
+            return "wigner-seitz", pbc
+        return resolve_ifc_interpolation(self.second, self.ifc_interpolation), pbc
+
+    @property
+    def ifc_cache_key(self):
+        """Live interpolation identity for stored harmonic artifacts.
+
+        A fully periodic system keeps the exact historical ``v2`` format. A
+        partially periodic system appends the live boundary conditions and the
+        live effective mode, because flipping ``atoms.pbc`` changes how
+        ``auto`` resolves.
+        """
+        resolved, pbc = self._resolve_live_interpolation()
+        key = "v2_" + resolved + "_" + self.second.translation_support.digest[:16]
+        if not all(pbc):
+            mask = "".join("1" if periodic else "0" for periodic in pbc)
+            key += "_pbc-" + mask + "_" + resolved
+        return key
 
     def _load_formatted_property(self, property_name, name):
         """Override formatted loading for HarmonicWithQ-specific properties"""
@@ -693,6 +726,7 @@ class HarmonicWithQ(Observable, Storable):
 
     def _build_nac_static_data_runtime(self):
         """Return cached q-independent data for the active NAC convention."""
+        require_full_pbc_for_nac(self.atoms)
         if self._nac_precomputed is not None:
             return self._nac_precomputed["static_data"]
         matrix = self._resolve_nac_bvk_supercell_matrix()
@@ -702,6 +736,7 @@ class HarmonicWithQ(Observable, Storable):
 
     def _build_nac_mapping_runtime(self, static_data):
         """Return the cached Wigner--Seitz map for the defining IFC grid."""
+        require_full_pbc_for_nac(self.atoms)
         if self._nac_precomputed is not None:
             return self._nac_precomputed["mapping"]
         self._nac_precomputed = self.second.get_nac_precomputed(
@@ -783,8 +818,28 @@ class HarmonicWithQ(Observable, Storable):
         return frequency.real
 
     def _get_ifc_interpolation_plan(self):
-        """Build the q-independent ordinary-IFC Fourier plan once."""
+        """Build the q-independent ordinary-IFC Fourier plan once.
+
+        The rule and its guards are resolved against the live ``atoms.pbc``
+        before any cache lookup, so a warmed plan can never bypass the
+        partial-periodicity checks after the boundary conditions change.
+        """
         if self._ifc_interpolation_plan is None:
+            resolved, pbc = self._resolve_live_interpolation()
+            if resolved == "wigner-seitz" and not all(pbc):
+                raise NotImplementedError(
+                    "Wigner-Seitz IFC interpolation currently requires "
+                    "periodic boundary conditions in all three directions. "
+                    "Partial-periodic nanowires and slabs need an "
+                    "axis-restricted image search, which is not implemented."
+                )
+            if (
+                self.ifc_interpolation == "auto"
+                and resolved == "periodic"
+                and not all(pbc)
+                and getattr(self.second, "ifc_interpolation_hint", None) is None
+            ):
+                warn_partial_pbc_fallback(self.second, pbc, "Unhinted harmonic")
             cache = getattr(self.second, "_ifc_interpolation_plan_cache", None)
             if cache is None:
                 cache = {}
@@ -799,18 +854,30 @@ class HarmonicWithQ(Observable, Storable):
             if cached_digest is None or cached_digest[0] is not source_value:
                 cached_digest = (source_value, _ifc2_source_digest(source_value))
                 self.second._ifc2_digest_cache = cached_digest
+            include_pair_displacement = not (
+                resolved == "periodic"
+                and getattr(self.second, "ifc_interpolation_hint", None)
+                == "periodic"
+            )
             key = (
-                self.ifc_interpolation_resolved,
+                resolved,
+                pbc,
                 self.second.translation_support.digest,
                 cached_digest[1],
+                include_pair_displacement,
+                # The assembly consumes positions and cell for every plan, not
+                # only for Wigner-Seitz image searches.
+                _geometry_digest(self.atoms),
             )
             if key not in cache:
                 cache[key] = _HarmonicIFCInterpolation.build(
-                    # Pass the public request, not its internal resolution:
-                    # ``file`` is provenance used by the plan builder, not a
+                    # Pass the public request for the folding warning and the
+                    # live resolution for the representation: ``file`` is
+                    # provenance used by the plan builder, not a
                     # user-selectable interpolation mode.
                     self.second,
                     self.ifc_interpolation,
+                    resolved=resolved,
                 )
             self._ifc_interpolation_plan = cache[key]
         return self._ifc_interpolation_plan
