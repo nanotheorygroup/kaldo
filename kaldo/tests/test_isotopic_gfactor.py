@@ -4,7 +4,7 @@ Unit and regression test for the kaldo package.
 Covers the isotopic g factor lookup and its offline fallback. The NIST table is fetched over the
 network, which is routinely unavailable on HPC compute nodes, so the bundled legacy database has to
 take over cleanly. The network is the one thing that cannot be exercised in a test, so the HTTP call
-is monkeypatched to reproduce each failure mode it can raise; a single opt-in test below talks to
+is monkeypatched to reproduce each failure mode it can raise; a single live test below talks to
 NIST for real and skips when it cannot.
 """
 
@@ -199,7 +199,7 @@ def test_every_stable_element_has_a_finite_legacy_gfactor(offline, legacy_gfacto
 # ---------------------------------------------------------------------------------------------
 
 
-def test_live_nist_download_agrees_with_the_legacy_database(legacy_gfactors):
+def test_live_nist_download_agrees_with_the_legacy_database(legacy_gfactors, monkeypatch):
     """Guards against NIST moving the table or tightening its bot rules again.
 
     Skips rather than fails when the machine has no route to NIST, which is the normal state on a
@@ -210,6 +210,8 @@ def test_live_nist_download_agrees_with_the_legacy_database(legacy_gfactors):
         pytest.skip('NIST is not reachable from this machine')
 
     stable = [int(z) for z, g in legacy_gfactors.items() if g is not None]
+    assert set(stable).issubset(isotopes)
+    monkeypatch.setattr(isotopic, 'download_isotopes', lambda: isotopes)
     online = isotopic.compute_gfactor(np.array(stable))
     expected = np.array([legacy_gfactors[str(z)] for z in stable])
     np.testing.assert_allclose(online, expected, rtol=1e-6, atol=1e-12)
