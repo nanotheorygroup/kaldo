@@ -77,10 +77,12 @@ def harmonic_cache_key(
 ):
     """Unified unversioned harmonic cache identity for mesh and single-q paths.
 
-    Includes IFC2 content, atomic masses, cell/positions/pbc geometry,
-    translation support, resolved interpolation, ``distance_threshold``, and
-    (when NAC is active) Born charges, dielectric tensor, effective BvK cell,
-    convention, native q2r header metadata, and optional directional limit.
+    Includes IFC2 content (via ``source_digest(second)``, memoized per assigned
+    array object so mesh q-point loops hash IFC2 once and refresh on array
+    reassignment), atomic masses, cell/positions/pbc geometry, translation
+    support, resolved interpolation, ``distance_threshold``, and (when NAC is
+    active) Born charges, dielectric tensor, effective BvK cell, convention,
+    native q2r header metadata, and optional directional limit.
     """
     digest = sha256()
     parts = [

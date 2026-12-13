@@ -435,3 +435,14 @@ def test_memory_storage_shares_one_eigensystem_across_properties(monkeypatch):
     for name in ("frequency", "eigenvectors", "participation_ratio", "velocity", "heat_capacity"):
         getattr(phonons, name)
     assert counts == {"eigenvalues": 1, "eigensystem": 1}
+
+
+def test_workspace_bytes_respects_queried_lapack_lwork():
+    """Preflight workspace for eigenvalues-only dsyevd must cover LAPACK's queried blocked lwork."""
+    from scipy.linalg import lapack
+
+    n = 648
+    lwork, liwork, info = lapack.dsyevd_lwork(n, compute_v=0, lower=0)
+    assert info == 0
+    estimated = amorphous_eigensystem._workspace_bytes(n, False, "evd")
+    assert estimated >= 8 * int(lwork) + 4 * int(liwork)

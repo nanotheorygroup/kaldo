@@ -463,8 +463,17 @@ class HarmonicWithQ(Observable, Storable):
                 "distance_threshold is not applied on the non-analytic path "
                 "yet; pass is_nac=False for a thresholded diagnostic."
             )
-        q_red = np.asarray(self.q_point, dtype=float)
-        is_gamma = bool(np.all(np.abs(q_red - np.rint(q_red)) <= 1e-10))
+        self._nac_precomputed = None
+        self._nac_runtime_cache = {}
+        if self.is_nac and self._nac_precomputed is None:
+            self._nac_precomputed = self.second.get_nac_precomputed(
+                self._resolve_nac_bvk_supercell_matrix()
+            )
+        uses_nac_direction = (
+            self._uses_nac_q_direction(self._nac_precomputed["static_data"])
+            if self.is_nac
+            else False
+        )
         self.ifc_cache_key = (
             "harm-"
             + self.ifc_interpolation_resolved
@@ -475,15 +484,9 @@ class HarmonicWithQ(Observable, Storable):
                 distance_threshold=self.distance_threshold,
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
-                nac_q_direction=self.nac_q_direction if (self.is_nac and is_gamma) else None,
+                nac_q_direction=self.nac_q_direction if uses_nac_direction else None,
             )
         )
-        self._nac_precomputed = None
-        self._nac_runtime_cache = {}
-        if self.is_nac and self._nac_precomputed is None:
-            self._nac_precomputed = self.second.get_nac_precomputed(
-                self._resolve_nac_bvk_supercell_matrix()
-            )
         self.is_nw = is_nw
         if (q_point == [0, 0, 0]).all():
             if self.is_nw:
@@ -591,17 +594,44 @@ class HarmonicWithQ(Observable, Storable):
         static_data["fc_short_converted"] = fc_cache["fc_short_converted"]
         return static_data, mapping
 
-    def _nac_q_direction_carts(self, q_reds, static_data):
-        """Return Cartesian q vectors and directional Gamma replacements."""
+    @staticmethod
+    def _nac_q_direction_mask(q_reds, static_data):
+        """Return Cartesian q vectors and which points fall inside the directional Gamma tolerance."""
         q_reds = np.atleast_2d(np.asarray(q_reds, dtype=float))
         reciprocal_lattice = static_data["reciprocal_lattice"]
         q_carts = np.einsum("ab,qb->qa", reciprocal_lattice, q_reds, optimize=True)
-        q_direction_carts = np.array(q_carts, dtype=float, copy=True)
-        inactive = (
-            np.linalg.norm(q_carts, axis=1) < static_data["q_direction_tolerance"]
-        )
+        inactive = np.linalg.norm(q_carts, axis=1) < static_data["q_direction_tolerance"]
+        return q_carts, inactive
+
+    def _uses_nac_q_direction(self, static_data):
+        """Whether ``self.q_point`` or any NAC velocity stencil point uses ``nac_q_direction``."""
+        q_red = np.asarray(self.q_point, dtype=float)
+        stencil = [q_red]
+        prim_cell = static_data["primitive_cell"]
+        for direction_cart in NAC_VELOCITY_DIRECTIONS_CART:
+            direction_vec = np.asarray(direction_cart, dtype=float)
+            dq_cart = direction_vec / np.linalg.norm(direction_vec) * NAC_VELOCITY_Q_LENGTH
+            dq_red = prim_cell @ dq_cart / units.Bohr
+            stencil.append(q_red - dq_red)
+            stencil.append(q_red + dq_red)
+        q_reds = np.asarray(stencil, dtype=float)
+        _, inactive = self._nac_q_direction_mask(q_reds, static_data)
         if np.any(inactive):
-            nac_direction_cart = reciprocal_lattice @ self.nac_q_direction
+            return True
+        # Also detect reciprocal-lattice images of Gamma under the active convention.
+        qe_kernel = static_data.get("qe_kernel")
+        if qe_kernel is not None:
+            return any(qe_kernel.is_gamma(q) for q in q_reds)
+        q_wrapped = q_reds - np.rint(q_reds)
+        _, wrapped_inactive = self._nac_q_direction_mask(q_wrapped, static_data)
+        return bool(np.any(wrapped_inactive))
+
+    def _nac_q_direction_carts(self, q_reds, static_data):
+        """Return Cartesian q vectors and directional Gamma replacements."""
+        q_carts, inactive = self._nac_q_direction_mask(q_reds, static_data)
+        q_direction_carts = np.array(q_carts, dtype=float, copy=True)
+        if np.any(inactive):
+            nac_direction_cart = static_data["reciprocal_lattice"] @ self.nac_q_direction
             q_direction_carts[inactive] = nac_direction_cart
         return q_carts, q_direction_carts
 

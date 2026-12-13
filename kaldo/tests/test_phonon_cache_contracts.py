@@ -278,3 +278,70 @@ def test_phonons_ifc_cache_key_memoizes_ifc3_digest(forceconstants, tmp_path, mo
     assert first == second
     assert len(calls) == 1
     assert not first.startswith(("v4_", "v5_"))
+
+
+def test_harmonic_cache_key_matches_runtime_nac_directional_tolerance_and_velocity_stencil(tmp_path):
+    """Near-Gamma points inside the NAC runtime tolerance or velocity stencil split by direction."""
+    from kaldo.controllers.nac import NAC_VELOCITY_DIRECTIONS_CART, NAC_VELOCITY_Q_LENGTH
+    import ase.units as units
+
+    mgo_fc = ForceConstants.from_folder(
+        folder=str(Path(__file__).parent / "mgo"), supercell=[5, 5, 5], only_second=True, format="qe-d3q",
+    )
+    second = mgo_fc.second
+    second.folder = str(tmp_path)
+
+    # Near-Gamma point inside QE/Gonze runtime tolerance: warm/cold disk caches must not collide.
+    q_near = np.array([1e-8, 0.0, 0.0])
+    folder = str(tmp_path / "mgo_near_gamma")
+    near_x = HarmonicWithQ(q_near, second, folder=folder, storage="numpy", nac_q_direction=(1, 0, 0))
+    near_y = HarmonicWithQ(q_near, second, folder=folder, storage="numpy", nac_q_direction=(0, 1, 0))
+    near_x.storage = "numpy"
+    near_y.storage = "numpy"
+    assert near_x.ifc_cache_key != near_y.ifc_cache_key
+    _ = near_x.frequency
+    cold_y = HarmonicWithQ(q_near, second, storage="memory", nac_q_direction=(0, 1, 0)).frequency
+    np.testing.assert_allclose(near_y.frequency, cold_y, rtol=1e-12, atol=1e-12)
+
+    # Point whose velocity finite-difference stencil lands on Gamma must also track nac_q_direction.
+    static_data = near_x._nac_precomputed["static_data"]
+    d0 = np.asarray(NAC_VELOCITY_DIRECTIONS_CART[0], dtype=float)
+    dq_red = static_data["primitive_cell"] @ (d0 / np.linalg.norm(d0) * NAC_VELOCITY_Q_LENGTH) / units.Bohr
+    st_x = HarmonicWithQ(dq_red, second, storage="memory", nac_q_direction=(1, 0, 0))
+    st_y = HarmonicWithQ(dq_red, second, storage="memory", nac_q_direction=(0, 1, 0))
+    assert st_x.ifc_cache_key != st_y.ifc_cache_key
+
+    # Ordinary off-Gamma point stays direction-independent.
+    off_x = HarmonicWithQ(np.array([0.2, 0.0, 0.0]), second, storage="memory", nac_q_direction=(1, 0, 0))
+    off_y = HarmonicWithQ(np.array([0.2, 0.0, 0.0]), second, storage="memory", nac_q_direction=(0, 1, 0))
+    assert off_x.ifc_cache_key == off_y.ifc_cache_key
+
+
+def test_inplace_ifc3_mutation_invalidates_fresh_phonons_disk_cache(tmp_path):
+    """In-place edits of third.value.data must miss old disk caches for a fresh Phonons."""
+    fc = ForceConstants.from_folder(folder=str(_FIXTURE), format="numpy", supercell=(1, 1, 1))
+    folder = str(tmp_path / "inplace")
+    opts = dict(temperature=300., third_bandwidth=0.05 / 4.135, storage="numpy", folder=folder)
+
+    first = Phonons(fc, **opts)
+    bw_first = np.asarray(first.bandwidth).copy()
+
+    # Double IFC3 in place (same COO object and same data array) -> linewidth quadruples.
+    fc.third.value.data *= 2.0
+    second_run = Phonons(fc, **opts)
+    assert second_run.ifc_cache_key != first.ifc_cache_key
+    bw_second = np.asarray(second_run.bandwidth)
+    cold_second = np.asarray(
+        Phonons(fc, temperature=300., third_bandwidth=0.05 / 4.135, storage="memory").bandwidth
+    )
+    # Bandwidths reach ~63 THz; allow float64 roundoff across cached vs fresh eigensolve.
+    np.testing.assert_allclose(bw_second, cold_second, rtol=1e-11, atol=1e-11)
+    assert float(np.max(bw_second)) > 3.5 * float(np.max(bw_first))
+
+    # Reassigning IFC2 refreshes the harmonic digest and misses the old cache.
+    freq_before = np.asarray(second_run.frequency).copy()
+    fc.second.value = fc.second.value * 2.0
+    third_run = Phonons(fc, **opts)
+    assert third_run.ifc_cache_key != second_run.ifc_cache_key
+    freq_after = np.asarray(third_run.frequency)
+    np.testing.assert_allclose(freq_after, freq_before * np.sqrt(2.0), rtol=1e-11, atol=1e-11)

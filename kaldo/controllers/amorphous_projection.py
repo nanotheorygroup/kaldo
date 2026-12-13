@@ -110,8 +110,10 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
         return gamma_mode_coords(value, n_atoms, n_translations, selection)
 
     entries(slice(0, 0))  # validates the shape even when there are no entries
-    # Account for int64 pair_keys + int64 argsort order before allocating either.
-    sort_bytes = 2 * 8 * n_entries
+    # Budget simultaneous peak during key extraction and stable argsort:
+    # pair_keys (int64) + order (int64) + timsort/mergesort scratch (int64) + batch coords.
+    batch_size = min(n_entries, _PAIR_BATCH_ENTRIES)
+    sort_bytes = 3 * 8 * n_entries + 3 * 8 * batch_size
     _check_pack_memory(sort_bytes, "COO pair sort")
     pair_keys = np.empty(n_entries, dtype=np.int64)
     for start in range(0, n_entries, _PAIR_BATCH_ENTRIES):
@@ -127,34 +129,48 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
         row_starts.append(start + offsets)
         previous = keys[-1]
     del pair_keys
+    n_pairs = sum(part.size for part in pair_ids)
+    # Budget live order + pair_ids + row_starts + raw_ptr + pair_i + j_ptr.
+    index_bytes = 8 * n_entries + 3 * 8 * n_pairs + 8 + 4 * n_pairs + 8 * (n_modes + 1)
+    _check_pack_memory(index_bytes, "COO pair index buffers")
     pair_ids = np.concatenate(pair_ids)
     raw_ptr = np.append(np.concatenate(row_starts), n_entries).astype(np.int64)
     pair_i = (pair_ids % n_modes).astype(np.int32)
     j_ptr = np.searchsorted(pair_ids, np.arange(n_modes + 1, dtype=np.int64) * n_modes).astype(np.int64)
     del pair_ids, row_starts
 
-    # Check peak memory while holding order + CSR output (int32 indices + float64 data).
-    csr_bytes = 8 * n_entries + 12 * n_entries + 4 * pair_i.size + 8 * (n_modes + 1)
-    _check_pack_memory(csr_bytes, "CSR storage")
+    base_live_bytes = order.nbytes + raw_ptr.nbytes + pair_i.nbytes + j_ptr.nbytes
+    retained_csr_bytes = 0
     chunks = []
     start = 0
     while start < pair_i.size:
         target = int(raw_ptr[start]) + _PAIR_CHUNK_ENTRIES
         stop = min(pair_i.size, max(start + 1, int(np.searchsorted(raw_ptr, target, side="right")) - 1))
         offset, end = int(raw_ptr[start]), int(raw_ptr[stop])
-        pointer_dtype = np.int32 if end - offset <= np.iinfo(np.int32).max else np.int64
-        indices = np.empty(end - offset, dtype=pointer_dtype)
-        data = np.empty(end - offset, dtype=np.float64)
+        chunk_nnz = end - offset
+        chunk_rows = stop - start
+        pointer_dtype = np.int32 if chunk_nnz <= np.iinfo(np.int32).max else np.int64
+        ptr_size = np.dtype(pointer_dtype).itemsize
+        gather_batch = min(chunk_nnz, _PAIR_BATCH_ENTRIES)
+        chunk_peak_bytes = (
+            (8 + ptr_size) * chunk_nnz
+            + ptr_size * (chunk_rows + 1)
+            + 4 * 8 * gather_batch
+        )
+        _check_pack_memory(base_live_bytes + retained_csr_bytes + chunk_peak_bytes, "CSR chunk storage")
+        indices = np.empty(chunk_nnz, dtype=pointer_dtype)
+        data = np.empty(chunk_nnz, dtype=np.float64)
         for position in range(offset, end, _PAIR_BATCH_ENTRIES):
             selection = order[position:min(position + _PAIR_BATCH_ENTRIES, end)]
             destination = slice(position - offset, position - offset + selection.size)
             indices[destination] = entries(selection)[2]
             data[destination] = value.data[selection]
         indptr = (raw_ptr[start:stop + 1] - offset).astype(pointer_dtype)
-        matrix = csr_matrix((data, indices, indptr), shape=(stop - start, n_modes), copy=False)
+        matrix = csr_matrix((data, indices, indptr), shape=(chunk_rows, n_modes), copy=False)
         matrix.sum_duplicates()
         if not np.all(np.isfinite(matrix.data)):
             raise ValueError("pair projection requires finite IFC3 after Gamma folding")
+        retained_csr_bytes += matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
         chunks.append((start, stop, matrix))
         start = stop
     return GammaPairCSR(n_modes, pair_i, j_ptr, tuple(chunks))
@@ -171,24 +187,46 @@ def _pack_dense(value: np.ndarray, n_atoms: int, n_translations: int) -> GammaPa
     n_modes = 3 * n_atoms
     rank8 = rank8_ifc3(value, n_atoms, n_translations)
     atoms_per_block = max(1, _PAIR_CHUNK_ENTRIES // max(1, 3 * n_modes * n_modes))
-    block_bytes = 8 * 3 * min(n_atoms, atoms_per_block) * n_modes * n_modes
-    _check_pack_memory(block_bytes, "dense partner block")
     pair_i, pair_j, chunks, n_pairs = [np.empty(0, np.int32)], [np.empty(0, np.int64)], [], 0
+    retained_bytes = 0
     for first in range(0, n_atoms, atoms_per_block):
+        n_block_atoms = min(atoms_per_block, n_atoms - first)
+        n_block_rows = 3 * n_block_atoms * n_modes
+        n_block_entries = n_block_rows * n_modes
+        # Folded block (float64) and contiguous transposed rows (float64) coexist during reshaping.
+        block_bytes = 8 * n_block_entries
+        _check_pack_memory(retained_bytes + 2 * block_bytes, "dense partner block")
         # (i, j-block, k) summed over both translations, then rows ordered (j, i) with k as the column.
-        block = rank8[:, :, :, first:first + atoms_per_block].sum(axis=(2, 5), dtype=np.float64)
+        block = rank8[:, :, :, first:first + n_block_atoms].sum(axis=(2, 5), dtype=np.float64)
         rows = block.reshape(n_modes, -1, n_modes).transpose(1, 0, 2).reshape(-1, n_modes)
+        del block
+        nnz = int(np.count_nonzero(rows))
+        csr_build_bytes = 12 * nnz + 4 * (n_block_rows + 1)
+        _check_pack_memory(retained_bytes + rows.nbytes + csr_build_bytes, "dense partner CSR")
         matrix = csr_matrix(rows)
+        del rows
         stored = np.flatnonzero(np.diff(matrix.indptr))
         if stored.size == 0:
             continue
-        matrix = matrix[stored]
+        if stored.size < n_block_rows:
+            mat_bytes = matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
+            filtered_bytes = matrix.data.nbytes + matrix.indices.nbytes + 4 * (stored.size + 1)
+            _check_pack_memory(retained_bytes + mat_bytes + filtered_bytes, "dense partner CSR slice")
+            matrix = matrix[stored]
         if not np.all(np.isfinite(matrix.data)):
             raise ValueError("pair projection requires finite IFC3 after Gamma folding")
-        pair_i.append((stored % n_modes).astype(np.int32))
-        pair_j.append(3 * first + stored // n_modes)
+        pair_i_part = (stored % n_modes).astype(np.int32)
+        pair_j_part = (3 * first + stored // n_modes).astype(np.int64)
+        retained_bytes += (
+            matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
+            + pair_i_part.nbytes + pair_j_part.nbytes
+        )
+        pair_i.append(pair_i_part)
+        pair_j.append(pair_j_part)
         chunks.append((n_pairs, n_pairs + stored.size, matrix))
         n_pairs += stored.size
+    final_bytes = retained_bytes + 4 * n_pairs + 8 * n_pairs + 8 * (n_modes + 1)
+    _check_pack_memory(final_bytes, "dense pair layout")
     j_ptr = np.searchsorted(np.concatenate(pair_j), np.arange(n_modes + 1)).astype(np.int64)
     return GammaPairCSR(n_modes, np.concatenate(pair_i), j_ptr, tuple(chunks))
 
@@ -288,9 +326,19 @@ def _plan_tiles(
     n_modes = omega.size
     if column_stop is None:
         column_stop = n_modes
-    w_col = omega[column_start:column_stop]
-    if w_col.size == 0:
+    # Ignore trailing nonfinite inactive entries if called directly without pre-cleaning.
+    finite_end = n_modes
+    while finite_end > 0 and not np.isfinite(omega[finite_end - 1]):
+        finite_end -= 1
+    omega_finite = omega[:finite_end]
+    col_stop = min(column_stop, finite_end)
+    if col_stop <= column_start:
         return np.empty((0, 7), dtype=np.int64)
+    w_col = omega_finite[column_start:col_stop]
+    col_phys = physical[column_start:col_stop]
+    if not np.any(col_phys):
+        return np.empty((0, 7), dtype=np.int64)
+    w_col_phys = w_col[col_phys]
     plans = []
     # Keep 32 rows at small/medium sizes and cap at _ROW_BLOCK for large cells.
     row_block = _ROW_BLOCK if n_modes <= _ROW_BLOCK else min(
@@ -298,23 +346,23 @@ def _plan_tiles(
     )
     padding = threshold * 1e-6 + 1e-12
     margin = threshold + padding
-    c_min = w_col[0] - margin
-    c_max = w_col[-1] + margin
+    c_min = w_col_phys[0] - margin
+    c_max = w_col_phys[-1] + margin
     for slot, initial in enumerate(modes):
         wi = omega[initial]
         for channel in (0, 1):
             if channel == 0:
-                r_lo = int(np.searchsorted(omega, wi - c_max, side="left"))
-                r_hi = int(np.searchsorted(omega, wi - c_min, side="right"))
+                r_lo = int(np.searchsorted(omega_finite, wi - c_max, side="left"))
+                r_hi = int(np.searchsorted(omega_finite, wi - c_min, side="right"))
             else:
-                r_lo = int(np.searchsorted(omega, c_min - wi, side="left"))
-                r_hi = int(np.searchsorted(omega, c_max - wi, side="right"))
+                r_lo = int(np.searchsorted(omega_finite, c_min - wi, side="left"))
+                r_hi = int(np.searchsorted(omega_finite, c_max - wi, side="right"))
             if r_hi <= r_lo:
                 continue
             r_phys = np.flatnonzero(physical[r_lo:r_hi]) + r_lo
             if r_phys.size == 0:
                 continue
-            targets = wi + (2 * channel - 1) * omega[r_phys]
+            targets = wi + (2 * channel - 1) * omega_finite[r_phys]
             lower = np.searchsorted(w_col, targets - margin, side="left") + column_start
             upper = np.searchsorted(w_col, targets + margin, side="right") + column_start
             keep = upper > lower
@@ -323,14 +371,24 @@ def _plan_tiles(
             rows = r_phys[keep]
             lo_k = lower[keep]
             hi_k = upper[keep]
-            for offset in range(0, rows.size, row_block):
-                end = min(offset + row_block, rows.size) - 1
+            # Bound the actual index span (row_stop - row_start <= row_block) so
+            # gaps in the physical mask cannot blow up Stage-3 tile scratch.
+            offset = 0
+            while offset < rows.size:
                 row_start = int(rows[offset])
+                end = offset
+                while (
+                    end + 1 < rows.size
+                    and end - offset + 1 < row_block
+                    and int(rows[end + 1]) - row_start + 1 <= row_block
+                ):
+                    end += 1
                 row_stop = int(rows[end]) + 1
                 tile_left = min(int(lo_k[offset]), int(lo_k[end]))
                 tile_right = max(int(hi_k[offset]), int(hi_k[end]))
                 if tile_right > tile_left:
                     plans.append((slot, int(initial), channel, row_start, row_stop, tile_left, tile_right))
+                offset = end + 1
     return np.asarray(plans, dtype=np.int64).reshape(-1, 7)
 
 
@@ -381,6 +439,9 @@ def _project(
     if not np.any(physical):
         return reduced
 
+    # Replace nonfinite inactive frequencies on a private copy so sorting and
+    # binary-search window bounds never see NaN or Inf.
+    omega = np.where(physical, omega, 0.0)
     # The tile planner needs ascending frequencies; permute the modes if they are not.
     order = np.argsort(omega, kind="stable")
     is_sorted = bool(np.all(order == np.arange(n_modes)))

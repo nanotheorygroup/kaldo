@@ -132,10 +132,25 @@ def _scipy_solve(a: np.ndarray, vectors: bool, driver: str) -> np.ndarray:
 
 
 def _workspace_bytes(n: int, vectors: bool, driver: str) -> int:
-    """Bytes the driver allocates beyond the matrix: LAPACK work arrays and, for ``evr``, its eigenvectors."""
+    """Bytes the driver allocates beyond the matrix: queried LAPACK work arrays and, for ``evr``, its eigenvectors."""
     if driver == "evd":
-        return 8 * (1 + 6 * n + 2 * n * n) + 8 * (3 + 5 * n) if vectors else 8 * (2 * n + 1) + 8
-    return 8 * (n * n + 26 * n) + 8 * (2 * n + 10 * n)
+        work = (1 + 6 * n + 2 * n * n) if vectors else (2 * n + 1)
+        iwork = (3 + 5 * n) if vectors else 1
+        if work <= _INT32_MAX:
+            lwork, liwork, info = lapack.dsyevd_lwork(n, compute_v=int(vectors), lower=0)
+            if info == 0:
+                work = max(work, int(lwork))
+                iwork = max(iwork, int(liwork))
+        return 8 * work + 4 * iwork
+    work = 26 * n
+    iwork = 10 * n
+    if n <= _INT32_MAX // 26:
+        lwork, liwork, info = lapack.dsyevr_lwork(n, lower=0)
+        if info == 0:
+            work = max(work, int(lwork))
+            iwork = max(iwork, int(liwork))
+    vec_bytes = 8 * n * n if vectors else 0
+    return vec_bytes + 8 * work + 4 * (2 * n + iwork)
 
 
 def _select_driver(n: int, vectors: bool, resident_bytes: int = 0) -> str:

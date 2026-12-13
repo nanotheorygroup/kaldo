@@ -321,3 +321,58 @@ def test_pack_memory_preflight_refuses_oversized_coo(monkeypatch):
     monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 16)
     with pytest.raises(MemoryError, match="COO pair sort"):
         pack_gamma_pairs(third)
+
+
+@pytest.mark.parametrize("shuffled", [False, True])
+def test_masked_nonfinite_frequency_does_not_drop_active_triplets(shuffled):
+    """A masked NaN/Inf frequency must match a masked zero frequency on every active mode."""
+    values = np.ones((3, 3, 3), dtype=np.float64)
+    layout = pack_gamma_pairs(_third(COO.from_numpy(values)))
+    eye = np.eye(3, dtype=np.float64)
+    physical = np.array([True, True, False])
+    population = np.array([2.0, 1.0, np.inf])
+    order = np.array([2, 0, 1]) if shuffled else np.arange(3)
+
+    ref = amorphous_projection._project(
+        layout, eye[:, order], np.array([1.0, 2.0, 0.0])[order], physical[order], 0.05, population[order], 1.0
+    )
+    for bad_inactive in (np.nan, np.inf, -np.inf):
+        actual = amorphous_projection._project(
+            layout,
+            eye[:, order],
+            np.array([1.0, 2.0, bad_inactive])[order],
+            physical[order],
+            0.05,
+            population[order],
+            1.0,
+        )
+        np.testing.assert_allclose(actual, ref, rtol=1e-13, atol=1e-13)
+        assert actual[np.nonzero(order == 1)[0][0], 0] > 4.0
+
+
+def test_pack_memory_guards_account_for_simultaneous_dense_and_coo_peak(monkeypatch):
+    """Dense and COO packing refuse allocations smaller than simultaneous live peak storage."""
+    dense_values = np.ones((6, 6, 6), dtype=np.float64)
+    dense_third = _third(dense_values)
+    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 1800)
+    with pytest.raises(MemoryError, match="allocation"):
+        pack_gamma_pairs(dense_third)
+
+    coo_values = np.ones((6, 6, 6), dtype=np.float64)
+    coo_third = _third(COO.from_numpy(coo_values))
+    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 4600)
+    with pytest.raises(MemoryError, match="allocation"):
+        pack_gamma_pairs(coo_third)
+
+
+def test_plan_tiles_bounds_row_span_across_physical_mask_gaps(monkeypatch):
+    """Gaps of masked modes must not cause a planned tile to span more than _ROW_BLOCK rows."""
+    monkeypatch.setattr(amorphous_projection, "_ROW_BLOCK", 4)
+    n = 30
+    omega = np.linspace(1.0, 1.05, n)
+    physical = np.zeros(n, dtype=bool)
+    physical[[0, 1, 20, 21, 29]] = True
+    tiles = amorphous_projection._plan_tiles(np.array([0]), omega, physical, threshold=2.0)
+    assert tiles.size > 0
+    row_spans = tiles[:, 4] - tiles[:, 3]
+    assert int(row_spans.max()) <= 4

@@ -118,19 +118,16 @@ def _ifc3_source_digest(source_value):
 
 
 def third_source_digest(third):
-    """Lazy identity-memoized content digest of ``third.value`` for folder cache keys.
+    """Compute a fresh content digest of ``third.value`` for folder cache keys.
 
-    Hashes the raw IFC3 buffers at most once per assigned array object and
-    refreshes automatically when ``third.value`` is replaced.
+    Does not memoize on ``third`` across separate calculations so in-place
+    mutations of ``third.value`` (for example editing ``third.value.data``) are
+    detected when a new calculation snapshots its cache identity.
     """
     source_value = getattr(third, "value", None)
     if source_value is None:
         return None
-    cached = getattr(third, "_ifc3_digest_cache", None)
-    if cached is None or cached[0] is not source_value:
-        cached = (source_value, _ifc3_source_digest(source_value))
-        third._ifc3_digest_cache = cached
-    return cached[1]
+    return _ifc3_source_digest(source_value)
 
 
 @dataclass(frozen=True)

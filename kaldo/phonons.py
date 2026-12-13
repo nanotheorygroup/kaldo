@@ -744,6 +744,11 @@ class Phonons(Storable):
             np.asarray(third_supercell, dtype="<i8").tobytes()
         ).hexdigest()
         self._third_topology_digest = third_topology_digest
+        # Per-calculation lazy snapshot of IFC3 content: computed at most once
+        # for a loaded ThirdOrder object within this Phonons instance, refreshed
+        # on object/array reassignment, and always rehashed for a fresh Phonons
+        # calculation so in-place edits between calculations cannot alias disk caches.
+        self._third_source_digest_cache = None
         self.supercell = np.array(self.forceconstants.supercell)
         self.n_k_points = int(np.prod(self.kpts))
         self.n_atoms = self.forceconstants.n_atoms
@@ -818,9 +823,14 @@ class Phonons(Storable):
         loaded_third = getattr(self.forceconstants, "_third", None)
         if loaded_third is not None:
             digests.append(loaded_third.translation_support.digest[:16])
-            third_digest = third_source_digest(loaded_third)
-            if third_digest is not None:
-                digests.append(third_digest)
+            source_value = getattr(loaded_third, "value", None)
+            if source_value is not None:
+                cached = getattr(self, "_third_source_digest_cache", None)
+                if cached is None or cached[0] is not loaded_third or cached[1] is not source_value:
+                    cached = (loaded_third, source_value, third_source_digest(loaded_third))
+                    self._third_source_digest_cache = cached
+                if cached[2] is not None:
+                    digests.append(cached[2])
         third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
         return (
             "req-"
