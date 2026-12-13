@@ -96,6 +96,21 @@ def test_cumulant_default_smearing_delegates_to_kaldo():
     )
 
 
+def test_adaptive_sigma_prefactor_pin():
+    """Unclamped value pins the 2π/√2 prefactor exactly.
+
+    radius 0.1, |v| = 1, default_sigma 0.2 gives a clamp window [0.05, 0.8],
+    so the main term (2π/√2) * 0.1 * 1.0 = 0.4442882938158366 passes through
+    unclamped and any prefactor drift fails this pin.
+    """
+    from kaldo.controllers.anharmonic import calculate_adaptive_sigma_tdep
+
+    velocity = np.array([[[1.0, 0.0, 0.0]]], dtype=np.float64)  # (1, 1, 3)
+    default_sigma = np.array([0.2], dtype=np.float64)
+    sigma = calculate_adaptive_sigma_tdep(0.1, velocity, default_sigma)
+    np.testing.assert_allclose(sigma[0, 0], 0.4442882938158366, rtol=0.0, atol=1e-15)
+
+
 def test_bz_cell_radius_matches_kaldo_canonical_primitive_form():
     """cumulant inline radius == kaldo calculate_bz_cell_radius.
 

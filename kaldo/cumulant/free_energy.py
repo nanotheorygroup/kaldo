@@ -483,21 +483,6 @@ def adaptive_sigma(radius_inv_ang, group_vel_alpha_nb, default_sigma_nb, scale=1
     return sig[0]  # strip leading q-axis
 
 
-def smearingparameter(scaled_rec_basis, group_vel_alpha_nb, default_sigma_nb, scale=1.0):
-    """
-    TDEP ``qp%smearingparameter`` from Fortran ``anharmonic_free_energy``.
-
-    Not used by F2. Shim on
-    :func:`kaldo.controllers.anharmonic.calculate_smearingparameter_tdep`.
-    """
-    from kaldo.controllers.anharmonic import calculate_smearingparameter_tdep
-    v = np.asarray(group_vel_alpha_nb).T[np.newaxis, ...]  # (1, n_b, 3)
-    sig = calculate_smearingparameter_tdep(
-        scaled_rec_basis=scaled_rec_basis, velocity=v,
-        default_sigma=default_sigma_nb, scale=scale,
-    )
-    return sig[0]
-
 def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
                   kmesh, T_K, sigma_THz=None, use_q_symmetry=False, atoms=None,
                   is_classic=False):
@@ -557,19 +542,26 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
     if not is_classic:
         if sigma_THz is None:
             t_sig = time.time()
-            if atoms is None:
-                raise ValueError(
-                    "adaptive sigma (sigma_THz=None) requires atoms= ASE Atoms "
-                    "so default_smearing / σ can be built on the IBZ"
-                )
-            from kaldo.phonons import _get_ir_kgrid_data
             from kaldo.controllers.anharmonic import calculate_bz_cell_radius
-            ir_mapping, _, ibz_indices, _ = _get_ir_kgrid_data(
-                atoms, kpts=list(kmesh), grid_type='C')
-            ibz_indices = np.asarray(ibz_indices, dtype=int)
+            if atoms is None:
+                # No primitive cell for the symmetry search: evaluate every
+                # full-grid q point directly. The σ values are unchanged
+                # (max-gap default smearing and the velocity norm are
+                # point-group invariant), at nq instead of n_IBZ velocity
+                # evaluations.
+                ir_mapping = None
+                ibz_indices = np.arange(nq, dtype=np.int64)
+            else:
+                if not use_q_symmetry:
+                    from kaldo.phonons import _get_ir_kgrid_data
+                    ir_mapping, _, ibz_indices, _ = _get_ir_kgrid_data(
+                        atoms, kpts=list(kmesh), grid_type='C')
+                # With use_q_symmetry the mapping from the q1 reduction above
+                # is reused unchanged.
+                ibz_indices = np.asarray(ibz_indices, dtype=np.int64)
             default_sigma_bands = compute_default_smearing(omegas[ibz_indices])
             radius = calculate_bz_cell_radius(np.linalg.inv(uc_cell), nq)
-            sigma_ibz = np.empty((len(ibz_indices), nb))
+            sigma_ibz = np.empty((len(ibz_indices), nb), dtype=np.float64)
             for ii, iq in enumerate(ibz_indices):
                 v = compute_group_velocity_analytic(
                     neighbors_pair, uc_positions, masses_kg,
@@ -578,13 +570,19 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
                 sigma_ibz[ii] = adaptive_sigma(
                     radius, v, default_sigma_bands,
                 )
-            # Broadcast IBZ σ to every full-grid q via its irreducible parent
-            # (ir_mapping[iq] is the full-grid index of the IBZ representative).
-            sigma_by_full = np.empty((nq, nb))
-            for ii, iq in enumerate(ibz_indices):
-                sigma_by_full[iq] = sigma_ibz[ii]
-            sigma_table = sigma_by_full[np.asarray(ir_mapping, dtype=int)]
-            logging.info(f"adaptive_sigma (IBZ): {time.time()-t_sig:.1f}s, "
+            if ir_mapping is None:
+                sigma_table = sigma_ibz
+                grid_label = f"full grid, {nq} qs"
+            else:
+                # Broadcast IBZ σ to every full-grid q via its irreducible
+                # parent (ir_mapping[iq] is the full-grid index of the IBZ
+                # representative).
+                sigma_by_full = np.empty((nq, nb), dtype=np.float64)
+                for ii, iq in enumerate(ibz_indices):
+                    sigma_by_full[iq] = sigma_ibz[ii]
+                sigma_table = sigma_by_full[np.asarray(ir_mapping, dtype=int)]
+                grid_label = f"IBZ, {len(ibz_indices)} of {nq} qs"
+            logging.info(f"adaptive_sigma ({grid_label}): {time.time()-t_sig:.1f}s, "
                   f"range {sigma_table.min():.2e}..{sigma_table.max():.2e} rad/s "
                   f"(~{sigma_table.min()/(2*np.pi*1e12):.3f}..{sigma_table.max()/(2*np.pi*1e12):.3f} THz)")
         else:
