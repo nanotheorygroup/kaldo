@@ -74,6 +74,40 @@ def test_F2_from_fc_matches_legacy_si():
         )
 
 
+@pytest.mark.skipif(not SI_TDEP_DIR.exists(), reason="si-tdep fixture missing")
+def test_F2_adaptive_sigma_without_atoms():
+    """F2_vectorized(sigma_THz=None) runs without atoms and matches the atoms run.
+
+    Without a primitive cell the σ table is built on the full grid instead of
+    the IBZ. Both routes evaluate the same σ values, so the observables agree
+    to reduction-order precision. Explicit symmetry reduction still needs the
+    cell and keeps raising.
+    """
+    import ase.io
+    from kaldo.cumulant import F2_vectorized, read_tdep_pair_fcs, read_tdep_ifc3, AMU
+
+    uc = ase.io.read(str(SI_TDEP_DIR / "infile.ucposcar"), format="vasp")
+    uc_pos = np.asarray(uc.get_positions())
+    uc_cell = np.asarray(uc.get_cell())
+    n_uc = len(uc)
+    masses_kg = np.full(n_uc, SI_MASS_AMU * AMU)
+
+    nbr = read_tdep_pair_fcs(str(SI_TDEP_DIR / "infile.forceconstant"), uc_pos, uc_cell)
+    trips = read_tdep_ifc3(str(SI_TDEP_DIR / "infile.forceconstant_thirdorder"), n_uc)
+    args = (nbr, trips, masses_kg, uc_pos, uc_cell, (2, 2, 2), 300.0)
+
+    r_atoms = F2_vectorized(*args, sigma_THz=None, use_q_symmetry=False, atoms=uc)
+    r_bare = F2_vectorized(*args, sigma_THz=None, use_q_symmetry=False, atoms=None)
+    for key in ("F2", "S2", "Cv2", "U2"):
+        np.testing.assert_allclose(
+            r_bare[key], r_atoms[key], rtol=1e-12,
+            err_msg=f"atoms=None route drifted from the atoms run on {key}",
+        )
+
+    with pytest.raises(ValueError, match="use_q_symmetry"):
+        F2_vectorized(*args, sigma_THz=None, use_q_symmetry=True, atoms=None)
+
+
 # ---------------------------------------------------------------------------
 # D.2: F1_from_fc == F1_vectorized — requires IFC4 file
 # ---------------------------------------------------------------------------
