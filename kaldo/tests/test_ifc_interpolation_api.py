@@ -9,9 +9,16 @@ from ase import Atoms
 from ase.build import bulk
 from ase.calculators.emt import EMT
 
+from kaldo.controllers import nac
 from kaldo.forceconstants import ForceConstants
 from kaldo.grid import SupercellGrid, TranslationSupport
-from kaldo.observables.harmonic_with_q import HarmonicWithQ, _resolve_nac_activation
+import kaldo.observables.harmonic_with_q as hwq_module
+from kaldo.observables.harmonic_with_q import (
+    HarmonicWithQ,
+    _HarmonicIFCInterpolation,
+    _resolve_nac_activation,
+    resolve_ifc_interpolation,
+)
 from kaldo.observables.secondorder import SecondOrder
 from kaldo.phonons import Phonons
 
@@ -171,7 +178,12 @@ def test_auto_preserves_literal_file_phases_on_a_wire():
     expected = unit_block * np.exp(
         2j * np.pi * folded_plan.support.translations @ q_point
     )[1:].sum()
-    np.testing.assert_allclose(folded_dynamical[0, 0], expected, rtol=1e-12)
+    np.testing.assert_allclose(
+        folded_dynamical[0, 0],
+        expected,
+        rtol=1e-12,
+        atol=1e-12 * abs(unit_block),
+    )
     assert abs(folded_dynamical[0, 0] - dynamical[0, 0]) > 0.1 * abs(unit_block)
 
 
@@ -270,8 +282,137 @@ def test_default_third_order_falls_back_to_periodic_for_a_wire(tmp_path, caplog)
     with caplog.at_level(_logging.WARNING):
         default = Phonons(**settings).bandwidth
     assert sum("Unhinted harmonic" in message for message in caplog.messages) == 1
-    assert sum("third-order" in message for message in caplog.messages) == 1
+    assert sum("Unhinted compact third-order" in message for message in caplog.messages) == 1
     periodic = Phonons(ifc_interpolation="periodic", **settings).bandwidth
     np.testing.assert_allclose(default, periodic)
     assert np.all(np.isfinite(default))
     assert fc.third.get_interpolation("auto").resolved_mode == "periodic"
+
+
+def test_resolve_ifc_interpolation_keyword_compatibility(cu_second):
+    """The harmonic_with_q re-export keeps its 2.3.0 ``second=...`` keyword."""
+    assert (
+        resolve_ifc_interpolation(second=cu_second, requested_mode="auto")
+        == "wigner-seitz"
+    )
+
+
+def test_direct_harmonic_plan_build_warns_once_on_partial_pbc(caplog):
+    """Direct _HarmonicIFCInterpolation.build also logs the fallback once."""
+    second = _wire_second(values=(0.0, 1.0, 1.0), pbc=(False, False, True))
+    with caplog.at_level(_logging.WARNING):
+        plan = _HarmonicIFCInterpolation.build(second, "auto")
+        _HarmonicIFCInterpolation.build(second, "auto")
+    assert plan.resolved_mode == "periodic"
+    assert sum("Unhinted harmonic" in message for message in caplog.messages) == 1
+
+
+def test_harmonic_np_bool_false_uses_nac_off_cache_and_spectrum(
+    tmp_path, monkeypatch
+):
+    """np.bool_(False) must stay in /nac_off and never load NAC-on spectra."""
+    monkeypatch.setattr(hwq_module, "MIN_N_MODES_TO_STORE", 0)
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/mgo",
+        supercell=[5, 5, 5],
+        only_second=True,
+        format="qe-d3q",
+    )
+    second = fc.second
+    second.folder = str(tmp_path / "second")
+    q_point = np.array([0.0, 0.0, 0.0])
+    cache_dir = str(tmp_path / "harmonic")
+
+    h_on = HarmonicWithQ(q_point, second, storage="numpy", folder=cache_dir)
+    h_py = HarmonicWithQ(
+        q_point, second, storage="numpy", folder=cache_dir, is_nac=False
+    )
+    h_np = HarmonicWithQ(
+        q_point,
+        second,
+        storage="numpy",
+        folder=cache_dir,
+        is_nac=np.bool_(False),
+    )
+
+    assert h_py._nac_requested is False
+    assert h_np._nac_requested is False
+    assert h_np._add_grid_components(cache_dir) == h_py._add_grid_components(
+        cache_dir
+    )
+    assert "/nac_off/" in h_np._add_grid_components(cache_dir)
+    assert h_np._add_grid_components(cache_dir) != h_on._add_grid_components(
+        cache_dir
+    )
+
+    # Warm the NAC-on disk cache first, then confirm np.bool_(False) stays off.
+    freq_on = h_on.frequency
+    freq_np = h_np.frequency
+    freq_cold_off = HarmonicWithQ(
+        q_point, second, storage="memory", is_nac=False
+    ).frequency
+    np.testing.assert_allclose(freq_np, freq_cold_off, rtol=1e-12, atol=1e-12)
+    assert np.max(np.abs(freq_on - freq_np)) > 0.1
+
+
+def test_all_nac_entry_points_reject_partial_pbc(tmp_path):
+    """Direct, warmed, and QE NAC entry points must all refuse partial PBC."""
+    import os
+
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/mgo",
+        supercell=[5, 5, 5],
+        only_second=True,
+        format="qe-d3q",
+    )
+    second = fc.second
+    second.folder = str(tmp_path / "mgo_second")
+    q_point = np.array([0.1, 0.0, 0.0])
+
+    # Warm 3D NAC runtime data and short-range property cache before flipping.
+    warmed_hwq = HarmonicWithQ(
+        q_point, second, storage="numpy", folder=str(tmp_path / "mgo_hwq")
+    )
+    static_data = warmed_hwq._nac_precomputed["static_data"]
+    mapping = warmed_hwq._nac_precomputed["mapping"]
+    _ = second.nac_short_range_force_constants
+
+    # Also plant a cached frequency file on disk for warmed_hwq to test lookup.
+    hwq_folder = warmed_hwq.get_folder_from_label("")
+    os.makedirs(hwq_folder, exist_ok=True)
+    np.save(
+        os.path.join(hwq_folder, "frequency.npy"),
+        np.zeros((1, second.n_modes), dtype=np.float64),
+    )
+
+    second.atoms.pbc = (False, False, True)
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        second.calculate_nac_short_range_force_constants()
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        _ = second.nac_short_range_force_constants
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        warmed_hwq._calculate_nac_dynamical_matrices_for_qs(
+            [q_point], _static_data=static_data, _mapping=mapping
+        )
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        nac.build_static_data(second)
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        nac.build_mapping(second)
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        warmed_hwq._load_property("frequency", hwq_folder, format="numpy")
+
+    # Generic (non-QE) polar SecondOrder with a pre-existing disk cache.
+    generic = _wire_second(values=(0.0, 1.0, 1.0), pbc=(False, False, True))
+    generic.folder = str(tmp_path / "generic_second")
+    generic.atoms.info["dielectric"] = np.eye(3)
+    generic.atoms.set_array("charges", np.ones((1, 3, 3)))
+    generic_folder = generic.get_folder_from_label("")
+    os.makedirs(generic_folder, exist_ok=True)
+    np.save(
+        os.path.join(generic_folder, "nac_short_range_force_constants.npy"),
+        np.zeros((1, 3, 3, 3), dtype=np.float64),
+    )
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        _ = generic.nac_short_range_force_constants
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        generic.calculate_nac_short_range_force_constants()

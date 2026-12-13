@@ -14,7 +14,10 @@ from kaldo.storable import lazy_property, Storable
 from kaldo.helpers.logger import log_size
 from kaldo.storable import FOLDER_NAME
 from kaldo.grid import QGrid
-from kaldo.observables.forceconstant import validate_ifc_interpolation
+from kaldo.observables.forceconstant import (
+    require_full_pbc_for_nac,
+    validate_ifc_interpolation,
+)
 from kaldo.observables.harmonic_with_q import (
     HarmonicWithQ,
     resolve_ifc_interpolation,
@@ -828,18 +831,26 @@ class Phonons(Storable):
         if loaded_third is not None:
             digests.append(loaded_third.translation_support.digest)
         third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
+        second = self.forceconstants.second
+        second_pbc = tuple(bool(p) for p in second.atoms.pbc)
+        if self.ifc_interpolation == "auto":
+            harmonic_live = (
+                "wigner-seitz"
+                if self.is_nac is not False and self._has_polar_data
+                else resolve_ifc_interpolation(second, "auto")
+            )
+        else:
+            harmonic_live = self.ifc_interpolation
         key = (
             "v4_req-"
             + self.ifc_interpolation
             + "_harm-"
-            + self.ifc_interpolation_resolved
+            + harmonic_live
             + "_third-"
             + str(third_hint or "source")
             + "_"
             + "_".join(digest[:16] for digest in digests)
         )
-        second = self.forceconstants.second
-        second_pbc = tuple(bool(p) for p in second.atoms.pbc)
         third_atoms = getattr(loaded_third, "atoms", None)
         # A lazily declared or minimally stubbed IFC3 object shares the
         # harmonic boundary conditions until it carries its own atoms.
@@ -853,14 +864,6 @@ class Phonons(Storable):
             return key
         # Partial periodicity changes how ``auto`` resolves on a live object,
         # so append the live boundary conditions and effective modes.
-        if self.ifc_interpolation == "auto":
-            harmonic_live = (
-                "wigner-seitz"
-                if self.is_nac is not False and self._has_polar_data
-                else resolve_ifc_interpolation(second, "auto")
-            )
-        else:
-            harmonic_live = self.ifc_interpolation
         if loaded_third is None:
             third_live = "lazy"
         elif self.ifc_interpolation != "auto":
@@ -1611,8 +1614,22 @@ class Phonons(Storable):
 
     def _load_property(self, property_name, folder, format='formatted'):
         """
-        Override to handle custom loading for sparse tensors.
+        Override to enforce periodicity guards before storage reuse and handle
+        custom loading for sparse tensors.
         """
+        second = self.forceconstants.second
+        if self.is_nac is True or (self.is_nac is None and self._has_polar_data):
+            require_full_pbc_for_nac(second.atoms)
+        else:
+            pbc = tuple(bool(p) for p in second.atoms.pbc)
+            harmonic_live = resolve_ifc_interpolation(second, self.ifc_interpolation)
+            if harmonic_live == "wigner-seitz" and not all(pbc):
+                raise NotImplementedError(
+                    "Wigner-Seitz IFC interpolation currently requires "
+                    "periodic boundary conditions in all three directions. "
+                    "Partial-periodic nanowires and slabs need an "
+                    "axis-restricted image search, which is not implemented."
+                )
         if property_name == '_sparse_phase_and_potential' and format == 'numpy':
             # Custom loading for sparse tensors from per-mu numpy arrays
             base_name = folder + '/' + property_name

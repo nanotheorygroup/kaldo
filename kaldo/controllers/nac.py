@@ -64,6 +64,7 @@ import spglib
 
 from kaldo.grid import QGrid, SupercellGrid
 from kaldo.interfaces.qe_io import Q2RHeader
+from kaldo.observables.forceconstant import require_full_pbc_for_nac
 
 # ---------------------------------------------------------------------------
 # Shared types and numerical conventions
@@ -1690,6 +1691,7 @@ def build_static_data(second, matrix=None):
     numerical fallbacks never select between the two physical representations.
     """
     atoms = second.atoms
+    require_full_pbc_for_nac(atoms)
     qe_header = getattr(second, "_qe_q2r_header", None)
     if qe_header is not None and qe_header.has_zstar:
         # Unlike the Gonze path below, a polar q2r body already contains
@@ -1836,6 +1838,7 @@ def build_mapping(second, matrix=None):
             "constants on a different Born-von-Karman lattice is not "
             "implemented."
         )
+    require_full_pbc_for_nac(second.atoms)
     return _build_supercell_matrix_mapping(
         second.atoms,
         matrix,

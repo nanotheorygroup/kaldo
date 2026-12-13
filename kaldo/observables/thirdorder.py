@@ -37,6 +37,7 @@ REPLICATED_ATOMS_FILE = 'replicated_atoms.xyz'
 THIRD_ORDER_FILE_SPARSE = 'third.npz'
 THIRD_ORDER_FILE = 'third.npy'
 
+
 def _ifc3_source_digest(source_value):
     """Content digest of the raw IFC3 tensor, for interpolation caching.
 

@@ -4,7 +4,7 @@ from functools import cached_property
 from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.forceconstant import (
     require_full_pbc_for_nac,
-    resolve_ifc_interpolation,
+    resolve_ifc_interpolation as _resolve_ifc_interpolation,
     validate_ifc_interpolation,
     warn_partial_pbc_fallback,
 )
@@ -52,9 +52,14 @@ def _ifc2_source_digest(source_value):
 
 
 # The shared source-aware resolution lives in
-# kaldo.observables.forceconstant.resolve_ifc_interpolation and is re-exported
-# here for import compatibility.
+# kaldo.observables.forceconstant.resolve_ifc_interpolation; keep a thin
+# wrapper here so 2.3.0 keyword calls using ``second=...`` continue to work.
 _validate_ifc_interpolation = validate_ifc_interpolation
+
+
+def resolve_ifc_interpolation(second, requested_mode):
+    """Resolve source-aware ``auto`` for an ordinary (NAC-off) IFC2 body."""
+    return _resolve_ifc_interpolation(second, requested_mode)
 
 
 def _geometry_digest(atoms):
@@ -94,6 +99,14 @@ class _HarmonicIFCInterpolation:
         support = second.translation_support
         if resolved is None:
             resolved = resolve_ifc_interpolation(second, requested_mode)
+        pbc = tuple(bool(p) for p in second.atoms.pbc)
+        if (
+            requested_mode == "auto"
+            and resolved == "periodic"
+            and not all(pbc)
+            and getattr(second, "ifc_interpolation_hint", None) is None
+        ):
+            warn_partial_pbc_fallback(second, pbc, "Unhinted harmonic")
         values = np.asarray(second.dynmat)[0]
         if values.shape[2] != support.size:
             raise ValueError(
@@ -441,8 +454,8 @@ class HarmonicWithQ(Observable, Storable):
             ifc_interpolation = "wigner-seitz"
         self.is_unfolding = bool(is_unfolding)
         self.ifc_interpolation = ifc_interpolation
-        self._nac_requested = is_nac
         self.is_nac = _resolve_nac_activation(self.atoms, is_nac)
+        self._nac_requested = None if is_nac is None else bool(is_nac)
         if self.is_nac and self.ifc_interpolation == "periodic":
             raise ValueError(
                 "ifc_interpolation='periodic' is incompatible with active NAC: "
@@ -520,6 +533,21 @@ class HarmonicWithQ(Observable, Storable):
             mask = "".join("1" if periodic else "0" for periodic in pbc)
             key += "_pbc-" + mask + "_" + resolved
         return key
+
+    def _load_property(self, property_name, folder, format='formatted'):
+        """Validate live periodicity constraints before reusing cached data."""
+        if self.is_nac:
+            require_full_pbc_for_nac(self.atoms)
+        else:
+            resolved, pbc = self._resolve_live_interpolation()
+            if resolved == "wigner-seitz" and not all(pbc):
+                raise NotImplementedError(
+                    "Wigner-Seitz IFC interpolation currently requires "
+                    "periodic boundary conditions in all three directions. "
+                    "Partial-periodic nanowires and slabs need an "
+                    "axis-restricted image search, which is not implemented."
+                )
+        return super()._load_property(property_name, folder, format)
 
     def _load_formatted_property(self, property_name, name):
         """Override formatted loading for HarmonicWithQ-specific properties"""
@@ -634,6 +662,7 @@ class HarmonicWithQ(Observable, Storable):
         _mapping=None,
     ):
         """Evaluate the common NAC controller for a batch of reduced q points."""
+        require_full_pbc_for_nac(self.atoms)
         static_data = (
             _static_data
             if _static_data is not None
@@ -820,9 +849,10 @@ class HarmonicWithQ(Observable, Storable):
     def _get_ifc_interpolation_plan(self):
         """Build the q-independent ordinary-IFC Fourier plan once.
 
-        The rule and its guards are resolved against the live ``atoms.pbc``
-        before any cache lookup, so a warmed plan can never bypass the
-        partial-periodicity checks after the boundary conditions change.
+        When an instance resolves a plan, the rule and its guards are checked
+        against the live ``atoms.pbc`` before looking up the shared cache on
+        ``second``, so a fresh calculation cannot reuse a warmed 3D plan across
+        a partial-periodicity change.
         """
         if self._ifc_interpolation_plan is None:
             resolved, pbc = self._resolve_live_interpolation()

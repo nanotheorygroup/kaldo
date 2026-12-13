@@ -102,7 +102,7 @@ each nonzero IFC block, kALDo finds the periodic copy that gives the shortest
 Cartesian separation for that atom pair. If symmetry produces several equally
 short images, kALDo distributes the block evenly among them.
 
-This makes the result independent of an arbitrary choice of unit-cell origin. Moving a crystal rigidly and wrapping its atoms back into the cell changes how interactions are labelled, but it must not change frequencies, linewidths, or thermal conductivity. Per-mode velocities inside a degenerate subspace depend on the eigenvector basis the solver returns and are compared only through basis-invariant quantities.
+This makes the result independent of an arbitrary choice of unit-cell origin. Moving a crystal rigidly and wrapping its atoms back into the cell changes how interactions are labelled, but it must not change frequencies, subspace-summed linewidths, or thermal conductivity. Per-mode velocities and individual linewidths inside a degenerate subspace depend on the eigenvector basis the solver returns and are compared only through basis-invariant quantities.
 
 This use of Wigner--Seitz is unrelated to the Wigner transport equation or to
 the coherence contribution to thermal conductivity.
@@ -144,7 +144,7 @@ boundary conditions in all three directions.
   Wigner--Seitz interpolation kernel. An explicit
   `ifc_interpolation="wigner-seitz"` request therefore raises an error.
 
-For compatibility with earlier kALDo releases, `ifc_interpolation="auto"` keeps running on systems that are not periodic in all three directions. Literal file translations are preserved for both the second and the third order. Unhinted compact IFCs fall back to the historical periodic representation, and kALDo logs that fallback once per source. Explicit `ifc_interpolation="wigner-seitz"` and active NAC require full three-dimensional periodicity and raise an error otherwise. The fallback lets existing workflows run, but it is not a validated shortest-image treatment for slabs, wires, or isolated systems. Treat transport derivatives from such models with care.
+For compatibility with earlier kALDo releases, `ifc_interpolation="auto"` keeps running on systems that are not periodic in all three directions. Literal file translations are preserved for both the second and the third order. Unhinted compact IFCs fall back to the historical periodic representation, and kALDo logs that fallback once per source. Wigner--Seitz source hints (such as QE q2r), explicit `ifc_interpolation="wigner-seitz"`, and active NAC require full three-dimensional periodicity and raise an error otherwise. The fallback lets existing workflows run, but it is not a validated shortest-image treatment for slabs, wires, or isolated systems. Treat transport derivatives from such models with care.
 
 The `is_nw=True` option changes the Gamma-point acoustic-mode mask; it does not
 provide axis-only IFC interpolation for a nanowire.
@@ -157,7 +157,7 @@ The `is_unfolding` argument remains available as a backward-compatible alias.
 - `is_unfolding=False` leaves the choice to `ifc_interpolation`.
 - `is_unfolding=True` together with `ifc_interpolation="periodic"` is contradictory and raises a `ValueError`.
 
-The kALDo 2.3.0 documentation already listed `ifc_interpolation`, but the 2.3.0 `Phonons` constructor silently ignored it, so those calculations ran with the default. Scripts that passed `ifc_interpolation` to `Phonons` now honor the requested mode.
+The kALDo 2.3.0 documentation already listed `ifc_interpolation`, but the 2.3.0 `Phonons` constructor silently ignored it and used the mode selected by `is_unfolding` (the default when `is_unfolding=False`). Scripts that passed `ifc_interpolation` to `Phonons` now honor the requested mode.
 
 ## Interpreting changed results
 

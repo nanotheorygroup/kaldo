@@ -348,6 +348,8 @@ def test_partial_pbc_cache_key_tracks_live_pbc_and_modes(tmp_path):
     assert phonons.ifc_cache_key.endswith("_pbc-110-110_live-periodic-lazy")
 
     forceconstants.atoms.pbc = (True, True, True)
+    fresh_3d = _phonons(_forceconstants(pbc=(True, True, True)), tmp_path / "fresh")
+    assert phonons.ifc_cache_key == fresh_3d.ifc_cache_key
     assert "_pbc-" not in phonons.ifc_cache_key
 
     forceconstants.atoms.pbc = (True, False, False)
@@ -370,3 +372,45 @@ def test_partial_pbc_cache_key_tracks_live_pbc_and_modes(tmp_path):
         )
     )
     assert phonons.ifc_cache_key.endswith("_pbc-100-100_live-periodic-file")
+
+
+def test_phonons_rejects_stored_nac_and_ws_caches_on_partial_pbc(tmp_path):
+    """A pre-populated disk cache must not bypass partial-PBC guards on Phonons."""
+    import os
+
+    polar_fc = _polar_forceconstants(pbc=(False, False, True))
+    polar_ph = Phonons(
+        forceconstants=polar_fc,
+        kpts=(1, 1, 1),
+        temperature=300,
+        storage="numpy",
+        folder=str(tmp_path / "polar"),
+    )
+    polar_folder = polar_ph.get_folder_from_label("")
+    os.makedirs(polar_folder, exist_ok=True)
+    np.save(
+        os.path.join(polar_folder, "frequency.npy"),
+        np.zeros((1, 3), dtype=np.float64),
+    )
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        _ = polar_ph.frequency
+
+    ws_fc = _forceconstants(pbc=(False, False, True))
+    ws_ph = Phonons(
+        forceconstants=ws_fc,
+        kpts=(1, 1, 1),
+        temperature=300,
+        storage="numpy",
+        folder=str(tmp_path / "ws"),
+        is_unfolding=True,
+    )
+    # Construction and metadata inspection stay valid; reading cached data fails.
+    assert ws_ph.ifc_interpolation == "wigner-seitz"
+    ws_folder = ws_ph.get_folder_from_label("")
+    os.makedirs(ws_folder, exist_ok=True)
+    np.save(
+        os.path.join(ws_folder, "frequency.npy"),
+        np.zeros((1, 3), dtype=np.float64),
+    )
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        _ = ws_ph.frequency
