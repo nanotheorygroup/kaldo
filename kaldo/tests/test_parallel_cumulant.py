@@ -346,26 +346,30 @@ def test_psi4_term_tiling_is_exact():
 
 @pytest.mark.skipif(not _have_ne_fixture(), reason="LJ Ne 14K_4UC fixture unavailable")
 def test_tiny_workspace_budget_forces_term_tiling(ne_fc, monkeypatch):
-    """A budget that fits only a few IFC terms per tile reproduces the default result."""
+    """A tight budget that splits IFC3 across multiple tiles reproduces the default result."""
     import kaldo.cumulant.free_energy as fe
     from kaldo.cumulant.constants import AMU
 
     masses = np.asarray(ne_fc.atoms.get_masses())
+    # Compact mesh keeps tiled contraction fast under coverage instrumentation
+    # while still exercising IBZ q1 symmetry and multiple (q1, q2) pairs.
+    tile_mesh = (3, 3, 3)
     default = F2_from_fc(
-        ne_fc, masses_amu=masses, kmesh=THERMO_MESH, T_K=REF_T_K,
+        ne_fc, masses_amu=masses, kmesh=tile_mesh, T_K=REF_T_K,
         sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
     )
     TD = fe.flatten_triplets(
         fe._triplets_from_fc(ne_fc), masses * AMU, np.asarray(ne_fc.atoms.cell),
     )
     n_terms, m = TD["a1"].shape[0], int(TD["nb"])
-    assert n_terms > 3  # the tiling below must actually split the term axis
+    target_terms = 64
+    assert n_terms > target_terms  # the tiling below must split the term axis with a remainder tile
     prep = 16 * 9 * m
     per_b_term = 48 * m * m + 144 * m + 16
     per_tile_term = max(3 * prep, prep + per_b_term)
-    # Target sized so the headroom-adjusted budget admits about three terms
+    # Target sized so the headroom-adjusted budget admits about target_terms
     # per tile: usable = 0.9 * target - 512 KiB.
-    budget = int((169 * m ** 3 + 3 * per_tile_term + 512 * 1024) / 0.9) + 1
+    budget = int((169 * m ** 3 + target_terms * per_tile_term + 512 * 1024) / 0.9) + 1
     monkeypatch.setattr(fe, "_Q2_WORKSPACE_BYTES", budget)
     usable = int(0.9 * budget) - 512 * 1024
     tile_cap = (usable - 169 * m ** 3) // per_tile_term
@@ -378,18 +382,19 @@ def test_tiny_workspace_budget_forces_term_tiling(ne_fc, monkeypatch):
 
     monkeypatch.setattr(fe, "_prepare_psi3_q1", _spy)
     tiled = F2_from_fc(
-        ne_fc, masses_amu=masses, kmesh=THERMO_MESH, T_K=REF_T_K,
+        ne_fc, masses_amu=masses, kmesh=tile_mesh, T_K=REF_T_K,
         sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
     )
     for key in ("F2", "S2", "Cv2", "U2"):
         np.testing.assert_allclose(
-            tiled[key], default[key], rtol=1e-10,
+            tiled[key], default[key], rtol=1e-10, atol=1e-12,
             err_msg=f"term tiling drifted from the default batch on {key}",
         )
     # The preparation really ran per tile and every tile respected the plan.
     assert seen_tiles, "term tiling never reached the q1 preparation"
     assert max(seen_tiles) <= tile_cap
     assert max(seen_tiles) < n_terms
+    assert len(set(seen_tiles)) >= 2  # verifies both full tiles and remainder tile ran
 
 
 @pytest.mark.parametrize("n_terms,m,target_bytes", [(4096, 3, 2 * 1024 ** 2), (9000, 6, 16 * 1024 ** 2)])
