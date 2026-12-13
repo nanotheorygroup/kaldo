@@ -8,26 +8,23 @@ float64 pair rows in bounded batches, without forming the folded dense cube
 or modifying the source.
 
 The contraction ``V[mu, row, col] = sum Phi[i,j,k] e[i,mu] e[j,row] e[k,col]``
-is done in three stages: ``k`` against blocks of column modes, ``i`` against
-blocks of initial modes (BLAS-3 per partner ``j``), and finally ``j`` against
-only the row/column tiles that enclose each energy window.
+is done in three pure NumPy/SciPy stages: ``k`` against blocks of column modes,
+``i`` against blocks of initial modes (BLAS-3 per partner ``j``), and finally
+``j`` against only the row/column tiles that enclose each energy window. BLAS
+thread count comes from the launch environment.
 """
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import numbers
 
-import numba
-from numba.extending import register_jitable
 import numpy as np
 from scipy.sparse import csr_matrix
 from sparse import COO
-from threadpoolctl import threadpool_limits
 
 from kaldo.controllers.anharmonic import _three_phonon_prefactor, population_delta
 from kaldo.controllers.dirac_kernel import _resolve_broadening_cutoff, gaussian_delta
 from kaldo.helpers.logger import get_logger
 from kaldo.observables.thirdorder import ThirdOrder, gamma_mode_coords, rank8_ifc3
-from kaldo.parallel import worker_count
 from kaldo.parallel.memory import allocation_bytes
 
 _logging = get_logger()
@@ -38,18 +35,9 @@ _MODE_BLOCK = 256
 _ROW_BLOCK = 128
 _SMALL_ROW_BLOCK = 32
 _STAGE1_COLUMNS = 128
-# Reduction jobs per mode block and column block are set by the tile table,
-# never by the worker count: about one job per _REDUCTION_JOB_AREA tile
-# potentials (amortizing per-job overhead), at most _REDUCTION_JOBS.
-_REDUCTION_JOBS = 256
-_REDUCTION_JOB_AREA = 1 << 16
 _WORKSPACE_FRACTION = 0.25
 _WORKSPACE_MULTIPLIER = 8
 _MIN_WORKSPACE_BYTES = 128 * 1024 ** 2
-
-# Reuse the ordinary arithmetic without coupling its owning modules to Numba.
-register_jitable(inline="always")(gaussian_delta)
-register_jitable(inline="always")(population_delta)
 
 
 @dataclass(frozen=True)
@@ -69,6 +57,28 @@ class GammaPairCSR:
     chunks: tuple[tuple[int, int, csr_matrix], ...]
 
 
+def _validate_width(sigma) -> float:
+    """Return the Gaussian width in THz as a finite positive real float."""
+    if isinstance(sigma, np.ndarray) and sigma.ndim == 0:
+        sigma = sigma.item()
+    if isinstance(sigma, (bool, np.bool_)) or not isinstance(sigma, numbers.Real):
+        raise ValueError(f"amorphous projection requires a finite positive real scalar third_bandwidth, got {sigma!r}")
+    width = float(sigma)
+    if not np.isfinite(width) or width <= 0:
+        raise ValueError(f"amorphous projection requires a finite positive scalar third_bandwidth, got {sigma!r}")
+    return width
+
+
+def _check_pack_memory(needed_bytes: int, description: str) -> None:
+    """Raise ``MemoryError`` before allocating packing arrays larger than the allocation."""
+    allocation = allocation_bytes()
+    if needed_bytes > allocation:
+        raise MemoryError(
+            f"amorphous pair packing ({description}) needs about {needed_bytes} bytes, "
+            f"more than the {allocation}-byte allocation (RAM or cgroup limit)"
+        )
+
+
 def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
     """Pack the Gamma-folded IFC3 of ``third`` into pair rows.
 
@@ -85,6 +95,8 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
     ValueError
         If the storage does not match the atoms and translation support, the
         sparse fill value is nonzero, or the Gamma tensor is not finite.
+    MemoryError
+        If the packing sort or CSR storage exceeds the memory allocation.
     """
     value = third.value if isinstance(third.value, COO) else np.asarray(third.value)
     if value.dtype.kind not in "biuf":
@@ -98,6 +110,9 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
         return gamma_mode_coords(value, n_atoms, n_translations, selection)
 
     entries(slice(0, 0))  # validates the shape even when there are no entries
+    # Account for int64 pair_keys + int64 argsort order before allocating either.
+    sort_bytes = 2 * 8 * n_entries
+    _check_pack_memory(sort_bytes, "COO pair sort")
     pair_keys = np.empty(n_entries, dtype=np.int64)
     for start in range(0, n_entries, _PAIR_BATCH_ENTRIES):
         central, partner_j, _ = entries(slice(start, start + _PAIR_BATCH_ENTRIES))
@@ -118,6 +133,9 @@ def pack_gamma_pairs(third: ThirdOrder) -> GammaPairCSR:
     j_ptr = np.searchsorted(pair_ids, np.arange(n_modes + 1, dtype=np.int64) * n_modes).astype(np.int64)
     del pair_ids, row_starts
 
+    # Check peak memory while holding order + CSR output (int32 indices + float64 data).
+    csr_bytes = 8 * n_entries + 12 * n_entries + 4 * pair_i.size + 8 * (n_modes + 1)
+    _check_pack_memory(csr_bytes, "CSR storage")
     chunks = []
     start = 0
     while start < pair_i.size:
@@ -152,7 +170,9 @@ def _pack_dense(value: np.ndarray, n_atoms: int, n_translations: int) -> GammaPa
     """
     n_modes = 3 * n_atoms
     rank8 = rank8_ifc3(value, n_atoms, n_translations)
-    atoms_per_block = max(1, _PAIR_CHUNK_ENTRIES // (3 * n_modes * n_modes))
+    atoms_per_block = max(1, _PAIR_CHUNK_ENTRIES // max(1, 3 * n_modes * n_modes))
+    block_bytes = 8 * 3 * min(n_atoms, atoms_per_block) * n_modes * n_modes
+    _check_pack_memory(block_bytes, "dense partner block")
     pair_i, pair_j, chunks, n_pairs = [np.empty(0, np.int32)], [np.empty(0, np.int64)], [], 0
     for first in range(0, n_atoms, atoms_per_block):
         # (i, j-block, k) summed over both translations, then rows ordered (j, i) with k as the column.
@@ -173,55 +193,59 @@ def _pack_dense(value: np.ndarray, n_atoms: int, n_translations: int) -> GammaPa
     return GammaPairCSR(n_modes, np.concatenate(pair_i), j_ptr, tuple(chunks))
 
 
-def project_scalar(third, eigenvectors, frequency, physical, sigma, population, hbar_factor, n_workers,
-                   broadening_cutoff):
-    """Return scalar ``(n,2)`` phase space and linewidth in THz.
+def project_scalar(third, eigenvectors, frequency, physical, sigma, population, hbar_factor, broadening_cutoff):
+    """Return scalar ``(n, 2)`` phase space and linewidth in THz.
 
     ``third`` holds IFC3 in eV/Angstrom^3 (``numpy.ndarray`` or zero-filled
     ``sparse.COO``) and is never modified. ``eigenvectors`` are the real
-    ``(n,n)`` mass-rescaled eigenvectors, ``frequency`` is ``(1,n)`` in THz,
-    ``physical`` the boolean mode mask, ``sigma`` the scalar Gaussian width in
-    THz, ``population`` the ``(n,)`` occupations, and ``hbar_factor`` the
-    package's classical hbar compensation. Inputs are converted to float64.
+    ``(n, n)`` mass-rescaled eigenvectors, ``frequency`` is ``(1, n)`` in THz,
+    ``physical`` the boolean mode mask, ``sigma`` the finite positive scalar
+    Gaussian width in THz, ``population`` the ``(n,)`` occupations, and
+    ``hbar_factor`` the package's classical hbar compensation. Inputs are
+    validated before packing and converted to float64.
     """
+    sigma = _validate_width(sigma)
+    _resolve_broadening_cutoff("gauss", broadening_cutoff)
     _logging.info("Projection started (amorphous pair-first)")
     return _project(
-        pack_gamma_pairs(third), eigenvectors, 2 * np.pi * np.asarray(frequency, dtype=np.float64), physical,
-        sigma, population, hbar_factor, n_workers, broadening_cutoff=broadening_cutoff,
+        pack_gamma_pairs(third),
+        eigenvectors,
+        2 * np.pi * np.asarray(frequency, dtype=np.float64),
+        physical,
+        sigma,
+        population,
+        hbar_factor,
+        broadening_cutoff=broadening_cutoff,
     )
 
 
-def _block_sizes(layout: GammaPairCSR, workers: int) -> tuple[int, int, int]:
-    """Choose column and mode blocks from the problem and the allocation; cap concurrent workers.
+def _block_sizes(layout: GammaPairCSR) -> tuple[int, int]:
+    """Choose column and mode blocks from the problem and the allocation budget.
 
-    Returns ``(columns, modes, concurrent)``. Block sizes decide how each mode's
-    sum is split, so they depend only on ``n``, the CSR size, and the allocation
-    budget (``allocation_bytes() * _WORKSPACE_FRACTION``, capped at
-    ``_WORKSPACE_MULTIPLIER`` times the input), never on ``workers`` or free
-    memory. ``concurrent <= workers`` threads then run as many as the
-    remaining budget holds, which changes timing but not the result.
+    Returns ``(columns, modes)``. Block sizes depend only on ``n``, the CSR
+    size, and the allocation budget (``allocation_bytes() * _WORKSPACE_FRACTION``,
+    capped at ``_WORKSPACE_MULTIPLIER`` times the input), never on free memory.
 
     Raises
     ------
     MemoryError
-        If one worker at one column and one mode exceeds the budget.
+        If even one column and one mode exceed the budget.
     """
     n_modes = layout.n_modes
     columns, modes = min(_COLUMN_BLOCK, n_modes), min(_MODE_BLOCK, n_modes)
     max_chunk = max((stop - start for start, stop, _ in layout.chunks), default=0)
     value_bytes = np.dtype(np.float64).itemsize
 
-    def shared_bytes(column_count: int, mode_count: int) -> int:
-        """Float64 eigenvectors, stage-one, and stage-two buffers shared by all workers."""
+    def workspace_bytes(column_count: int, mode_count: int) -> int:
+        """Float64 eigenvectors, transpose, stage-1/2 buffers, and stage-3 tile scratch."""
+        stage3_scratch = 4 * _ROW_BLOCK * column_count + n_modes * column_count
         return value_bytes * (
-            2 * n_modes * n_modes + layout.pair_i.size * column_count + mode_count * n_modes * column_count
-            + n_modes * (column_count + mode_count)
-        )
-
-    def worker_bytes(column_count: int, mode_count: int) -> int:
-        """Float64 scratch held by one running worker."""
-        return value_bytes * (
-            max_chunk * min(column_count, _STAGE1_COLUMNS) + n_modes * (mode_count + 16 * column_count)
+            2 * n_modes * n_modes
+            + layout.pair_i.size * column_count
+            + mode_count * n_modes * column_count
+            + n_modes * (min(column_count, _STAGE1_COLUMNS) + mode_count)
+            + max_chunk * min(column_count, _STAGE1_COLUMNS)
+            + stage3_scratch
         )
 
     input_bytes = n_modes * n_modes * value_bytes + sum(
@@ -230,35 +254,44 @@ def _block_sizes(layout: GammaPairCSR, workers: int) -> tuple[int, int, int]:
     allocation = allocation_bytes()
     budget = min(
         int(allocation * _WORKSPACE_FRACTION),
-        max(_MIN_WORKSPACE_BYTES, _WORKSPACE_MULTIPLIER * input_bytes, shared_bytes(1, 1) + worker_bytes(1, 1)),
+        max(_MIN_WORKSPACE_BYTES, _WORKSPACE_MULTIPLIER * input_bytes, workspace_bytes(1, 1)),
     )
-    while shared_bytes(columns, modes) + worker_bytes(columns, modes) > budget:
+    while workspace_bytes(columns, modes) > budget:
         if columns > 1:
             columns = max(1, columns // 2)
         elif modes > 1:
             modes = max(1, modes // 2)
         else:
             raise MemoryError(
-                f"pair-first projection needs {shared_bytes(1, 1) + worker_bytes(1, 1)} bytes of workspace; "
+                f"pair-first projection needs {workspace_bytes(1, 1)} bytes of workspace; "
                 f"budget {budget} bytes ({_WORKSPACE_FRACTION} of the {allocation}-byte allocation)"
             )
-    concurrent = min(workers, max(1, (budget - shared_bytes(columns, modes)) // worker_bytes(columns, modes)))
-    return columns, modes, int(concurrent)
+    return columns, modes
 
 
-def _plan_tiles(modes: np.ndarray, omega: np.ndarray, physical: np.ndarray, threshold: float) -> np.ndarray:
-    """Plan int64 ``(tiles,7)`` rows ``(slot, initial, channel, row_start, row_stop, column_start, column_stop)``.
+def _plan_tiles(
+    modes: np.ndarray,
+    omega: np.ndarray,
+    physical: np.ndarray,
+    threshold: float,
+    column_start: int = 0,
+    column_stop: int | None = None,
+) -> np.ndarray:
+    """Plan int64 ``(tiles, 7)`` rows ``(slot, initial, channel, row_start, row_stop, column_start, column_stop)``.
 
     ``modes`` holds the ``(block,)`` initial indices, ``omega`` the sorted
     ``(n,)`` angular frequencies in rad/ps, ``physical`` the boolean mask.
-    Columns conservatively enclose the window; the reducer applies the exact
-    strict selection, including degeneracies and holes in the mask.
+    When ``column_stop`` is given, tiles are clipped to ``[column_start,
+    column_stop)`` and empty tiles are omitted so tile memory stays bounded to
+    one mode block at a time.
     """
+    n_modes = omega.size
+    if column_stop is None:
+        column_stop = n_modes
     plans = []
-    # Small cells have narrow windows and mostly empty square output tiles.
-    # Retain the large-system cap; avoid padding most of a small mode space.
-    row_block = _ROW_BLOCK if omega.size <= _ROW_BLOCK else min(
-        _ROW_BLOCK, max(_SMALL_ROW_BLOCK, (omega.size // 256) * 16),
+    # Keep 32 rows at small/medium sizes and cap at _ROW_BLOCK for large cells.
+    row_block = _ROW_BLOCK if n_modes <= _ROW_BLOCK else min(
+        _ROW_BLOCK, max(_SMALL_ROW_BLOCK, (n_modes // 256) * 16),
     )
     padding = threshold * 1e-6 + 1e-12
     for slot, initial in enumerate(modes):
@@ -266,198 +299,154 @@ def _plan_tiles(modes: np.ndarray, omega: np.ndarray, physical: np.ndarray, thre
             targets = omega[initial] + (2 * channel - 1) * omega
             lower = np.searchsorted(omega, targets - threshold - padding, side="left")
             upper = np.searchsorted(omega, targets + threshold + padding, side="right")
-            rows = np.flatnonzero((upper > lower) & physical)
+            rows = np.flatnonzero((upper > lower) & (lower < column_stop) & (upper > column_start) & physical)
             for offset in range(0, rows.size, row_block):
                 row_start = rows[offset]
                 row_stop = rows[min(offset + row_block, rows.size) - 1] + 1
-                column_start = min(lower[row_start], lower[row_stop - 1])
-                column_stop = max(upper[row_start], upper[row_stop - 1])
-                plans.append((slot, initial, channel, row_start, row_stop, column_start, column_stop))
+                tile_left = max(column_start, min(int(lower[row_start]), int(lower[row_stop - 1])))
+                tile_right = min(column_stop, max(int(upper[row_start]), int(upper[row_stop - 1])))
+                if tile_right > tile_left:
+                    plans.append((slot, int(initial), channel, int(row_start), int(row_stop), tile_left, tile_right))
     return np.asarray(plans, dtype=np.int64).reshape(-1, 7)
 
 
-# cache=True keeps the compiled kernel on disk, so only the first process pays the JIT cost.
-@numba.njit(nogil=True, error_model="numpy", cache=True)
-def _reduce_tiles(tiles, eigenvectors_t, intermediate, column_offset, omega, physical, population,
-                  hbar_factor, threshold, sigma, scales):
-    """Reduce int64 ``(tiles,7)`` plans into block-local ``(block,2)`` sums.
-
-    ``eigenvectors_t`` is the C-contiguous ``(n,n)`` transpose of the
-    mass-rescaled eigenvectors and ``intermediate`` is ``(block,n,columns)``
-    after the ``k`` and ``i`` contractions. ``omega``, ``threshold`` and the
-    angular width ``sigma`` are in rad/ps; ``scales`` is
-    ``anharmonic._three_phonon_prefactor(omega)`` on physical modes. The
-    Gaussian and occupation factors use the same jitable arithmetic as the
-    established projector (channel 1 = absorption).
-    """
-    n_modes = eigenvectors_t.shape[0]
-    reduced = np.zeros((intermediate.shape[0], 2))
-    max_rows, max_columns = 1, 1
-    for tile in range(tiles.shape[0]):
-        max_rows = max(max_rows, tiles[tile, 4] - tiles[tile, 3])
-        max_columns = max(max_columns, tiles[tile, 6] - tiles[tile, 5])
-    right_buffer = np.empty(n_modes * max_columns)
-    potential_buffer = np.empty(max_rows * max_columns)
-    for tile in range(tiles.shape[0]):
-        slot, initial, channel, row_start, row_stop, column_start, column_stop = tiles[tile]
-        rows, columns = row_stop - row_start, column_stop - column_start
-        # BLAS needs a contiguous right operand: copy the (n, columns) slab once per tile.
-        right = right_buffer[:n_modes * columns].reshape((n_modes, columns))
-        right[:] = intermediate[slot, :, column_start - column_offset:column_stop - column_offset]
-        potential = potential_buffer[:rows * columns].reshape((rows, columns))
-        np.dot(eigenvectors_t[row_start:row_stop], right, potential)
-        phase_sum, gamma_sum = 0., 0.
-        for row in range(rows):
-            row_mode = row_start + row
-            if not physical[row_mode]:
-                continue
-            base = omega[initial] + (2 * channel - 1) * omega[row_mode]
-            for column in range(columns):
-                column_mode = column_start + column
-                difference = base - omega[column_mode]
-                if physical[column_mode] and abs(difference) < threshold:
-                    phase = gaussian_delta(difference, sigma)
-                    squared = potential[row, column] ** 2
-                    squared /= omega[row_mode] * omega[column_mode]
-                    squared *= scales[initial]
-                    occupation = population_delta(
-                        channel, population[row_mode], population[column_mode], population[initial], False,
-                    )
-                    phase_sum += phase * occupation
-                    gamma_sum += ((squared * hbar_factor) * phase) * occupation
-        reduced[slot, 0] += phase_sum
-        reduced[slot, 1] += gamma_sum
-    return reduced
-
-
 def _project(
-    layout: GammaPairCSR, eigenvectors: np.ndarray, omega: np.ndarray, physical: np.ndarray,
-    sigma: float, population: np.ndarray, hbar_factor: float = 1.0, n_workers: int | None = 1,
-    *, broadening_cutoff: float | None = None,
+    layout: GammaPairCSR,
+    eigenvectors: np.ndarray,
+    omega: np.ndarray,
+    physical: np.ndarray,
+    sigma: float,
+    population: np.ndarray,
+    hbar_factor: float = 1.0,
+    *,
+    broadening_cutoff: float | None = None,
 ) -> np.ndarray:
-    """Project Gamma IFC3 to ``(n,2)`` phase-space/THz.
+    """Project Gamma IFC3 to ``(n, 2)`` phase-space/THz in pure NumPy.
 
     ``layout`` owns IFC3 in eV/Angstrom^3. ``eigenvectors`` are the real
-    mass-rescaled ``(n,n)`` eigenvectors, ``omega`` the ``(n,)`` angular
+    mass-rescaled ``(n, n)`` eigenvectors, ``omega`` the ``(n,)`` angular
     frequencies in rad/ps (any order), ``physical`` the boolean ``(n,)`` mask,
-    ``sigma`` the Gaussian width in THz, and ``population`` the package's
+    ``sigma`` the finite positive Gaussian width in THz, and ``population`` the
     ``(n,)`` occupation, with its classical hbar compensation supplied
     separately. Triplets with ``|delta omega| >= broadening_cutoff * 2*pi*sigma``
     are excluded; ``None`` selects the Gaussian default of
-    ``dirac_kernel._DEFAULT_BROADENING_CUTOFFS``. A worker count of None honors
-    CPU affinity. BLAS thread limits are process-global contexts, so
-    concurrent projections can interfere with each other's limits.
+    ``dirac_kernel._DEFAULT_BROADENING_CUTOFFS``. Only strictly accepted
+    physical triplets enter the Gaussian, occupation, and frequency-division
+    arithmetic.
     """
     n_modes = layout.n_modes
-    if sigma is None or np.ndim(sigma) != 0:
-        raise ValueError("amorphous projection requires a scalar third_bandwidth")
-    sigma = float(sigma)
+    sigma = _validate_width(sigma)
     broadening_cutoff = _resolve_broadening_cutoff("gauss", broadening_cutoff)
-    workers = worker_count(n_workers)
     omega = np.asarray(omega, dtype=np.float64).reshape(-1)
     physical = np.asarray(physical, dtype=bool).reshape(-1)
     population = np.asarray(population, dtype=np.float64).reshape(-1)
     eigenvectors = np.asarray(eigenvectors, dtype=np.float64)
+    if (
+        omega.shape != (n_modes,)
+        or physical.shape != (n_modes,)
+        or population.shape != (n_modes,)
+        or eigenvectors.shape != (n_modes, n_modes)
+    ):
+        raise ValueError("amorphous projection inputs do not match the packed layout shape")
+    active_omega = omega[physical]
+    if not np.all(np.isfinite(active_omega)) or np.any(active_omega == 0):
+        raise ValueError("every physical mode requires a finite nonzero frequency")
+    if not np.all(np.isfinite(population[physical])):
+        raise ValueError("every physical mode requires a finite population")
     reduced = np.zeros((n_modes, 2), dtype=np.float64)
-    if sigma <= 0 or not np.any(physical):
+    if not np.any(physical):
         return reduced
 
     # The tile planner needs ascending frequencies; permute the modes if they are not.
     order = np.argsort(omega, kind="stable")
     is_sorted = bool(np.all(order == np.arange(n_modes)))
     if not is_sorted:
-        omega, physical, population, eigenvectors = omega[order], physical[order], population[order], \
-            eigenvectors[:, order]
+        omega = omega[order]
+        physical = physical[order]
+        population = population[order]
+        eigenvectors = eigenvectors[:, order]
 
-    column_block, mode_block, concurrent = _block_sizes(layout, workers)
-    if concurrent < workers:
-        _logging.info(
-            "Amorphous pair-first projection: %d of %d requested workers fit the workspace budget",
-            concurrent, workers,
-        )
-        workers = concurrent
+    column_block, mode_block = _block_sizes(layout)
     mode_indices = np.flatnonzero(physical)
     blocks = [mode_indices[start:start + mode_block] for start in range(0, mode_indices.size, mode_block)]
     # Same evaluation order as the established projector, so both select
     # identical triplets at the window boundary for any cutoff.
     threshold = broadening_cutoff * 2 * np.pi * sigma
     angular_sigma = 2 * np.pi * sigma
-    tables = [_plan_tiles(block, omega, physical, threshold) for block in blocks]
-    if any(table.size for table in tables):
-        eigenvectors = np.ascontiguousarray(eigenvectors)
-        eigenvectors_t = np.ascontiguousarray(eigenvectors.T)
-        omega = np.ascontiguousarray(omega)
-        population = np.ascontiguousarray(population)
-        physical = np.ascontiguousarray(physical)
-        scales = np.zeros(n_modes, dtype=np.float64)
-        scales[physical] = _three_phonon_prefactor(omega[physical])
-        contracted_buffer = np.empty(layout.pair_i.size * column_block, dtype=np.float64)
-        intermediate_buffer = np.empty(mode_block * n_modes * column_block, dtype=np.float64)
-        edges = np.linspace(0, n_modes, min(n_modes, workers * 4) + 1, dtype=int)
-        _logging.info(
-            "Amorphous pair-first projection: workers=%d, columns=%d, modes=%d", workers, column_block, mode_block,
-        )
-        with ThreadPoolExecutor(workers) as pool, threadpool_limits(1):
-            for column_start in range(0, n_modes, column_block):
-                column_stop = min(n_modes, column_start + column_block)
-                width = column_stop - column_start
-                contracted = contracted_buffer[:layout.pair_i.size * width].reshape(-1, width)
-                column_slices = [
-                    (offset, np.ascontiguousarray(eigenvectors[
-                        :, column_start + offset:min(column_stop, column_start + offset + _STAGE1_COLUMNS)
-                    ]))
-                    for offset in range(0, width, _STAGE1_COLUMNS)
-                ]
+    eigenvectors = np.ascontiguousarray(eigenvectors)
+    eigenvectors_t = np.ascontiguousarray(eigenvectors.T)
+    omega = np.ascontiguousarray(omega)
+    population = np.ascontiguousarray(population)
+    physical = np.ascontiguousarray(physical)
+    scales = np.zeros(n_modes, dtype=np.float64)
+    scales[physical] = _three_phonon_prefactor(omega[physical])
+    contracted_buffer = np.empty(layout.pair_i.size * column_block, dtype=np.float64)
+    intermediate_buffer = np.empty(mode_block * n_modes * column_block, dtype=np.float64)
+    _logging.info(
+        "Amorphous pair-first projection (NumPy): columns=%d, modes=%d",
+        column_block,
+        mode_block,
+    )
 
-                def contract_chunk(chunk):
-                    """Stage 1: contract owned CSR pair rows (index ``k``) with column modes."""
-                    start, stop, matrix = chunk
-                    for offset, columns in column_slices:
-                        contracted[start:stop, offset:offset + columns.shape[1]] = matrix @ columns
+    for column_start in range(0, n_modes, column_block):
+        column_stop = min(n_modes, column_start + column_block)
+        width = column_stop - column_start
+        # Stage 1: contract owned CSR pair rows (index k) with column modes.
+        contracted = contracted_buffer[:layout.pair_i.size * width].reshape(-1, width)
+        column_slices = [
+            (
+                offset,
+                np.ascontiguousarray(
+                    eigenvectors[:, column_start + offset:min(column_stop, column_start + offset + _STAGE1_COLUMNS)]
+                ),
+            )
+            for offset in range(0, width, _STAGE1_COLUMNS)
+        ]
+        for start, stop, matrix in layout.chunks:
+            for offset, columns in column_slices:
+                contracted[start:stop, offset:offset + columns.shape[1]] = matrix @ columns
 
-                list(pool.map(contract_chunk, layout.chunks))
-                for block, table in zip(blocks, tables):
-                    selected = (table[:, 5] < column_stop) & (table[:, 6] > column_start)
-                    tiles = table[selected].copy()
-                    if not tiles.size:
-                        continue
-                    np.maximum(tiles[:, 5], column_start, out=tiles[:, 5])
-                    np.minimum(tiles[:, 6], column_stop, out=tiles[:, 6])
-                    trim_start, trim_stop = int(tiles[:, 5].min()), int(tiles[:, 6].max())
-                    trim_width = trim_stop - trim_start
-                    intermediate = intermediate_buffer[:block.size * n_modes * trim_width].reshape(
-                        block.size, n_modes, trim_width
+        for block in blocks:
+            # Plan tiles one mode block at a time to keep tile-table memory bounded.
+            tiles = _plan_tiles(block, omega, physical, threshold, column_start, column_stop)
+            if not tiles.size:
+                continue
+            trim_start, trim_stop = int(tiles[:, 5].min()), int(tiles[:, 6].max())
+            trim_width = trim_stop - trim_start
+            intermediate = intermediate_buffer[:block.size * n_modes * trim_width].reshape(
+                block.size, n_modes, trim_width
+            )
+            initial_vectors = np.ascontiguousarray(eigenvectors[:, block])
+            # Stage 2: contract central index i into (block, j, columns).
+            for partner_j in range(n_modes):
+                start, stop = int(layout.j_ptr[partner_j]), int(layout.j_ptr[partner_j + 1])
+                if stop > start:
+                    np.matmul(
+                        initial_vectors[layout.pair_i[start:stop]].T,
+                        contracted[start:stop, trim_start - column_start:trim_stop - column_start],
+                        out=intermediate[:, partner_j, :],
                     )
-                    initial_vectors = np.ascontiguousarray(eigenvectors[:, block])
+                else:
+                    intermediate[:, partner_j, :] = 0.0
 
-                    def contract_partners(bounds):
-                        """Stage 2: contract central index ``i`` into ``(block, j, columns)``."""
-                        for partner_j in range(*bounds):
-                            start, stop = layout.j_ptr[partner_j:partner_j + 2]
-                            np.matmul(
-                                initial_vectors[layout.pair_i[start:stop]].T,
-                                contracted[start:stop, trim_start - column_start:trim_stop - column_start],
-                                out=intermediate[:, partner_j, :],
-                            )
-
-                    list(pool.map(contract_partners, zip(edges[:-1], edges[1:])))
-                    areas = np.cumsum((tiles[:, 4] - tiles[:, 3]) * (tiles[:, 6] - tiles[:, 5]))
-                    # A partition fixed by the tile table: each job's partial sums
-                    # are added in job order, so the result does not depend on the
-                    # worker count. Jobs hold about _REDUCTION_JOB_AREA potentials.
-                    jobs = int(np.clip(areas[-1] // _REDUCTION_JOB_AREA, 1, min(tiles.shape[0], _REDUCTION_JOBS)))
-                    cuts = np.unique(np.searchsorted(areas, np.linspace(0, areas[-1], jobs + 1)[1:-1]))
-
-                    def reduce_tiles(part):
-                        """Stage 3: contract ``j`` on window tiles and reduce them."""
-                        return _reduce_tiles(
-                            np.ascontiguousarray(part), eigenvectors_t, intermediate, trim_start, omega, physical,
-                            population, hbar_factor, threshold, angular_sigma, scales,
-                        )
-
-                    for partial in pool.map(reduce_tiles, np.split(tiles, cuts)):
-                        reduced[block] += partial
-                _logging.info("Amorphous pair-first projection: columns %d/%d", column_stop, n_modes)
+            # Stage 3: contract partner j on window tiles and reduce strictly accepted pairs.
+            for slot, initial, channel, r0, r1, c0, c1 in tiles:
+                base = omega[initial] + (2 * channel - 1) * omega[r0:r1]
+                diff = base[:, None] - omega[None, c0:c1]
+                mask = (np.abs(diff) < threshold) & physical[r0:r1, None] & physical[None, c0:c1]
+                if not mask.any():
+                    continue
+                ri, ci = np.nonzero(mask)
+                potential = eigenvectors_t[r0:r1] @ intermediate[slot, :, c0 - trim_start:c1 - trim_start]
+                phase = gaussian_delta(diff[ri, ci], angular_sigma)
+                occupation = population_delta(
+                    channel, population[r0 + ri], population[c0 + ci], population[initial], False
+                )
+                weight = phase * occupation
+                squared = (potential[ri, ci] ** 2) / (omega[r0 + ri] * omega[c0 + ci]) * scales[initial]
+                reduced[initial, 0] += weight.sum()
+                reduced[initial, 1] += ((squared * hbar_factor) * weight).sum()
+        _logging.info("Amorphous pair-first projection: columns %d/%d", column_stop, n_modes)
 
     if not is_sorted:
         reduced[order] = reduced.copy()

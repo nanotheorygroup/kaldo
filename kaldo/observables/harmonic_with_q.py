@@ -378,7 +378,6 @@ class HarmonicWithQ(Observable, Storable):
         is_nac=None,
         nac_bvk_supercell_matrix=None,
         nac_q_direction=(1, 0, 0),
-        n_workers=1,
         *kargs,
         **kwargs,
     ):
@@ -403,9 +402,6 @@ class HarmonicWithQ(Observable, Storable):
         ``nac_q_direction`` is a reduced reciprocal direction used only for
         the directional Gamma limit. ``nac_bvk_supercell_matrix`` identifies
         the force-constant BvK grid; it is not a request to remesh IFCs.
-
-        ``n_workers`` sets the CPU threads of the real amorphous Gamma
-        eigensolver; ``None`` uses the CPU affinity count.
         """
         super().__init__(folder=folder, *kargs, **kwargs)
         # Input arguments
@@ -475,7 +471,6 @@ class HarmonicWithQ(Observable, Storable):
                 self._resolve_nac_bvk_supercell_matrix()
             )
         self.is_nw = is_nw
-        self.n_workers = n_workers
         if (q_point == [0, 0, 0]).all():
             if self.is_nw:
                 self.physical_mode[0, :4] = False
@@ -978,8 +973,8 @@ class HarmonicWithQ(Observable, Storable):
         if eigensystem is not None:
             return eigensystem[0].copy() if only_eigenvals else eigensystem
         if only_eigenvals:
-            return amorphous_eigensystem.gamma_eigenvalues(self.second, self.n_workers)
-        eigensystem = amorphous_eigensystem.gamma_eigensystem(self.second, self.n_workers)
+            return amorphous_eigensystem.gamma_eigenvalues(self.second)
+        eigensystem = amorphous_eigensystem.gamma_eigensystem(self.second)
         share_gamma_eigensystem(self.second, eigensystem)
         return eigensystem
 

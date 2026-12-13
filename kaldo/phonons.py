@@ -525,21 +525,12 @@ class Phonons(Storable):
         partially periodic IFC interpolation is not currently implemented.
         Default: False
     n_workers : int, optional
-        Parallelism of the projection and eigensolver steps, with two
-        meanings. For crystals (and other per-q work) it is the number of
-        worker *processes*. For amorphous Gamma calculations it is the number
-        of *threads* of the real dense eigensolver and of the scalar
-        third-order projection, which run in this process. ``None`` uses the
-        CPUs available to this process (its affinity mask, e.g. a scheduler
-        allocation), via :func:`kaldo.parallel.worker_count`; 1 is serial.
-        Thread limits are set process-wide while those threaded steps run,
-        so two kALDo calculations must not run concurrently in one process.
-        Eigensolver rounding depends on the thread count, so results at
-        different ``n_workers`` agree to roundoff rather than bitwise. The
-        same script run again with the same ``n_workers``, LAPACK backend
-        (environment variable ``KALDO_GAMMA_LAPACK``) and memory allocation
-        repeats bitwise. See the amorphous documentation for the conditions
-        and for nearly degenerate modes.
+        Number of worker processes used for per-q crystal projection
+        calculations. ``1`` runs serially; ``None`` uses the CPUs available
+        to this process (its affinity mask) via
+        :func:`kaldo.parallel.worker_count`. The amorphous Gamma eigensolver
+        and scalar pair-first projection run in the calling process and use
+        the BLAS/LAPACK thread count set in the launch environment.
         Default: 1
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
@@ -943,7 +934,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             physical_mode[ik] = phonon.physical_mode
@@ -980,7 +970,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             frequency[ik] = phonon.frequency
@@ -1016,7 +1005,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             participation_ratio[ik] = phonon.participation_ratio
@@ -1052,7 +1040,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             velocity[ik] = phonon.velocity
@@ -1092,7 +1079,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             if eigensystem is None:
@@ -1136,7 +1122,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
             c_v[ik] = phonon.heat_capacity
         return c_v
@@ -1173,7 +1158,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             heat_capacity_2d[ik] = phonon.heat_capacity_2d
@@ -1214,7 +1198,6 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
-                n_workers=self.n_workers,
             )
 
             population[ik] = phonon.population
@@ -1870,7 +1853,7 @@ class Phonons(Storable):
                 self.forceconstants.third._check_finite()
                 return amorphous_projection.project_scalar(
                     self.forceconstants.third, self._rescaled_eigenvectors[0], self.frequency,
-                    self.physical_mode, self.third_bandwidth, population_flat, hbar_factor, self.n_workers,
+                    self.physical_mode, self.third_bandwidth, population_flat, hbar_factor,
                     self._broadening_cutoff,
                 )
         if sparse_projection is None:
