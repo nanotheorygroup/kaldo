@@ -373,3 +373,35 @@ def test_wigner_seitz_fc3_magnitude_is_invariant_to_wrapped_origin_shift():
         rtol=2e-14,
         atol=2e-14,
     )
+
+
+def test_auto_resolution_follows_pbc_on_a_live_object():
+    """Flipping atoms.pbc on the same ThirdOrder re-resolves the plan."""
+    grid = SupercellGrid(np.diag([2, 1, 1]))
+    support = TranslationSupport.periodic(grid)
+    shape = (1, 3, 2, 1, 3, 2, 1, 3)
+    third = _third(_single_entry(shape, 1, 1), support)
+
+    assert third.get_interpolation("auto").resolved_mode == "wigner-seitz"
+    third.atoms.pbc = (True, False, False)
+    assert third.get_interpolation("auto").resolved_mode == "periodic"
+    third.atoms.pbc = (True, True, True)
+    assert third.get_interpolation("auto").resolved_mode == "wigner-seitz"
+    third.atoms.pbc = (True, True, False)
+    assert third.get_interpolation("auto").resolved_mode == "periodic"
+    third.atoms.pbc = (False, False, False)
+    assert third.get_interpolation("auto").resolved_mode == "periodic"
+
+
+def test_explicit_wigner_seitz_rejects_partial_pbc_even_after_warming():
+    """A warmed all-periodic cache must not serve an explicit Wigner-Seitz
+    request once the object is no longer periodic in all three directions."""
+    grid = SupercellGrid(np.diag([2, 1, 1]))
+    support = TranslationSupport.periodic(grid)
+    shape = (1, 3, 2, 1, 3, 2, 1, 3)
+    third = _third(_single_entry(shape, 1, 1), support)
+
+    assert third.get_interpolation("wigner-seitz").resolved_mode == "wigner-seitz"
+    third.atoms.pbc = (True, False, False)
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        third.get_interpolation("wigner-seitz")

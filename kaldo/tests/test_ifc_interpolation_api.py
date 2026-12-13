@@ -91,3 +91,5 @@ def test_default_third_order_falls_back_to_periodic_for_a_wire(tmp_path):
     default = Phonons(**settings).bandwidth
     periodic = Phonons(_ifc_interpolation="periodic", **settings).bandwidth
     np.testing.assert_allclose(default, periodic)
+    assert np.all(np.isfinite(default))
+    assert fc.third.get_interpolation("auto").resolved_mode == "periodic"

@@ -111,14 +111,9 @@ such a request.
 
 ### Interpolation choice
 
-For normal calculations, keep `is_unfolding` at its default value, `False`.
-kALDo then chooses the interpolation that matches the force-constant source.
-When NAC is active, kALDo automatically uses the interpolation needed to
-combine the short-range force constants with the long-range dipole term.
+For normal calculations, keep `is_unfolding` at its default value, `False`. kALDo then chooses the interpolation that matches the force-constant source. When NAC is active, kALDo automatically uses the interpolation needed to combine the short-range force constants with the long-range dipole term.
 
-kALDo rejects the historical direct-periodic diagnostic when NAC is active. See
-[Choosing IFC interpolation](https://github.com/nanotheorygroup/kaldo/blob/main/docs/docsource/ifc_interpolation.md)
-for guidance.
+kALDo rejects the historical direct-periodic diagnostic when NAC is active. See [Choosing IFC interpolation](https://github.com/nanotheorygroup/kaldo/blob/main/docs/docsource/ifc_interpolation.md) for guidance.
 
 ## Input conventions and provenance
 

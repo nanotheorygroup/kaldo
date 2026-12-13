@@ -469,8 +469,12 @@ class Phonons(Storable):
         translations for TDEP and for ShengBTE third order, and the native
         gauge for QE d3q third order. True applies pair-dependent Wigner--Seitz
         images to every source and requires periodic boundary conditions in
-        all three directions. For systems that are not fully periodic, False
-        keeps the historical periodic representation.
+        all three directions. With partial or no periodicity, unhinted
+        harmonic IFCs with NAC off use the historical periodic representation,
+        including folding literal translations. For IFC3, only unhinted
+        compact data fall back to that representation. Literal IFC3
+        translations and native gauge hints are preserved. Active NAC follows
+        its own long-range treatment.
         Despite the name, it does not unfold a phonon band structure.
         Default: False
     is_nac : bool or None, optional

@@ -157,14 +157,18 @@ class ThirdOrder(ForceConstant):
         ``auto`` preserves literal file-provided translations, honors an
         interface's explicit native-gauge hint (for example d3q's unrecentered
         cell indices), and otherwise selects pair-dependent Wigner--Seitz
-        interpolation.  ``periodic`` and ``wigner-seitz`` are explicit user
+        interpolation. Only this last, unhinted compact case falls back to the
+        periodic representation when the system is not periodic along all
+        three directions; literal file translations and native hints are kept.
+        ``periodic`` and ``wigner-seitz`` are explicit user
         overrides: both first fold every source translation into its exact
         supercell quotient class.  The latter then distributes each ``(i,j)``
         and ``(i,k)`` pair independently over all tied shortest images, with
         the Cartesian-product weight.
 
-        Sparse input remains sparse throughout compilation.  The returned
-        object is cached per requested mode and source identity.
+        Sparse input remains sparse throughout compilation.  Plans are
+        cached by resolved mode, boundary conditions and source identity.
+        Wigner-Seitz plans also depend on cell and positions.
         """
         if mode not in _IFC_INTERPOLATION_MODES:
             raise ValueError(
@@ -177,7 +181,31 @@ class ThirdOrder(ForceConstant):
             raise ValueError("third-order IFC value is not available")
         value = _rank8_ifc3(source_value, len(self.atoms), support.size)
 
-        cache_key = (mode, _ifc3_source_digest(source_value), support.digest)
+        # Resolve the effective rule before any cache lookup: the resolution
+        # depends on atoms.pbc, which can change on a live object.
+        hint = getattr(self, "ifc_interpolation_hint", None)
+        pbc = tuple(bool(p) for p in self.atoms.pbc)
+        if mode == "auto" and support.provenance == "file":
+            resolved = "file"
+        else:
+            # Like second order: Wigner-Seitz images need all three directions periodic.
+            default = "wigner-seitz" if all(pbc) else "periodic"
+            resolved = (hint or default) if mode == "auto" else mode
+        if resolved == "wigner-seitz" and not all(pbc):
+            raise NotImplementedError(
+                "Wigner-Seitz IFC interpolation currently requires periodic "
+                "boundary conditions in all three directions. Partial-periodic "
+                "nanowires and slabs need an axis-restricted image search, which "
+                "is not implemented."
+            )
+
+        cache_key = (resolved, pbc, _ifc3_source_digest(source_value), support.digest)
+        if resolved == "wigner-seitz":
+            # Wigner-Seitz images depend on the geometry, not only the tensor.
+            geometry = hashlib.sha256()
+            geometry.update(np.ascontiguousarray(self.atoms.positions, dtype=float).tobytes())
+            geometry.update(np.ascontiguousarray(np.asarray(self.atoms.cell), dtype=float).tobytes())
+            cache_key = cache_key + (geometry.hexdigest()[:16],)
         cache = getattr(self, "_interpolation_cache", None)
         if cache is None:
             cache = {}
@@ -185,13 +213,9 @@ class ThirdOrder(ForceConstant):
         if cache_key in cache:
             return cache[cache_key]
 
-        hint = getattr(self, "ifc_interpolation_hint", None)
-        if mode == "auto" and support.provenance == "file":
+        if resolved == "file":
             result = _ThirdOrderIFCInterpolation(value, support, "file")
         else:
-            # Like second order: Wigner-Seitz images need all three directions periodic.
-            default = "wigner-seitz" if np.all(self.atoms.pbc) else "periodic"
-            resolved = (hint or default) if mode == "auto" else mode
             if support.provenance == "file" and mode != "auto":
                 logging.warning(
                     "%r interpolation folds %d file-provided IFC3 "
