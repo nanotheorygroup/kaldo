@@ -163,8 +163,9 @@ def _select_driver(n: int, vectors: bool, resident_bytes: int = 0) -> str:
     needed = resident_bytes + _workspace_bytes(n, vectors, driver)
     if needed > allocation:
         raise MemoryError(
-            f"Amorphous Gamma eigensolver: dsy{driver} for n={n} needs about {needed} bytes including {resident_bytes} "
-            f"resident bytes, more than the {allocation}-byte allocation (RAM or cgroup limit)"
+            f"Amorphous Gamma eigensolver: dsy{driver} for n={n} needs about {needed} bytes "
+            f"including {resident_bytes} resident bytes, more than the {allocation}-byte allocation "
+            "(RAM or cgroup limit)"
         )
     if needed > budget:
         _logging.warning(

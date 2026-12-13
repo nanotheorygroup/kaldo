@@ -239,13 +239,13 @@ def test_tile_plan_covers_exactly_the_energy_window(n_modes):
             np.testing.assert_array_equal(seen, expected)
 
 
-@pytest.mark.parametrize("workers", [1, 2])
 @pytest.mark.parametrize("shuffled", [False, True])
-def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
+def test_pair_first_matches_dense_reference(monkeypatch, shuffled):
     """Tiny blocks force partial tiles and split column/mode blocks; frequencies are degenerate and masked.
 
     With ``shuffled`` the modes are passed out of frequency order and must be
-    returned in the order given.
+    returned in the order given. Includes a masked zero-frequency mode with
+    infinite population to verify strict pair filtering avoids 0 * inf = NaN.
     """
     for name, value in (("_COLUMN_BLOCK", 4), ("_MODE_BLOCK", 2), ("_ROW_BLOCK", 2), ("_STAGE1_COLUMNS", 3)):
         monkeypatch.setattr(amorphous_projection, name, value)
@@ -266,21 +266,58 @@ def test_pair_first_matches_dense_reference(monkeypatch, workers, shuffled):
     actual = amorphous_projection._project(
         pack_gamma_pairs(_third(COO.from_numpy(values))), phonons._rescaled_eigenvectors[0][:, order],
         2 * np.pi * phonons.frequency[0][order], phonons.physical_mode[0][order], phonons.third_bandwidth,
-        population[order], 1.0, workers,
+        population[order], 1.0,
     )
 
     assert isinstance(actual, np.ndarray)
+    assert np.all(np.isfinite(actual))
     np.testing.assert_allclose(actual[:, 0], expected[order, 0], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(actual[:, 1], expected[order, 1], rtol=1e-12, atol=1e-13)
 
 
-def test_workspace_budget_shrinks_blocks_independently_of_workers(monkeypatch):
-    """Blocks (hence summation order) follow the budget, not the worker count; an impossible budget raises."""
+def test_workspace_budget_shrinks_blocks_and_refuses_impossible(monkeypatch):
+    """Blocks follow the allocation budget; an impossible budget raises."""
     layout = SimpleNamespace(n_modes=9, pair_i=np.arange(60), chunks=())
-    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 20000)
-    columns, modes, concurrent = amorphous_projection._block_sizes(layout, 1)
-    assert columns < 9 and modes <= 9 and concurrent == 1
-    assert amorphous_projection._block_sizes(layout, 64)[:2] == (columns, modes)
+    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 40000)
+    columns, modes = amorphous_projection._block_sizes(layout)
+    assert 1 <= columns < 9 and 1 <= modes <= 9
     monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 1)
     with pytest.raises(MemoryError, match="allocation"):
-        amorphous_projection._block_sizes(layout, 1)
+        amorphous_projection._block_sizes(layout)
+
+
+@pytest.mark.parametrize("bad_sigma", [None, True, np.bool_(True), 0.0, -0.1, np.nan, np.inf, [0.1], "0.1"])
+def test_invalid_width_raises_before_packing(monkeypatch, bad_sigma):
+    """Scalar width validation runs before any COO/CSR packing."""
+    called = []
+    monkeypatch.setattr(amorphous_projection, "pack_gamma_pairs", lambda *a, **k: called.append(1))
+    with pytest.raises(ValueError, match="third_bandwidth"):
+        amorphous_projection.project_scalar(
+            None, np.eye(3), np.ones((1, 3)), np.ones((1, 3), dtype=bool), bad_sigma, np.ones(3), 1.0, None
+        )
+    assert not called
+
+
+def test_active_zero_or_nonfinite_inputs_raise():
+    """Active (physical) modes must have finite nonzero frequencies and finite populations."""
+    values = np.zeros((3, 3, 3), dtype=np.float64)
+    layout = pack_gamma_pairs(_third(COO.from_numpy(values)))
+    eye = np.eye(3, dtype=np.float64)
+    physical = np.ones(3, dtype=bool)
+    for bad_omega in ([0.0, 1.0, 2.0], [np.nan, 1.0, 2.0], [np.inf, 1.0, 2.0]):
+        with pytest.raises(ValueError, match="finite nonzero frequency"):
+            amorphous_projection._project(layout, eye, np.array(bad_omega), physical, 0.1, np.ones(3), 1.0)
+    for bad_pop in ([np.nan, 1.0, 1.0], [np.inf, 1.0, 1.0]):
+        with pytest.raises(ValueError, match="finite population"):
+            amorphous_projection._project(
+                layout, eye, np.array([1.0, 2.0, 3.0]), physical, 0.1, np.array(bad_pop), 1.0
+            )
+
+
+def test_pack_memory_preflight_refuses_oversized_coo(monkeypatch):
+    """Oversized COO sort raises MemoryError before allocating sort buffers."""
+    values = np.ones((3, 3, 3), dtype=np.float64)
+    third = _third(COO.from_numpy(values))
+    monkeypatch.setattr(amorphous_projection, "allocation_bytes", lambda: 16)
+    with pytest.raises(MemoryError, match="COO pair sort"):
+        pack_gamma_pairs(third)

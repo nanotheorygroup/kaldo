@@ -65,7 +65,7 @@ def test_assembly_matches_legacy_fourier_matrix(forceconstants, reference):
     legacy = np.asarray(_harmonic(forceconstants)._dynmat_fourier)
     n = legacy.shape[0]
     assembled = np.empty((n, n))
-    amorphous_eigensystem._assemble(forceconstants.second, assembled, 2)
+    amorphous_eigensystem._assemble(forceconstants.second, assembled)
     # Only Wigner--Seitz tie weights (summing to one) separate the two.
     np.testing.assert_allclose(assembled, legacy, rtol=1e-14, atol=1e-11)
 
@@ -102,27 +102,26 @@ def test_assembly_reads_any_source_layout(layout, translations):
     second = _synthetic_second(layout, translations)
     n = 3 * second.value.shape[1]
     assembled = np.empty((n, n))
-    amorphous_eigensystem._assemble(second, assembled, 2)
+    amorphous_eigensystem._assemble(second, assembled)
     np.testing.assert_allclose(assembled, _reference_dynamical_matrix(second), rtol=1e-13, atol=1e-11)
     contiguous = SimpleNamespace(value=np.ascontiguousarray(second.value), atoms=second.atoms)
     expected = np.empty((n, n))
-    amorphous_eigensystem._assemble(contiguous, expected, 1)
+    amorphous_eigensystem._assemble(contiguous, expected)
     np.testing.assert_array_equal(assembled, expected)
 
 
 @pytest.mark.parametrize("driver", ["evd", "evr"])
-@pytest.mark.parametrize("n_workers", [1, 3, None])
-def test_drivers_return_column_eigenvectors(forceconstants, reference, monkeypatch, driver, n_workers):
+def test_drivers_return_column_eigenvectors(forceconstants, reference, monkeypatch, driver):
     monkeypatch.setattr(
         amorphous_eigensystem, "_select_driver",
-        lambda n, vectors, lp64, resident_bytes=0: driver if vectors else "evd",
+        lambda n, vectors, resident_bytes=0: driver if vectors else "evd",
     )
-    eigensystem = amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=n_workers)
+    eigensystem = amorphous_eigensystem.gamma_eigensystem(forceconstants.second)
     _assert_eigensystem(eigensystem, *reference)
 
 
 def test_eigenvalues_only(forceconstants, reference):
-    eigenvalues = amorphous_eigensystem.gamma_eigenvalues(forceconstants.second, n_workers=2)
+    eigenvalues = amorphous_eigensystem.gamma_eigenvalues(forceconstants.second)
     np.testing.assert_allclose(eigenvalues, reference[1], rtol=0, atol=_EIGENVALUE_ATOL)
 
 
@@ -135,7 +134,7 @@ def test_only_c_lower_triangle_is_read(forceconstants, reference):
         flat = second.value.reshape(n, n)
         upper = np.triu_indices(n, 1)
         flat[upper] += np.random.default_rng(0).normal(scale=1.0, size=upper[0].size)
-        eigensystem = amorphous_eigensystem.gamma_eigensystem(second, n_workers=2)
+        eigensystem = amorphous_eigensystem.gamma_eigensystem(second)
     finally:
         second.value[...] = original
     _assert_eigensystem(eigensystem, *reference)
@@ -147,16 +146,15 @@ def test_driver_selection_bounds_workspace_by_the_allocation(monkeypatch):
     monkeypatch.setattr(amorphous_eigensystem, "allocation_bytes", lambda: allocation[0])
     n = 1000
     allocation[0] = 3 * 8 * n * n
-    assert amorphous_eigensystem._select_driver(n, True, lp64=False) == "evd"
-    assert amorphous_eigensystem._select_driver(n, True, lp64=False, resident_bytes=8 * n * n) == "evr"
+    assert amorphous_eigensystem._select_driver(n, True) == "evd"
+    assert amorphous_eigensystem._select_driver(n, True, resident_bytes=8 * n * n) == "evr"
     allocation[0] = 10 * n * n
-    assert amorphous_eigensystem._select_driver(n, True, lp64=False) == "evr"
-    assert amorphous_eigensystem._select_driver(n, False, lp64=False) == "evd"
-    # The LP64 dsyevd workspace 1+6n+2n^2 overflows int32 above n=32766.
+    assert amorphous_eigensystem._select_driver(n, True) == "evr"
+    assert amorphous_eigensystem._select_driver(n, False) == "evd"
+    # SciPy's LP64 dsyevd workspace 1+6n+2n^2 overflows int32 above n=32766.
     allocation[0] = 1 << 60
-    assert amorphous_eigensystem._select_driver(32766, True, lp64=True) == "evd"
-    assert amorphous_eigensystem._select_driver(32767, True, lp64=True) == "evr"
-    assert amorphous_eigensystem._select_driver(32767, True, lp64=False) == "evd"
+    assert amorphous_eigensystem._select_driver(32766, True) == "evd"
+    assert amorphous_eigensystem._select_driver(32767, True) == "evr"
 
 
 def test_driver_selection_warns_above_budget_and_refuses_above_allocation(monkeypatch, caplog):
@@ -164,16 +162,15 @@ def test_driver_selection_warns_above_budget_and_refuses_above_allocation(monkey
     n = 1000
     evr = amorphous_eigensystem._workspace_bytes(n, True, "evr")
     monkeypatch.setattr(amorphous_eigensystem, "allocation_bytes", lambda: evr)
-    assert amorphous_eigensystem._select_driver(n, True, lp64=False) == "evr"
+    assert amorphous_eigensystem._select_driver(n, True) == "evr"
     assert "may run out of memory" in caplog.text
     with pytest.raises(MemoryError, match="dsyevr for n=1000"):
-        amorphous_eigensystem._select_driver(n, True, lp64=False, resident_bytes=1)
+        amorphous_eigensystem._select_driver(n, True, resident_bytes=1)
 
 
 @pytest.mark.parametrize("solve", ["gamma_eigensystem", "gamma_eigenvalues"])
 def test_impossible_request_is_refused_before_output_allocation_or_assembly(monkeypatch, solve):
     second = _synthetic_second("C", translations=1)
-    monkeypatch.setenv(amorphous_eigensystem.BACKEND_VARIABLE, "scipy")
     monkeypatch.setattr(amorphous_eigensystem, "allocation_bytes", lambda: second.value.nbytes)
 
     def forbidden(*args, **kwargs):
@@ -183,9 +180,6 @@ def test_impossible_request_is_refused_before_output_allocation_or_assembly(monk
     monkeypatch.setattr(amorphous_eigensystem, "_assemble", forbidden)
     with pytest.raises(MemoryError, match="more than the .* allocation"):
         getattr(amorphous_eigensystem, solve)(second)
-
-
-_REAL_MKL = amorphous_eigensystem._MKL.load()
 
 
 def _largest_components_are_positive(vectors: np.ndarray) -> bool:
@@ -200,27 +194,22 @@ def _gauge_bound(eigenvalues: np.ndarray, norm: float) -> np.ndarray:
     return 100 * np.finfo(np.float64).eps * norm / gap
 
 
-def _solve(forceconstants, monkeypatch, backend, driver, n_workers=2):
-    if backend == "MKL" and _REAL_MKL is None:
-        pytest.skip("MKL is not installed")
+def _solve(forceconstants, monkeypatch, driver):
     with monkeypatch.context() as patch:
-        patch.setenv(amorphous_eigensystem.BACKEND_VARIABLE, backend.lower())
         patch.setattr(
             amorphous_eigensystem, "_select_driver",
-            lambda n, vectors, lp64, resident_bytes=0: driver if vectors else "evd",
+            lambda n, vectors, resident_bytes=0: driver if vectors else "evd",
         )
-        return amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=n_workers)
+        return amorphous_eigensystem.gamma_eigensystem(forceconstants.second)
 
 
 @pytest.mark.parametrize("driver", ["evd", "evr"])
-@pytest.mark.parametrize("backend", ["SciPy", "MKL"])
-def test_backends_and_drivers_share_a_gauge_and_repeat_bitwise(forceconstants, reference, monkeypatch, backend,
-                                                               driver):
-    first = _solve(forceconstants, monkeypatch, backend, driver)
-    np.testing.assert_array_equal(_solve(forceconstants, monkeypatch, backend, driver), first)
+def test_drivers_share_a_gauge_and_repeat_bitwise(forceconstants, reference, monkeypatch, driver):
+    first = _solve(forceconstants, monkeypatch, driver)
+    np.testing.assert_array_equal(_solve(forceconstants, monkeypatch, driver), first)
     _assert_eigensystem(first, *reference)
     assert _largest_components_are_positive(first[1:])
-    baseline = _solve(forceconstants, monkeypatch, "SciPy", "evd")
+    baseline = _solve(forceconstants, monkeypatch, "evd")
     bound = _gauge_bound(baseline[0], np.linalg.norm(reference[0], 2))
     resolved = np.isfinite(bound) & (bound < 1e-2)
     assert resolved.sum() > 0.9 * bound.size
@@ -234,24 +223,85 @@ def test_column_sign_convention_takes_the_first_largest_component():
     np.testing.assert_array_equal(vectors, [[-1.0, 3.0, 2.0], [2.0, -3.0, -2.0], [-0.5, 0.0, 1.0]])
 
 
-@pytest.fixture
-def without_mkl(monkeypatch):
-    """Make oneMKL appear not installed."""
-    monkeypatch.setattr(amorphous_eigensystem._MKL, "_instance", None)
-    monkeypatch.setattr(amorphous_eigensystem._MKL, "_failed", True)
+def test_is_eligible_validates_shape_translations_and_masses():
+    """Mismatched atom/translation counts or invalid masses must never be routed to the dense solver."""
+    valid = _synthetic_second("C", translations=2, n_atoms=3)
+    valid.translation_support = SimpleNamespace(size=2)
+    assert amorphous_eigensystem.is_eligible(valid, None, False)
+
+    short_atoms = SimpleNamespace(value=valid.value, atoms=Atoms("Si2", positions=np.zeros((2, 3))))
+    assert not amorphous_eigensystem.is_eligible(short_atoms, None, False)
+
+    wrong_support = SimpleNamespace(
+        value=valid.value, atoms=valid.atoms, translation_support=SimpleNamespace(size=3),
+    )
+    assert not amorphous_eigensystem.is_eligible(wrong_support, None, False)
+
+    for bad_mass in (0.0, -1.0, np.nan, np.inf):
+        bad_atoms = valid.atoms.copy()
+        masses = bad_atoms.get_masses()
+        masses[1] = bad_mass
+        bad_atoms.set_masses(masses)
+        bad_second = SimpleNamespace(value=valid.value, atoms=bad_atoms, translation_support=valid.translation_support)
+        assert not amorphous_eigensystem.is_eligible(bad_second, None, False)
 
 
-def test_required_mkl_that_cannot_be_loaded_raises(forceconstants, monkeypatch, without_mkl):
-    monkeypatch.setenv(amorphous_eigensystem.BACKEND_VARIABLE, "mkl")
-    with pytest.raises(ImportError, match="KALDO_GAMMA_LAPACK=mkl"):
-        amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+def test_assemble_rejects_nonfinite_lower_triangle_and_ignores_upper():
+    """Nonfinite entries in the C-lower triangle raise; upper-triangle NaNs are ignored."""
+    second = _synthetic_second("C", translations=1, n_atoms=3)
+    second.value[0, 0, 0, 0, 2, 2] = np.nan  # strictly upper
+    out = np.empty((9, 9), dtype=np.float64)
+    amorphous_eigensystem._assemble(second, out)
+
+    second.value[0, 2, 2, 0, 0, 0] = np.nan  # strictly lower
+    with pytest.raises(ValueError, match="non-finite"):
+        amorphous_eigensystem._assemble(second, out)
 
 
-@pytest.mark.parametrize("value", ["openblas", "MKL64", "1"])
-def test_unknown_backend_value_raises(forceconstants, monkeypatch, value):
-    monkeypatch.setenv(amorphous_eigensystem.BACKEND_VARIABLE, value)
-    with pytest.raises(ValueError, match="auto, scipy, mkl"):
-        amorphous_eigensystem.gamma_eigensystem(forceconstants.second, n_workers=1)
+def test_degenerate_subspace_projectors_agree_across_drivers(monkeypatch):
+    """For exact degenerate eigenvalues, evd and evr span the same orthogonal eigensubspaces."""
+    n_atoms = 3
+    n_modes = 3 * n_atoms
+    rng = np.random.default_rng(77)
+    q_orth, _ = np.linalg.qr(rng.normal(size=(n_modes, n_modes)))
+    spectrum = np.array([1.0, 1.0, 1.0, 4.0, 4.0, 9.0, 9.0, 16.0, 25.0], dtype=np.float64)
+    dyn = (q_orth * spectrum) @ q_orth.T
+    mass = 28.085
+    fc2 = (dyn * mass / amorphous_eigensystem._EV_TO_TENJOVERMOL).reshape(1, n_atoms, 3, 1, n_atoms, 3)
+    atoms = Atoms(f"Si{n_atoms}", positions=np.zeros((n_atoms, 3)), masses=np.full(n_atoms, mass))
+    second = SimpleNamespace(value=fc2, atoms=atoms, translation_support=SimpleNamespace(size=1))
+
+    evd = _solve(SimpleNamespace(second=second), monkeypatch, "evd")
+    evr = _solve(SimpleNamespace(second=second), monkeypatch, "evr")
+    np.testing.assert_allclose(evd[0], spectrum, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(evr[0], spectrum, rtol=1e-12, atol=1e-12)
+    for start, stop in ((0, 3), (3, 5), (5, 7)):
+        p_evd = evd[1:, start:stop] @ evd[1:, start:stop].T
+        p_evr = evr[1:, start:stop] @ evr[1:, start:stop].T
+        np.testing.assert_allclose(p_evd, p_evr, rtol=1e-11, atol=1e-11)
+
+
+def _unpickle_second_shape(payload):
+    import pickle
+    restored = pickle.loads(payload)
+    return restored.value.shape, restored._gamma_eigensystem_cache
+
+
+def test_warmed_second_order_pickles_and_runs_under_spawn():
+    """Warming the shared Gamma weakref cache must not break pickling or spawn workers."""
+    import multiprocessing as mp
+    import pickle
+
+    second = _fresh_second()
+    live = HarmonicWithQ(q_point=np.zeros(3), second=second, storage="memory", is_amorphous=True)._eigensystem
+    assert shared_gamma_eigensystem(second) is live
+    payload = pickle.dumps(second)
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(1) as pool:
+        shape, cache = pool.apply(_unpickle_second_shape, (payload,))
+    assert shape == second.value.shape
+    assert cache is None
+    del live
 
 
 def test_matches_tensorflow_route(forceconstants, reference):

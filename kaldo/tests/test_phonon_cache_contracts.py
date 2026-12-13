@@ -209,3 +209,62 @@ def test_formatted_transport_round_trip_preserves_every_mode(tmp_path, property_
     conductivity._save_property(property_name, folder, values, format="formatted")
     actual = conductivity._load_property(property_name, folder, format="formatted")
     np.testing.assert_array_equal(actual, values)
+
+
+def test_tdep_smearing_prefactor_uses_full_precision_in_cache_path(forceconstants, tmp_path):
+    """Distinct TDEP smearing prefactors near 1.0 must not collapse via %g formatting."""
+    first = Phonons(
+        forceconstants, temperature=300., broadening_kernel="tdep",
+        smearing_prefactor=1.000001, storage="numpy", folder=str(tmp_path),
+    )
+    second = Phonons(
+        forceconstants, temperature=300., broadening_kernel="tdep",
+        smearing_prefactor=1.000002, storage="numpy", folder=str(tmp_path),
+    )
+    assert first.get_folder_from_label("<broadening_kernel>") != second.get_folder_from_label("<broadening_kernel>")
+
+
+def test_harmonic_cache_key_tracks_nac_direction_at_gamma_only_and_is_unversioned(tmp_path):
+    """Single-q NAC direction enters the Gamma cache key only; off-Gamma shares the key."""
+    mgo_fc = ForceConstants.from_folder(
+        folder=str(Path(__file__).parent / "mgo"), supercell=[5, 5, 5], only_second=True, format="qe-d3q",
+    )
+    second = mgo_fc.second
+    second.folder = str(tmp_path)
+
+    g_x = HarmonicWithQ(np.zeros(3), second, storage="memory", nac_q_direction=(1, 0, 0))
+    g_y = HarmonicWithQ(np.zeros(3), second, storage="memory", nac_q_direction=(0, 1, 0))
+    assert not g_x.ifc_cache_key.startswith(("v2_", "v3_", "v4_", "v5_"))
+    assert g_x.ifc_cache_key != g_y.ifc_cache_key
+
+    q_x = HarmonicWithQ(np.array([0.2, 0.0, 0.0]), second, storage="memory", nac_q_direction=(1, 0, 0))
+    q_y = HarmonicWithQ(np.array([0.2, 0.0, 0.0]), second, storage="memory", nac_q_direction=(0, 1, 0))
+    assert q_x.ifc_cache_key == q_y.ifc_cache_key
+
+    ph_off = Phonons(mgo_fc, kpts=(1, 1, 1), temperature=300., storage="memory", is_nac=np.bool_(False))
+    cond_off = Conductivity(phonons=ph_off, method="qhgk", storage="memory")
+    assert "/nac_off/" in ph_off._add_grid_components("root")
+    assert "/nac_off/" in cond_off._add_grid_components("root")
+
+
+def test_phonons_ifc_cache_key_memoizes_ifc3_digest(forceconstants, tmp_path, monkeypatch):
+    """Repeated ifc_cache_key reads must hash third.value once until replaced."""
+    import kaldo.observables.thirdorder as thirdorder_module
+
+    forceconstants._third = ForceConstants.from_folder(
+        folder=str(_FIXTURE), format="numpy", supercell=(1, 1, 1),
+    ).third
+    calls = []
+    original = thirdorder_module._ifc3_source_digest
+
+    def counting(value):
+        calls.append(1)
+        return original(value)
+
+    monkeypatch.setattr(thirdorder_module, "_ifc3_source_digest", counting)
+    phonons = Phonons(forceconstants, temperature=300., storage="memory", folder=str(tmp_path))
+    first = phonons.ifc_cache_key
+    second = phonons.ifc_cache_key
+    assert first == second
+    assert len(calls) == 1
+    assert not first.startswith(("v4_", "v5_"))

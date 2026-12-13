@@ -80,26 +80,17 @@ def test_other_requests_use_established_projector(forceconstants, monkeypatch, c
     _assert_reduced(phonons._select_algorithm_for_phase_space_and_gamma(tensor), expected)
 
 
-def test_scalar_projection_is_bitwise_reproducible_and_independent_of_workers(forceconstants, monkeypatch):
-    """Fixed blocks and a fixed reduction partition: same bits for repeats and for 1, 2, and 8 workers.
-
-    Harmonic inputs are computed once: ``n_workers`` also sets the eigensolver's
-    LAPACK threads, whose rounding is not bitwise reproducible across thread counts.
-    Two-row tiles and a small job area split each mode's sum over many jobs.
-    """
+def test_scalar_projection_is_bitwise_reproducible(forceconstants, monkeypatch):
+    """Fixed blocks and tile order repeat bitwise across runs."""
     monkeypatch.setattr(amorphous_projection, "_ROW_BLOCK", 2)
-    monkeypatch.setattr(amorphous_projection, "_REDUCTION_JOB_AREA", 64)
     phonons = _phonons(forceconstants)
     inputs = (
         forceconstants.third, phonons._rescaled_eigenvectors[0], phonons.frequency, phonons.physical_mode,
         phonons.third_bandwidth, phonons.population.flatten(), 1.0,
     )
-    reference = amorphous_projection.project_scalar(*inputs, 1, phonons._broadening_cutoff)
-    for n_workers in (1, 2, 8):
-        np.testing.assert_array_equal(
-            amorphous_projection.project_scalar(*inputs, n_workers, phonons._broadening_cutoff), reference,
-            err_msg=f"n_workers={n_workers}",
-        )
+    reference = amorphous_projection.project_scalar(*inputs, phonons._broadening_cutoff)
+    repeated = amorphous_projection.project_scalar(*inputs, phonons._broadening_cutoff)
+    np.testing.assert_array_equal(repeated, reference)
 
 
 def test_dense_ifc3_streams_and_matches_established_projector(forceconstants, monkeypatch):
@@ -138,3 +129,31 @@ def test_sparse_projection_on_disk_is_reweighted_at_another_temperature(forcecon
     monkeypatch.setattr(Phonons, "_project_amorphous", forbidden)
 
     np.testing.assert_array_equal(target._ps_and_gamma, expected)
+
+
+@pytest.mark.parametrize("storage", ["numpy", "hdf5"])
+def test_ps_and_gamma_slices_stored_tensor_without_full_load(forceconstants, monkeypatch, tmp_path, storage):
+    """Reading _ps_and_gamma when _ps_gamma_and_gamma_tensor is on disk must slice [:, :2] once, not load full."""
+    monkeypatch.chdir(tmp_path)
+    phonons = _phonons(forceconstants, storage=storage, folder="cache")
+    label = (
+        "<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/"
+        "<broadening_cutoff>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>"
+    )
+    folder = phonons.get_folder_from_label(label)
+    tensor = np.arange(phonons.n_modes * (phonons.n_modes + 2), dtype=np.float64).reshape(
+        phonons.n_modes, phonons.n_modes + 2
+    )
+    phonons._save_property("_ps_gamma_and_gamma_tensor", folder, tensor, format=storage)
+
+    original_load = Phonons._load_property
+
+    def guard_load(self, property_name, *args, **kwargs):
+        if property_name == "_ps_gamma_and_gamma_tensor":
+            raise AssertionError("full _ps_gamma_and_gamma_tensor must not be loaded when slicing [:, :2]")
+        return original_load(self, property_name, *args, **kwargs)
+
+    monkeypatch.setattr(Phonons, "_load_property", guard_load)
+    monkeypatch.setattr(amorphous_projection, "_project", Mock(side_effect=AssertionError("should reuse slice")))
+    fresh = _phonons(forceconstants, storage=storage, folder="cache")
+    np.testing.assert_array_equal(fresh._ps_and_gamma, tensor[:, :2])
