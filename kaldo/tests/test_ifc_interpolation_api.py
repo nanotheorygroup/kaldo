@@ -167,7 +167,12 @@ def test_auto_preserves_literal_file_phases_on_a_wire():
     np.testing.assert_array_equal(plan.support.translations, translations)
     dynamical, _ = plan.matrices(q_point)
     unit_block = np.asarray(second.dynmat)[0][0, 0, 1, 0, 0]
-    np.testing.assert_allclose(dynamical[0, 0], -2.0 * unit_block, rtol=1e-12)
+    np.testing.assert_allclose(
+        dynamical[0, 0],
+        -2.0 * unit_block,
+        rtol=1e-12,
+        atol=1e-12 * abs(unit_block),
+    )
 
     folded = HarmonicWithQ(
         q_point, second, storage="memory", ifc_interpolation="periodic"
@@ -284,7 +289,8 @@ def test_default_third_order_falls_back_to_periodic_for_a_wire(tmp_path, caplog)
     assert sum("Unhinted harmonic" in message for message in caplog.messages) == 1
     assert sum("Unhinted compact third-order" in message for message in caplog.messages) == 1
     periodic = Phonons(ifc_interpolation="periodic", **settings).bandwidth
-    np.testing.assert_allclose(default, periodic)
+    # Identical periodic representation: bandwidths (THz) agree to float64 roundoff.
+    np.testing.assert_allclose(default, periodic, rtol=1e-12, atol=1e-12)
     assert np.all(np.isfinite(default))
     assert fc.third.get_interpolation("auto").resolved_mode == "periodic"
 
@@ -416,3 +422,75 @@ def test_all_nac_entry_points_reject_partial_pbc(tmp_path):
         _ = generic.nac_short_range_force_constants
     with pytest.raises(NotImplementedError, match="all three directions"):
         generic.calculate_nac_short_range_force_constants()
+
+
+def test_warmed_harmonic_instance_invalidates_matrices_on_live_pbc_change(tmp_path):
+    """Flipping atoms.pbc on an existing HarmonicWithQ must not save WS derivatives under a periodic key."""
+    # On a 1x1x2 supercell at the zone boundary q_z = 0.5, Wigner-Seitz splits the
+    # R_z = +1 image 50/50 across +1 and -1 (giving zero derivative), while periodic
+    # keeps R_z = +1 (giving a nonzero derivative).
+    atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=np.diag([4.0, 4.0, 2.0]), pbc=(True, True, True))
+    grid = SupercellGrid(np.diag([1, 1, 2]))
+    support = TranslationSupport.periodic(grid)
+    value = np.zeros((1, 1, 3, 2, 1, 3))
+    for axis in range(3):
+        value[0, 0, axis, 1, 0, axis] = 1.0
+    second = SecondOrder.from_supercell(
+        atoms=atoms,
+        grid_type="C",
+        supercell=(1, 1, 2),
+        value=value,
+        translation_support=support,
+    )
+    q_point = np.array([0.0, 0.0, 0.5])
+    folder = str(tmp_path / "live_pbc")
+
+    warmed = HarmonicWithQ(q_point, second, folder=folder, storage="numpy")
+    warmed.storage = "numpy"
+    ws_dynmat = np.asarray(warmed._dynmat_fourier)
+    assert warmed._ifc_interpolation_plan.resolved_mode == "wigner-seitz"
+    assert warmed._ifc_matrices is not None
+    ws_deriv = np.asarray(warmed._ifc_matrices[1][2]).copy()
+
+    second.atoms.pbc = (False, False, True)
+    deriv_after_flip = np.asarray(warmed._dynmat_derivatives_z)
+    assert warmed._ifc_interpolation_plan.resolved_mode == "periodic"
+
+    fresh = HarmonicWithQ(q_point, second, folder=str(tmp_path / "fresh"), storage="memory")
+    fresh_deriv = np.asarray(fresh._dynmat_derivatives_z)
+    scale = max(1.0, float(np.max(np.abs(fresh_deriv))))
+    assert np.max(np.abs(ws_deriv - fresh_deriv)) > 0.1 * scale
+    np.testing.assert_allclose(deriv_after_flip, fresh_deriv, rtol=1e-12, atol=1e-12 * scale)
+
+    # A fresh disk-backed instance reading the periodic cache must see the periodic derivative, not WS.
+    reloaded = HarmonicWithQ(q_point, second, folder=folder, storage="numpy")
+    reloaded.storage = "numpy"
+    np.testing.assert_allclose(
+        np.asarray(reloaded._dynmat_derivatives_z), fresh_deriv, rtol=1e-12, atol=1e-12 * scale
+    )
+    assert np.all(np.isfinite(ws_dynmat))
+
+
+def test_explicit_periodic_harmonic_warns_even_after_hinted_auto_caches_plan(caplog):
+    """Explicit periodic requests warn about file folding even when hinted auto warmed the cache."""
+    second = _wire_second(
+        translations=[[0, 0, 0], [0, 0, 2], [0, 0, -2]], values=(0.0, 1.0, 1.0)
+    )
+    second.ifc_interpolation_hint = "periodic"
+    q_point = np.array([0.0, 0.0, 0.25])
+
+    with caplog.at_level(_logging.WARNING):
+        auto_plan = HarmonicWithQ(q_point, second, storage="memory")._get_ifc_interpolation_plan()
+    assert auto_plan.resolved_mode == "periodic"
+    assert not any("folds" in message for message in caplog.messages)
+
+    caplog.clear()
+    with caplog.at_level(_logging.WARNING):
+        explicit_plan = HarmonicWithQ(
+            q_point, second, storage="memory", ifc_interpolation="periodic"
+        )._get_ifc_interpolation_plan()
+        HarmonicWithQ(
+            q_point, second, storage="memory", ifc_interpolation="periodic"
+        )._get_ifc_interpolation_plan()
+    assert explicit_plan is auto_plan
+    assert sum("folds" in message for message in caplog.messages) == 1

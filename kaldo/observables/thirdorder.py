@@ -12,6 +12,7 @@ from kaldo.grid import TranslationSupport, WignerSeitzImages
 from kaldo.observables.forceconstant import (
     ForceConstant,
     resolve_ifc_interpolation,
+    warn_file_translation_folding,
     warn_partial_pbc_fallback,
 )
 from ase import Atoms
@@ -69,6 +70,7 @@ class _ThirdOrderIFCInterpolation:
     value: object
     support: TranslationSupport
     resolved_mode: str
+    folded_file_translations: bool = False
 
 
 def _as_coo(value):
@@ -209,40 +211,36 @@ class ThirdOrder(ForceConstant):
             cache = {}
             self._interpolation_cache = cache
         if cache_key in cache:
-            return cache[cache_key]
-
-        if resolved == "file":
-            result = _ThirdOrderIFCInterpolation(value, support, "file")
+            result = cache[cache_key]
         else:
-            folded, periodic_support = self._fold_periodic_classes(value, support)
-            # Compare literal translations against their class representatives:
-            # folding can change the Fourier phases even when the support size
-            # equals the supercell size (for example 0, +-2 -> 0, +-1).
-            if (
-                support.provenance == "file"
-                and mode != "auto"
-                and not np.array_equal(
-                    support.translations,
-                    periodic_support.translations[support.class_ids],
-                )
-            ):
-                logging.warning(
-                    "%r interpolation folds %d file-provided IFC3 "
-                    "translations into %d periodic classes.",
-                    mode,
-                    support.size,
-                    support.supercell.size,
-                )
-            if resolved == "periodic":
-                result = _ThirdOrderIFCInterpolation(folded, periodic_support, resolved)
+            if resolved == "file":
+                result = _ThirdOrderIFCInterpolation(value, support, "file")
             else:
-                compiled, compiled_support = self._compile_wigner_seitz(
-                    folded, periodic_support
+                folded, periodic_support = self._fold_periodic_classes(value, support)
+                # Compare literal translations against their class representatives:
+                # folding can change the Fourier phases even when the support size
+                # equals the supercell size (for example 0, +-2 -> 0, +-1).
+                folded_changed = bool(
+                    support.provenance == "file"
+                    and not np.array_equal(
+                        support.translations,
+                        periodic_support.translations[support.class_ids],
+                    )
                 )
-                result = _ThirdOrderIFCInterpolation(
-                    compiled, compiled_support, resolved
-                )
-        cache[cache_key] = result
+                if resolved == "periodic":
+                    result = _ThirdOrderIFCInterpolation(
+                        folded, periodic_support, resolved, folded_changed
+                    )
+                else:
+                    compiled, compiled_support = self._compile_wigner_seitz(
+                        folded, periodic_support
+                    )
+                    result = _ThirdOrderIFCInterpolation(
+                        compiled, compiled_support, resolved, folded_changed
+                    )
+            cache[cache_key] = result
+        if mode != "auto" and result.folded_file_translations:
+            warn_file_translation_folding(self, mode, "IFC3")
         return result
 
     def gamma_contracted_value(self):

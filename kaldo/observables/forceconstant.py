@@ -76,6 +76,27 @@ def warn_partial_pbc_fallback(forceconstant, pbc, order_name):
     )
 
 
+def warn_file_translation_folding(forceconstant, requested_mode, order_name):
+    """Log explicit folding of file-provided translations once per source and mode."""
+    support = forceconstant.translation_support
+    warned = getattr(forceconstant, "_warned_file_folding", None)
+    if warned is None:
+        warned = set()
+        forceconstant._warned_file_folding = warned
+    key = (support.digest, requested_mode)
+    if key in warned:
+        return
+    warned.add(key)
+    logging.warning(
+        "%r interpolation folds %d file-provided %s translations "
+        "into %d periodic classes.",
+        requested_mode,
+        support.size,
+        order_name,
+        support.supercell.size,
+    )
+
+
 def require_full_pbc_for_nac(atoms):
     """Refuse the non-analytic correction on a partially periodic system."""
     pbc = tuple(bool(p) for p in atoms.pbc)

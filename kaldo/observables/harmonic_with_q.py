@@ -6,6 +6,7 @@ from kaldo.observables.forceconstant import (
     require_full_pbc_for_nac,
     resolve_ifc_interpolation as _resolve_ifc_interpolation,
     validate_ifc_interpolation,
+    warn_file_translation_folding,
     warn_partial_pbc_fallback,
 )
 from kaldo.observables.observable import Observable
@@ -92,6 +93,7 @@ class _HarmonicIFCInterpolation:
     resolved_mode: str
     images: WignerSeitzImages | None = None
     include_pair_displacement: bool = True
+    folded_file_translations: bool = False
 
     @classmethod
     def build(cls, second, requested_mode, resolved=None):
@@ -114,6 +116,7 @@ class _HarmonicIFCInterpolation:
                 f"TranslationSupport: {values.shape[2]} != {support.size}"
             )
 
+        folded_changed = False
         if resolved in ("periodic", "wigner-seitz"):
             # Explicit periodic/WS choices intentionally forget any literal
             # file translation and first form one tensor per periodic class.
@@ -135,21 +138,15 @@ class _HarmonicIFCInterpolation:
             # Compare literal translations against their class representatives:
             # folding can change the Fourier phases even when the support size
             # equals the supercell size (for example 0, +-2 -> 0, +-1).
-            if (
+            folded_changed = bool(
                 support.provenance == "file"
-                and requested_mode != "auto"
                 and not np.array_equal(
                     support.translations,
                     periodic_support.translations[support.class_ids],
                 )
-            ):
-                logging.warning(
-                    "%r interpolation folds %d file-provided translations "
-                    "into %d periodic classes.",
-                    requested_mode,
-                    support.size,
-                    support.supercell.size,
-                )
+            )
+            if folded_changed and requested_mode != "auto":
+                warn_file_translation_folding(second, requested_mode, "harmonic")
             support = periodic_support
             values = folded
 
@@ -176,6 +173,7 @@ class _HarmonicIFCInterpolation:
             resolved,
             images,
             include_pair_displacement,
+            folded_changed,
         )
 
     @cached_property
@@ -471,7 +469,9 @@ class HarmonicWithQ(Observable, Storable):
                 self.second, self.ifc_interpolation
             )
         self._ifc_interpolation_plan = None
+        self._ifc_interpolation_plan_key = None
         self._ifc_matrices = None
+        self._ifc_matrices_plan = None
         self.nac_bvk_supercell_matrix = normalize_bvk_supercell_matrix(
             nac_bvk_supercell_matrix
         )
@@ -847,77 +847,95 @@ class HarmonicWithQ(Observable, Storable):
         return frequency.real
 
     def _get_ifc_interpolation_plan(self):
-        """Build the q-independent ordinary-IFC Fourier plan once.
+        """Build or synchronize the q-independent ordinary-IFC Fourier plan.
 
-        When an instance resolves a plan, the rule and its guards are checked
-        against the live ``atoms.pbc`` before looking up the shared cache on
-        ``second``, so a fresh calculation cannot reuse a warmed 3D plan across
-        a partial-periodicity change.
+        Checks the live boundary conditions and geometry on every lookup so
+        mutating ``atoms.pbc``, positions, or cell on an existing instance
+        invalidates retained plans and matrices before calculation.
         """
-        if self._ifc_interpolation_plan is None:
-            resolved, pbc = self._resolve_live_interpolation()
-            if resolved == "wigner-seitz" and not all(pbc):
-                raise NotImplementedError(
-                    "Wigner-Seitz IFC interpolation currently requires "
-                    "periodic boundary conditions in all three directions. "
-                    "Partial-periodic nanowires and slabs need an "
-                    "axis-restricted image search, which is not implemented."
-                )
+        resolved, pbc = self._resolve_live_interpolation()
+        if resolved == "wigner-seitz" and not all(pbc):
+            raise NotImplementedError(
+                "Wigner-Seitz IFC interpolation currently requires "
+                "periodic boundary conditions in all three directions. "
+                "Partial-periodic nanowires and slabs need an "
+                "axis-restricted image search, which is not implemented."
+            )
+        if (
+            self.ifc_interpolation == "auto"
+            and resolved == "periodic"
+            and not all(pbc)
+            and getattr(self.second, "ifc_interpolation_hint", None) is None
+        ):
+            warn_partial_pbc_fallback(self.second, pbc, "Unhinted harmonic")
+        source_value = getattr(self.second, "value", None)
+        if source_value is None:
+            source_value = self.second.dynmat
+        # The cached strong reference pins the array, so an identity hit
+        # can never alias a recycled id; reassignment misses and re-digests,
+        # but in-place edits of a cached source go undetected.
+        cached_digest = getattr(self.second, "_ifc2_digest_cache", None)
+        if cached_digest is None or cached_digest[0] is not source_value:
+            cached_digest = (source_value, _ifc2_source_digest(source_value))
+            self.second._ifc2_digest_cache = cached_digest
+        include_pair_displacement = not (
+            resolved == "periodic"
+            and getattr(self.second, "ifc_interpolation_hint", None)
+            == "periodic"
+        )
+        key = (
+            resolved,
+            pbc,
+            self.second.translation_support.digest,
+            cached_digest[1],
+            include_pair_displacement,
+            # The assembly consumes positions and cell for every plan, not
+            # only for Wigner-Seitz image searches.
+            _geometry_digest(self.atoms),
+        )
+        if (
+            self._ifc_interpolation_plan is not None
+            and self._ifc_interpolation_plan_key == key
+        ):
+            return self._ifc_interpolation_plan
+        cache = getattr(self.second, "_ifc_interpolation_plan_cache", None)
+        if cache is None:
+            cache = {}
+            self.second._ifc_interpolation_plan_cache = cache
+        if key in cache:
+            plan = cache[key]
             if (
-                self.ifc_interpolation == "auto"
-                and resolved == "periodic"
-                and not all(pbc)
-                and getattr(self.second, "ifc_interpolation_hint", None) is None
+                self.ifc_interpolation != "auto"
+                and plan.folded_file_translations
             ):
-                warn_partial_pbc_fallback(self.second, pbc, "Unhinted harmonic")
-            cache = getattr(self.second, "_ifc_interpolation_plan_cache", None)
-            if cache is None:
-                cache = {}
-                self.second._ifc_interpolation_plan_cache = cache
-            source_value = getattr(self.second, "value", None)
-            if source_value is None:
-                source_value = self.second.dynmat
-            # The cached strong reference pins the array, so an identity hit
-            # can never alias a recycled id; reassignment misses and re-digests,
-            # but in-place edits of a cached source go undetected.
-            cached_digest = getattr(self.second, "_ifc2_digest_cache", None)
-            if cached_digest is None or cached_digest[0] is not source_value:
-                cached_digest = (source_value, _ifc2_source_digest(source_value))
-                self.second._ifc2_digest_cache = cached_digest
-            include_pair_displacement = not (
-                resolved == "periodic"
-                and getattr(self.second, "ifc_interpolation_hint", None)
-                == "periodic"
-            )
-            key = (
-                resolved,
-                pbc,
-                self.second.translation_support.digest,
-                cached_digest[1],
-                include_pair_displacement,
-                # The assembly consumes positions and cell for every plan, not
-                # only for Wigner-Seitz image searches.
-                _geometry_digest(self.atoms),
-            )
-            if key not in cache:
-                cache[key] = _HarmonicIFCInterpolation.build(
-                    # Pass the public request for the folding warning and the
-                    # live resolution for the representation: ``file`` is
-                    # provenance used by the plan builder, not a
-                    # user-selectable interpolation mode.
-                    self.second,
-                    self.ifc_interpolation,
-                    resolved=resolved,
+                warn_file_translation_folding(
+                    self.second, self.ifc_interpolation, "harmonic"
                 )
-            self._ifc_interpolation_plan = cache[key]
+        else:
+            plan = _HarmonicIFCInterpolation.build(
+                # Pass the public request for the folding warning and the
+                # live resolution for the representation: ``file`` is
+                # provenance used by the plan builder, not a
+                # user-selectable interpolation mode.
+                self.second,
+                self.ifc_interpolation,
+                resolved=resolved,
+            )
+            cache[key] = plan
+        self._ifc_interpolation_plan = plan
+        self._ifc_interpolation_plan_key = key
+        self._ifc_matrices = None
+        self._ifc_matrices_plan = None
         return self._ifc_interpolation_plan
 
     def _get_ifc_matrices(self):
-        """Assemble the dynamical matrix and derivative kernels once per q."""
-        if self._ifc_matrices is None:
-            self._ifc_matrices = self._get_ifc_interpolation_plan().matrices(
+        """Assemble the dynamical matrix and derivative kernels for the live plan."""
+        plan = self._get_ifc_interpolation_plan()
+        if self._ifc_matrices is None or self._ifc_matrices_plan is not plan:
+            self._ifc_matrices = plan.matrices(
                 self.q_point, self.distance_threshold
             )
+            self._ifc_matrices_plan = plan
         return self._ifc_matrices
 
     def calculate_participation_ratio(self):

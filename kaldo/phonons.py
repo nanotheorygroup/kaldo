@@ -7,6 +7,7 @@ Anharmonic Lattice Dynamics
 import functools
 from hashlib import sha256
 import os
+from types import SimpleNamespace
 import warnings
 
 from kaldo.storable import is_calculated
@@ -866,16 +867,19 @@ class Phonons(Storable):
         # so append the live boundary conditions and effective modes.
         if loaded_third is None:
             third_live = "lazy"
-        elif self.ifc_interpolation != "auto":
-            third_live = self.ifc_interpolation
-        elif third_hint is not None:
-            third_live = third_hint
-        elif loaded_third.translation_support.provenance == "file":
-            third_live = "file"
-        elif not all(third_pbc):
-            third_live = "periodic"
         else:
-            third_live = "wigner-seitz"
+            third_target = (
+                loaded_third
+                if third_atoms is not None
+                else SimpleNamespace(
+                    ifc_interpolation_hint=third_hint,
+                    translation_support=loaded_third.translation_support,
+                    atoms=self.forceconstants.second.atoms,
+                )
+            )
+            third_live = resolve_ifc_interpolation(
+                third_target, self.ifc_interpolation
+            )
         second_mask = "".join("1" if periodic else "0" for periodic in second_pbc)
         third_mask = "".join("1" if periodic else "0" for periodic in third_pbc)
         return (

@@ -427,3 +427,28 @@ def test_partial_pbc_fallback_warns_once_per_source_and_pbc(caplog):
     with caplog.at_level(_logging.WARNING):
         third.get_interpolation("auto")
     assert sum("fall back" in message for message in caplog.messages) == 1
+
+
+def test_explicit_periodic_thirdorder_warns_even_after_hinted_auto_caches_plan(caplog):
+    """Explicit periodic requests still warn on file folding after a silent hinted-auto hit."""
+    import logging as _logging
+
+    grid = SupercellGrid(np.diag([1, 1, 3]))
+    support = TranslationSupport(
+        np.array([[0, 0, 0], [0, 0, 2], [0, 0, -2]]), grid, provenance="file"
+    )
+    shape = (1, 3, 3, 1, 3, 3, 1, 3)
+    third = _third(_single_entry(shape, 1, 1), support)
+    third.ifc_interpolation_hint = "periodic"
+
+    with caplog.at_level(_logging.WARNING):
+        auto_plan = third.get_interpolation("auto")
+    assert auto_plan.resolved_mode == "periodic"
+    assert not any("folds" in message for message in caplog.messages)
+
+    caplog.clear()
+    with caplog.at_level(_logging.WARNING):
+        explicit_plan = third.get_interpolation("periodic")
+        third.get_interpolation("periodic")
+    assert explicit_plan is auto_plan
+    assert sum("folds" in message for message in caplog.messages) == 1
