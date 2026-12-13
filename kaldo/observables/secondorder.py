@@ -100,11 +100,17 @@ def harmonic_cache_key(
             parts.append(array_digest(np.asarray(atoms.info["dielectric"], dtype=np.float64)))
         if "charges" in atoms.arrays:
             parts.append(array_digest(np.asarray(atoms.get_array("charges"), dtype=np.float64)))
-        effective_bvk = (
-            nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
-            if nac_bvk_supercell_matrix is not None
-            else getattr(second, "supercell", None)
-        )
+        if nac_bvk_supercell_matrix is not None:
+            effective_bvk = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
+        else:
+            raw_supercell = getattr(second, "supercell_matrix", None)
+            if raw_supercell is None:
+                raw_supercell = getattr(second, "supercell", None)
+            if raw_supercell is not None:
+                arr = np.asarray(raw_supercell, dtype=np.int64)
+                effective_bvk = np.diag(arr) if arr.shape == (3,) else nac.normalize_bvk_supercell_matrix(arr)
+            else:
+                effective_bvk = None
         if effective_bvk is not None:
             parts.append(array_digest(np.asarray(effective_bvk, dtype=np.int64)))
         if is_qe_q2r:

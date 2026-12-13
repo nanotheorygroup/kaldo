@@ -32,7 +32,8 @@ def test_total_bandwidth_does_not_mutate_anharmonic_results():
     phonons._lazy__isotopic_bandwidth = np.array([[.1, .2, .3]])
     before = reduced.copy()
 
-    np.testing.assert_allclose(phonons.bandwidth, [[1.1, 2.2, 3.3]])
+    # Bandwidths are in THz; anharmonic + isotopic sum is exact to float64 roundoff.
+    np.testing.assert_allclose(phonons.bandwidth, [[1.1, 2.2, 3.3]], rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(reduced, before)
     np.testing.assert_array_equal(phonons.anharmonic_bandwidth, [[1., 2., 3.]])
 
@@ -234,8 +235,17 @@ def test_harmonic_cache_key_tracks_nac_direction_at_gamma_only_and_is_unversione
 
     g_x = HarmonicWithQ(np.zeros(3), second, storage="memory", nac_q_direction=(1, 0, 0))
     g_y = HarmonicWithQ(np.zeros(3), second, storage="memory", nac_q_direction=(0, 1, 0))
+    g_img_x = HarmonicWithQ(np.array([1.0, 0.0, 0.0]), second, storage="memory", nac_q_direction=(1, 0, 0))
+    g_img_y = HarmonicWithQ(np.array([1.0, 0.0, 0.0]), second, storage="memory", nac_q_direction=(0, 1, 0))
+    g_bvk_explicit = HarmonicWithQ(
+        np.zeros(3), second, storage="memory", nac_q_direction=(1, 0, 0),
+        nac_bvk_supercell_matrix=np.diag(second.supercell),
+    )
     assert not g_x.ifc_cache_key.startswith(("v2_", "v3_", "v4_", "v5_"))
     assert g_x.ifc_cache_key != g_y.ifc_cache_key
+    assert g_img_x.ifc_cache_key == g_x.ifc_cache_key
+    assert g_img_x.ifc_cache_key != g_img_y.ifc_cache_key
+    assert g_bvk_explicit.ifc_cache_key == g_x.ifc_cache_key
 
     q_x = HarmonicWithQ(np.array([0.2, 0.0, 0.0]), second, storage="memory", nac_q_direction=(1, 0, 0))
     q_y = HarmonicWithQ(np.array([0.2, 0.0, 0.0]), second, storage="memory", nac_q_direction=(0, 1, 0))

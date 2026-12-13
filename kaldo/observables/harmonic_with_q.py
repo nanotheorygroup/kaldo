@@ -463,7 +463,8 @@ class HarmonicWithQ(Observable, Storable):
                 "distance_threshold is not applied on the non-analytic path "
                 "yet; pass is_nac=False for a thresholded diagnostic."
             )
-        is_gamma = bool(np.allclose(np.asarray(self.q_point, dtype=float), 0.0))
+        q_red = np.asarray(self.q_point, dtype=float)
+        is_gamma = bool(np.all(np.abs(q_red - np.rint(q_red)) <= 1e-10))
         self.ifc_cache_key = (
             "harm-"
             + self.ifc_interpolation_resolved

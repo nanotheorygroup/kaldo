@@ -288,25 +288,49 @@ def _plan_tiles(
     n_modes = omega.size
     if column_stop is None:
         column_stop = n_modes
+    w_col = omega[column_start:column_stop]
+    if w_col.size == 0:
+        return np.empty((0, 7), dtype=np.int64)
     plans = []
     # Keep 32 rows at small/medium sizes and cap at _ROW_BLOCK for large cells.
     row_block = _ROW_BLOCK if n_modes <= _ROW_BLOCK else min(
         _ROW_BLOCK, max(_SMALL_ROW_BLOCK, (n_modes // 256) * 16),
     )
     padding = threshold * 1e-6 + 1e-12
+    margin = threshold + padding
+    c_min = w_col[0] - margin
+    c_max = w_col[-1] + margin
     for slot, initial in enumerate(modes):
+        wi = omega[initial]
         for channel in (0, 1):
-            targets = omega[initial] + (2 * channel - 1) * omega
-            lower = np.searchsorted(omega, targets - threshold - padding, side="left")
-            upper = np.searchsorted(omega, targets + threshold + padding, side="right")
-            rows = np.flatnonzero((upper > lower) & (lower < column_stop) & (upper > column_start) & physical)
+            if channel == 0:
+                r_lo = int(np.searchsorted(omega, wi - c_max, side="left"))
+                r_hi = int(np.searchsorted(omega, wi - c_min, side="right"))
+            else:
+                r_lo = int(np.searchsorted(omega, c_min - wi, side="left"))
+                r_hi = int(np.searchsorted(omega, c_max - wi, side="right"))
+            if r_hi <= r_lo:
+                continue
+            r_phys = np.flatnonzero(physical[r_lo:r_hi]) + r_lo
+            if r_phys.size == 0:
+                continue
+            targets = wi + (2 * channel - 1) * omega[r_phys]
+            lower = np.searchsorted(w_col, targets - margin, side="left") + column_start
+            upper = np.searchsorted(w_col, targets + margin, side="right") + column_start
+            keep = upper > lower
+            if not np.any(keep):
+                continue
+            rows = r_phys[keep]
+            lo_k = lower[keep]
+            hi_k = upper[keep]
             for offset in range(0, rows.size, row_block):
-                row_start = rows[offset]
-                row_stop = rows[min(offset + row_block, rows.size) - 1] + 1
-                tile_left = max(column_start, min(int(lower[row_start]), int(lower[row_stop - 1])))
-                tile_right = min(column_stop, max(int(upper[row_start]), int(upper[row_stop - 1])))
+                end = min(offset + row_block, rows.size) - 1
+                row_start = int(rows[offset])
+                row_stop = int(rows[end]) + 1
+                tile_left = min(int(lo_k[offset]), int(lo_k[end]))
+                tile_right = max(int(hi_k[offset]), int(hi_k[end]))
                 if tile_right > tile_left:
-                    plans.append((slot, int(initial), channel, int(row_start), int(row_stop), tile_left, tile_right))
+                    plans.append((slot, int(initial), channel, row_start, row_stop, tile_left, tile_right))
     return np.asarray(plans, dtype=np.int64).reshape(-1, 7)
 
 
