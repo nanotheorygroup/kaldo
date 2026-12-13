@@ -489,28 +489,46 @@ def cumulant_thermo(
         progress_shm = shared_memory.SharedMemory(
             create=True, size=int(np.prod(progress_shape)) * np.dtype(np.int64).itemsize,
         )
-        progress = np.ndarray(progress_shape, dtype=np.int64, buffer=progress_shm.buf)
-        progress.fill(0)
-        base = dict(
-            sampler=sampler,
-            tdep_folder=str(Path(tdep_folder)),
-            include_fourth=True,
-            species=list(species_sc),
-            eq=np.asarray(sc_pos_eq_A),
-            cell=np.asarray(sc_cell_A),
-            lammps_cmds=lammps_cmds,
-            lammps_kwargs=lammps_kwargs,
-            calculator=calculator,
-            seed=seed,
-            progress_shm_name=progress_shm.name,
-            progress_shape=progress_shape,
-        )
-        specs = []
-        for i, n_local in enumerate(counts):
-            spec = dict(base)
-            spec["n_local"] = int(n_local)
-            spec["worker_id"] = i
-            specs.append(spec)
+        progress = None
+        progress_shm_cleaned = False
+
+        def _cleanup_progress_shm():
+            nonlocal progress, progress_shm_cleaned
+            if progress_shm_cleaned:
+                return
+            progress_shm_cleaned = True
+            progress = None
+            try:
+                progress_shm.close()
+            finally:
+                progress_shm.unlink()
+
+        try:
+            progress = np.ndarray(progress_shape, dtype=np.int64, buffer=progress_shm.buf)
+            progress.fill(0)
+            base = dict(
+                sampler=sampler,
+                tdep_folder=str(Path(tdep_folder)),
+                include_fourth=True,
+                species=list(species_sc),
+                eq=np.asarray(sc_pos_eq_A),
+                cell=np.asarray(sc_cell_A),
+                lammps_cmds=lammps_cmds,
+                lammps_kwargs=lammps_kwargs,
+                calculator=calculator,
+                seed=seed,
+                progress_shm_name=progress_shm.name,
+                progress_shape=progress_shape,
+            )
+            specs = []
+            for i, n_local in enumerate(counts):
+                spec = dict(base)
+                spec["n_local"] = int(n_local)
+                spec["worker_id"] = i
+                specs.append(spec)
+        except BaseException:
+            _cleanup_progress_shm()
+            raise
         from concurrent.futures import FIRST_COMPLETED, wait
         parts = [None] * len(specs)
 
@@ -546,10 +564,6 @@ def cumulant_thermo(
                     while next_report <= completed:
                         next_report += report_every
             return parts
-
-        def _cleanup_progress_shm():
-            progress_shm.close()
-            progress_shm.unlink()
 
         # On failure the reaper unlinks only after running siblings finish,
         # so they never hit a missing shared-memory segment.

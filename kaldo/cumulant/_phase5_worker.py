@@ -177,13 +177,13 @@ def run_phase5_chunk(spec):
     energy_eval = build_energy_eval(spec)
     progress_shm = None
     progress = None
-    if spec.get("progress_shm_name") is not None:
-        from multiprocessing import shared_memory
-        progress_shm = shared_memory.SharedMemory(name=spec["progress_shm_name"])
-        progress = np.ndarray(
-            tuple(spec["progress_shape"]), dtype=np.int64, buffer=progress_shm.buf,
-        )
     try:
+        if spec.get("progress_shm_name") is not None:
+            from multiprocessing import shared_memory
+            progress_shm = shared_memory.SharedMemory(name=spec["progress_shm_name"])
+            progress = np.ndarray(
+                tuple(spec["progress_shape"]), dtype=np.int64, buffer=progress_shm.buf,
+            )
         result = run_phase5_loop(
             int(spec["n_local"]), sampler, contractors, energy_eval,
             progress=progress, progress_index=int(spec["worker_id"]),
@@ -191,5 +191,6 @@ def run_phase5_chunk(spec):
         close_calc_and_remove_log(energy_eval.atoms.calc, energy_eval.lammps_log_path)
         return result
     finally:
+        progress = None
         if progress_shm is not None:
             progress_shm.close()

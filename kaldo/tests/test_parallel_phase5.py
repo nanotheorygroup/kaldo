@@ -293,3 +293,36 @@ def test_factory_calculator_n_workers_1():
     )
     assert np.isfinite(r.F_0)
     assert r.V.shape == (4,) and np.all(np.isfinite(r.V))
+
+
+def test_phase5_worker_closes_progress_shm_when_ndarray_attachment_fails(monkeypatch):
+    """If np.ndarray attachment raises after SharedMemory opens, the worker closes the handle."""
+    from types import SimpleNamespace
+    from multiprocessing import shared_memory
+    import kaldo.cumulant._phase5_worker as worker
+
+    closed = []
+
+    class _FakeShm:
+        def __init__(self, name):
+            self.name = name
+            self.buf = bytearray(8)  # deliberately too small for requested shape (4, 8) int64
+
+        def close(self):
+            closed.append(self.name)
+
+    monkeypatch.setattr(worker, "_load_contractors", lambda spec: object())
+    monkeypatch.setattr(worker, "build_energy_eval", lambda spec: SimpleNamespace())
+    monkeypatch.setattr(shared_memory, "SharedMemory", _FakeShm)
+
+    spec = {
+        "sampler": SimpleNamespace(),
+        "seed": 1,
+        "worker_id": 0,
+        "n_local": 1,
+        "progress_shm_name": "fake_progress",
+        "progress_shape": (4, 8),
+    }
+    with pytest.raises(TypeError):
+        worker.run_phase5_chunk(spec)
+    assert closed == ["fake_progress"]
