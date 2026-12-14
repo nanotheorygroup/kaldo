@@ -493,15 +493,17 @@ def calculate_bz_cell_radius(cell_inv, n_k_points):
     (rad/s for Å/s velocities, or rad/ps for Å/ps velocities).
 
     This is NOT the Brillouin-zone volume including the (2π)³ factor:
-    inserting (2π)³ into the radius when ``ADAPTIVE_SIGMA_PREFACTOR``
-    already includes 2π inflates σ by an extra factor of 2π.
+    including (2π)³ in the volume multiplies the radius and the unclamped
+    width σ by an extra factor of 2π because ``ADAPTIVE_SIGMA_PREFACTOR``
+    already includes 2π.
 
     Args:
-        cell_inv    (np.ndarray): inverse unit cell (rows are b_i without 2π)
+        cell_inv    (np.ndarray): inverse unit cell ``inv(cell)`` without 2π
         n_k_points  (int):        number of q-points in the mesh
 
     Returns:
-        float: radius in the same length units as 1/cell_inv rows.
+        float: effective radius in reciprocal length units, matching
+               ``cell_inv`` (Å⁻¹ for a cell in Å), without 2π.
     """
     cell_inv = np.asarray(cell_inv)
     # Primitive real-space volume V = 1 / |det(cell_inv)|  (cell_inv has no 2π).
