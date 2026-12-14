@@ -8,6 +8,7 @@ kaldo/tests/si-amorphous/** -diff -merge
 kaldo/tests/si-tdep/** -diff -merge
 kaldo/tests/sigma2/** -diff -merge
 kaldo/tests/ge-crystal/** -diff -merge
+kaldo/tests/gan-vasp/FORCE_CONSTANTS_2ND -diff -merge
 
 # Keep generated QE oracle inputs and outputs reviewable as plain text.
 kaldo/tests/si-crystal/qe/matdyn_elastic_reference.in text diff merge
