@@ -1145,7 +1145,12 @@
             <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_save_formatted_property</span><span class="p">(</span><span class="n">property_name</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">data</span><span class="p">)</span>
 
     <span class="nd">@lazy_property</span><span class="p">(</span>
-        <span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span><span class="p">)</span>
+        <span class="n">label</span><span class="o">=</span><span class="p">(</span>
+            <span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_kernel&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
+        <span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">conductivity</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
 <span class="sd">        Calculate the thermal conductivity per mode in W/m/K</span>
@@ -1185,7 +1190,12 @@
         <span class="k">return</span> <span class="n">cond</span><span class="o">.</span><span class="n">real</span>
 
     <span class="nd">@lazy_property</span><span class="p">(</span>
-        <span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span><span class="p">)</span>
+        <span class="n">label</span><span class="o">=</span><span class="p">(</span>
+            <span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_kernel&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
+        <span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">mean_free_path</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
 <span class="sd">        Calculate the mean_free_path per mode in A</span>
@@ -1213,7 +1223,12 @@
         <span class="k">return</span> <span class="n">mfp</span><span class="o">.</span><span class="n">real</span>
 
     <span class="nd">@lazy_property</span><span class="p">(</span>
-        <span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span><span class="p">)</span>
+        <span class="n">label</span><span class="o">=</span><span class="p">(</span>
+            <span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_kernel&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
+        <span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">diffusivity</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
 <span class="sd">        Calculate the diffusivity, for each k point in k_points and each mode.</span>

@@ -1808,6 +1808,51 @@
             <span class="o">+</span> <span class="n">third_live</span>
         <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_has_fixed_third_bandwidth</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return whether an explicit fixed third_bandwidth overrides adaptive sigma.&quot;&quot;&quot;</span>
+        <span class="n">tb</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">third_bandwidth</span>
+        <span class="k">if</span> <span class="n">tb</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">tb</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">)</span> <span class="ow">or</span> <span class="n">np</span><span class="o">.</span><span class="n">ndim</span><span class="p">(</span><span class="n">tb</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">tb</span><span class="p">))</span>
+        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">tb</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_broadening_kernel_cache_component</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the cache path component for adaptive non-default kernels.</span>
+
+<span class="sd">        Returns ``None`` for default ShengBTE or when an explicit</span>
+<span class="sd">        ``third_bandwidth`` overrides adaptive broadening, matching the worker</span>
+<span class="sd">        branch in :func:`_compute_kpoint_projection`. For adaptive TDEP, emits</span>
+<span class="sd">        ``kern_tdep_sigma_thz`` (plus a round-trip prefactor suffix when</span>
+<span class="sd">        ``smearing_prefactor != 1.0``) so cyclic-THz caches stay isolated from</span>
+<span class="sd">        released ``kern_tdep`` caches.</span>
+<span class="sd">        &quot;&quot;&quot;</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_fixed_third_bandwidth</span><span class="p">()</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span> <span class="o">==</span> <span class="s2">&quot;shengbte&quot;</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span> <span class="o">==</span> <span class="s2">&quot;tdep&quot;</span><span class="p">:</span>
+            <span class="n">component</span> <span class="o">=</span> <span class="s2">&quot;kern_tdep_sigma_thz&quot;</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">smearing_prefactor</span> <span class="o">!=</span> <span class="mf">1.0</span><span class="p">:</span>
+                <span class="n">component</span> <span class="o">+=</span> <span class="s2">&quot;_sp&quot;</span> <span class="o">+</span> <span class="nb">repr</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">smearing_prefactor</span><span class="p">))</span>
+            <span class="k">return</span> <span class="n">component</span>
+        <span class="k">return</span> <span class="s2">&quot;kern_&quot;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_projection_resume_dir</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">support_digest</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the namespaced resume directory for ``projection_output_dir``.&quot;&quot;&quot;</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">projection_output_dir</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="c1"># Resume files are numerical results, not generic work markers.</span>
+        <span class="c1"># Put each interpolation/support topology and adaptive non-default</span>
+        <span class="c1"># broadening kernel in its own namespace so stale or other-kernel</span>
+        <span class="c1"># checkpoints cannot satisfy a run.</span>
+        <span class="n">output_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">projection_output_dir</span><span class="p">,</span>
+            <span class="s2">&quot;ifc_&quot;</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_cache_key</span> <span class="o">+</span> <span class="s2">&quot;_&quot;</span> <span class="o">+</span> <span class="n">support_digest</span><span class="p">[:</span><span class="mi">16</span><span class="p">],</span>
+        <span class="p">)</span>
+        <span class="n">kernel_component</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_broadening_kernel_cache_component</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">kernel_component</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">output_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_dir</span><span class="p">,</span> <span class="n">kernel_component</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">output_dir</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_folder_path_components</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">label</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Get folder path components for Phonons-specific attributes.&quot;&quot;&quot;</span>
         <span class="n">components</span> <span class="o">=</span> <span class="p">[]</span>
@@ -1843,13 +1888,13 @@
             <span class="n">components</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s1">&#39;br_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">broadening_shape</span><span class="p">))</span>
 
         <span class="c1"># broadening_kernel (and its smearing prefactor) change the adaptive</span>
-        <span class="c1"># sigma whenever third_bandwidth is None. Only emit a component for</span>
-        <span class="c1"># the non-default kernel so existing ShengBTE caches keep their paths.</span>
-        <span class="k">if</span> <span class="s1">&#39;&lt;broadening_kernel&gt;&#39;</span> <span class="ow">in</span> <span class="n">label</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span> <span class="o">!=</span> <span class="s1">&#39;shengbte&#39;</span><span class="p">:</span>
-            <span class="n">component</span> <span class="o">=</span> <span class="s1">&#39;kern_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span><span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">smearing_prefactor</span> <span class="o">!=</span> <span class="mf">1.0</span><span class="p">:</span>
-                <span class="n">component</span> <span class="o">+=</span> <span class="s1">&#39;_sp&#39;</span> <span class="o">+</span> <span class="nb">format</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">smearing_prefactor</span><span class="p">,</span> <span class="s1">&#39;g&#39;</span><span class="p">)</span>
-            <span class="n">components</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">component</span><span class="p">)</span>
+        <span class="c1"># sigma whenever no explicit fixed third_bandwidth is active. Only emit</span>
+        <span class="c1"># a component for non-default adaptive kernels so existing ShengBTE and</span>
+        <span class="c1"># fixed-width caches keep their paths.</span>
+        <span class="k">if</span> <span class="s1">&#39;&lt;broadening_kernel&gt;&#39;</span> <span class="ow">in</span> <span class="n">label</span><span class="p">:</span>
+            <span class="n">component</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_broadening_kernel_cache_component</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">component</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">components</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">component</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="s1">&#39;&lt;is_balanced&gt;&#39;</span> <span class="ow">in</span> <span class="n">label</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_balanced</span><span class="p">:</span>
             <span class="n">components</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s1">&#39;balanced&#39;</span><span class="p">)</span>
@@ -3042,15 +3087,7 @@
         <span class="p">)</span>
 
         <span class="n">worker_fn</span> <span class="o">=</span> <span class="n">functools</span><span class="o">.</span><span class="n">partial</span><span class="p">(</span><span class="n">_compute_kpoint_projection</span><span class="p">,</span> <span class="o">**</span><span class="n">shared</span><span class="p">)</span>
-        <span class="n">output_dir</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">projection_output_dir</span>
-        <span class="k">if</span> <span class="n">output_dir</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="c1"># Resume files are numerical results, not generic work markers.</span>
-            <span class="c1"># Put each interpolation/support topology in its own namespace so</span>
-            <span class="c1"># a periodic or pre-refactor checkpoint cannot satisfy a WS run.</span>
-            <span class="n">output_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                <span class="n">output_dir</span><span class="p">,</span>
-                <span class="s2">&quot;ifc_&quot;</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_cache_key</span> <span class="o">+</span> <span class="s2">&quot;_&quot;</span> <span class="o">+</span> <span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">digest</span><span class="p">[:</span><span class="mi">16</span><span class="p">],</span>
-            <span class="p">)</span>
+        <span class="n">output_dir</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_projection_resume_dir</span><span class="p">(</span><span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">digest</span><span class="p">)</span>
 
         <span class="c1"># Memory handling:</span>
         <span class="c1"># - output_dir set: write to disk inside the loop and DROP the</span>
