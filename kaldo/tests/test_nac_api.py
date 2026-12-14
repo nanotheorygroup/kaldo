@@ -859,6 +859,8 @@ def test_second_order_nac_guards_and_qe_bypass_run_ahead_of_caches(tmp_path, mon
         _ = second.nac_short_range_force_constants
     with pytest.raises(NotImplementedError, match="dipole-subtracted"):
         second.get_nac_short_range_force_constants(np.diag(second.supercell))
+    with pytest.raises(NotImplementedError, match="dipole-subtracted"):
+        second.get_nac_precomputed()
 
     # QE q2r bypasses Gonze subtraction, writes no Gonze .npy file, and refreshes on IFC2/header edits.
     mgo_fc = ForceConstants.from_folder(
@@ -891,3 +893,52 @@ def test_second_order_nac_guards_and_qe_bypass_run_ahead_of_caches(tmp_path, mon
     np.testing.assert_allclose(
         bundle_2["static_data"]["masses"], masses_1 * 2.0, rtol=1e-12, atol=1e-12
     )
+
+
+def test_second_order_nac_and_ordinary_paths_share_typed_ifc2_digest(tmp_path):
+    """Ordinary-first and NAC-first share one typed IFC2 digest and distinguish dtypes."""
+    q_point = np.array([0.08, 0.01, 0.03], dtype=np.float64)
+
+    # 1. Ordinary-first (is_nac=False) vs NAC-first must produce identical Gonze keys.
+    ordinary_first = _make_polar_rocksalt_second(tmp_path / "ord_first")
+    nac_first = _make_polar_rocksalt_second(tmp_path / "nac_first")
+    _ = HarmonicWithQ(q_point, ordinary_first, storage="memory", is_nac=False).frequency
+    assert (
+        ordinary_first._nac_short_range_cache_key()
+        == nac_first._nac_short_range_cache_key()
+    )
+
+    # 2. Same raw bytes interpreted as native <f8 vs big-endian >f8 after ordinary-first.
+    shared = tmp_path / "shared_endian"
+    raw_scalar = bytes.fromhex("4010000000002040")
+    val_le = float(np.frombuffer(raw_scalar, dtype="<f8")[0])
+    val_be = float(np.frombuffer(raw_scalar, dtype=">f8")[0])
+    assert abs(val_le - val_be) > 3.0
+
+    sec_le = _make_polar_rocksalt_second(shared)
+    sec_be = _make_polar_rocksalt_second(shared)
+    arr_le = np.zeros_like(sec_le.value, dtype="<f8")
+    for atom in range(2):
+        for axis in range(3):
+            arr_le[0, atom, axis, 0, atom, axis] = val_le
+            arr_le[0, atom, axis, 0, 1 - atom, axis] = -val_le
+    raw_bytes = arr_le.tobytes()
+    arr_be = np.frombuffer(raw_bytes, dtype=">f8").reshape(arr_le.shape).copy()
+    assert arr_le.tobytes() == arr_be.tobytes()
+    assert arr_le.dtype != arr_be.dtype
+
+    sec_le.value = arr_le
+    sec_be.value = arr_be
+    _ = HarmonicWithQ(q_point, sec_le, storage="memory", is_nac=False).frequency
+    _ = HarmonicWithQ(q_point, sec_be, storage="memory", is_nac=False).frequency
+    assert sec_le._nac_short_range_cache_key() != sec_be._nac_short_range_cache_key()
+
+    fc_le = sec_le.nac_short_range_force_constants.copy()
+    fc_be = sec_be.nac_short_range_force_constants.copy()
+
+    cold_be = _make_polar_rocksalt_second(tmp_path / "cold_be")
+    cold_be.value = arr_be.copy()
+    fc_cold_be = cold_be.nac_short_range_force_constants.copy()
+
+    assert float(np.max(np.abs(fc_le - fc_be))) > 1.0
+    np.testing.assert_allclose(fc_be, fc_cold_be, rtol=1e-12, atol=1e-12)

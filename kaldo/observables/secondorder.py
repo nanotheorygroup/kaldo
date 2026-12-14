@@ -310,6 +310,7 @@ class SecondOrder(ForceConstant, Storable):
     def get_nac_precomputed(self, nac_bvk_supercell_matrix=None):
         """Return cached NAC kernel data and any convention-required mapping."""
         require_full_pbc_for_nac(self.atoms)
+        self._refuse_dipole_subtracted_fc()
         matrix = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
         key = self._nac_precomputed_cache_key(matrix)
         if key not in self._nac_precomputed_cache:
