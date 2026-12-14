@@ -3,13 +3,13 @@ kaldo
 Anharmonic Lattice Dynamics
 """
 import numpy as np
-from sparse import COO
-from kaldo.grid import wrap_coordinates
+from kaldo.grid import SupercellGrid
+from kaldo.grid import Grid, NonDiagonalGrid, wrap_lattice_vector_to_replica
 from kaldo.observables.secondorder import SecondOrder
 from kaldo.observables.thirdorder import ThirdOrder
 from kaldo.observables.fourthorder import FourthOrder
 from kaldo.helpers.logger import get_logger
-from kaldo.observables.harmonic_with_q import HarmonicWithQ
+from kaldo.observables.harmonic_with_q import HarmonicWithQ, _HarmonicIFCInterpolation
 import ase.units as units
 logging = get_logger()
 
@@ -17,9 +17,23 @@ MAIN_FOLDER = 'displacement'
 
 
 def _normalize_supercell(supercell: tuple[int, int, int] | np.ndarray | None):
+    """Return a diagonal triple or an exact integer expansion matrix.
+
+    Length-three repetitions keep their historical int() coercion; general
+    matrices define a finite lattice quotient, so they must be exactly
+    integer and are checked for nonsingularity by ``SupercellGrid``.
+    """
     if supercell is None:
         return None
-    return tuple(int(value) for value in supercell)
+    array = np.asarray(supercell)
+    if array.shape == (3,):
+        return tuple(int(value) for value in array)
+    if array.shape == (3, 3):
+        rounded = np.rint(array).astype(int)
+        if not np.allclose(array, rounded, rtol=0, atol=1e-12):
+            raise ValueError("supercell matrix must be integer-valued")
+        return rounded
+    raise ValueError("supercell must be a length-3 diagonal or integer 3x3 matrix")
 
 
 class ForceConstants:
@@ -31,11 +45,11 @@ class ForceConstants:
     ----------
     atoms: Tabulated xyz files or ASE Atoms object
         The atoms to work on.
-    supercell: tuple[int, int, int], optional
-        Size of supercell given by the number of repetitions (l, m, n) of
-        the small unit cell in each direction.
+    supercell: tuple[int, int, int] or array-like (3, 3), optional
+        Diagonal repetitions ``(l, m, n)`` or an integer expansion matrix
+        whose determinant gives the number of primitive cells.
         Default: (1, 1, 1)
-    third_supercell: tuple[int, int, int], optional
+    third_supercell: tuple[int, int, int] or array-like (3, 3), optional
         Same as supercell, but for the third order force constant matrix.
         If not provided, it's copied from supercell.
         Default: ``self.supercell``
@@ -72,9 +86,11 @@ class ForceConstants:
         The number of possible vibrational modes in the system from a lattice dynamics perspective. Equivalent to
         3*n_atoms where the factor of 3 comes from the 3 Cartesian directions.
     n_replicas: int
-        The number of repeated unit cells represented in the system. Equivalent to ``np.prod(supercell)``.
+        Number of periodic supercell classes, ``abs(det(supercell_matrix))``.
+        For a diagonal three-vector this is ``np.prod(supercell)``.
     n_replicated_atoms: int
-        The number of atoms represented in the system. Equivalent to ``n_atoms * np.prod(supercell)``
+        Number of atoms in the physical replicated structure,
+        ``n_atoms * n_replicas``.
     cell_inv: np.array(3, 3)
         A 3x3 matrix which satisfies AB=I where A is the matrix of cell vectors, I is the identity matrix, and B is the
         cell_inv matrix.
@@ -83,8 +99,8 @@ class ForceConstants:
     """
     def __init__(self,
                  atoms,
-                 supercell: tuple[int, int, int] = (1, 1, 1),
-                 third_supercell: tuple[int, int, int] | None = None,
+                 supercell: tuple[int, int, int] | np.ndarray = (1, 1, 1),
+                 third_supercell: tuple[int, int, int] | np.ndarray | None = None,
                  folder: str = MAIN_FOLDER,
                  distance_threshold: float | None = None,
                  second_order: SecondOrder | None = None,
@@ -95,10 +111,20 @@ class ForceConstants:
         # Store the user defined information to the object
         self.atoms = atoms
         self.supercell = _normalize_supercell(supercell)
-        self.third_supercell = _normalize_supercell(third_supercell) or self.supercell
+        normalized_third = _normalize_supercell(third_supercell)
+        self.third_supercell = (
+            self.supercell if normalized_third is None else normalized_third
+        )
         self.n_atoms = atoms.positions.shape[0]
         self.n_modes = self.n_atoms * 3
-        self.n_replicas = np.prod(self.supercell)
+        if second_order is not None:
+            self.supercell_grid = second_order.supercell_grid
+        else:
+            matrix = np.asarray(self.supercell)
+            if matrix.shape == (3,):
+                matrix = np.diag(matrix)
+            self.supercell_grid = SupercellGrid(matrix)
+        self.n_replicas = self.supercell_grid.size
         self.n_replicated_atoms = self.n_replicas * self.n_atoms
         self.cell_inv = np.linalg.inv(atoms.cell)
         self.folder = folder
@@ -146,10 +172,10 @@ class ForceConstants:
     @classmethod
     def from_folder(cls,
                     folder: str,
-                    supercell: tuple[int, int, int] = (1, 1, 1),
+                    supercell: tuple[int, int, int] | np.ndarray = (1, 1, 1),
                     format: str = 'numpy',
                     third_energy_threshold: float = 0.,
-                    third_supercell: tuple[int, int, int] | None = None,
+                    third_supercell: tuple[int, int, int] | np.ndarray | None = None,
                     is_acoustic_sum: bool = False,
                     only_second: bool = False,
                     include_fourth: bool = False,
@@ -179,9 +205,13 @@ class ForceConstants:
         ----------
         folder : str
             Chosen folder to load in system information.
-        supercell : (int, int, int), optional
-            Number of unit cells in each cartesian direction replicated to form the input structure.
-            Default is (1, 1, 1)
+        supercell : (int, int, int) or array-like (3, 3), optional
+            Diagonal repetitions or an integer primitive-to-supercell
+            expansion matrix. ``format='tdep'`` is the complete matrix-aware
+            combined IFC2/IFC3 file route; legacy compact readers require a
+            diagonal supercell. For TDEP, the matrix inferred from
+            ``infile.ucposcar`` and ``infile.ssposcar`` is authoritative.
+            Default: (1, 1, 1)
         format : 'numpy', 'eskm', 'lammps', 'vasp-sheng', 'qe-sheng', 'vasp-d3q', 'qe-d3q', 'hiphive', 'tdep', 'gpumd'
             Format of force constant information being loaded into ForceConstants object.
             Default is ``'numpy'``
@@ -192,16 +222,30 @@ class ForceConstants:
         distance_threshold : float, optional
             When calculating force constants, contributions from atoms further than the
             distance threshold will be ignored.
-        third_supercell : (int, int, int), optional
-            Takes in the unit cell for the third order force constant matrix.
-            Default is self.supercell
+        third_supercell : (int, int, int) or array-like (3, 3), optional
+            Supercell topology for the third-order force constants. If not
+            supplied, the resolved second-order topology is used.
+            Default: ``None``
         is_acoustic_sum : Bool, optional
             If true, the acoustic sum rule is applied to the dynamical matrix.
             Default is False
+        only_second : bool, optional
+            Load only harmonic force constants and leave IFC3 unconstructed.
+            Default: False
+        include_fourth : bool, optional
+            Also load ``infile.forceconstant_fourthorder``. Currently valid
+            only for ``format='tdep'`` and ignored when ``only_second=True``.
+            Default: False
         chunk_size : int, optional
             Number of entries to process per chunk when reading sparse third order files.
             Larger values use more memory but may be faster for very large files.
             Default: 100000
+        supercell_matrix : array-like (3, 3), optional
+            Expected integer expansion matrix for TDEP input. The structure
+            files define the authoritative matrix; a mismatch raises an error.
+            Other formats normally express the topology through ``supercell``
+            and ``third_supercell``.
+            Default: None
 
         Returns
         -------
@@ -231,7 +275,9 @@ class ForceConstants:
         resolved_supercell = _normalize_supercell(second_order.supercell)
 
         third_order = None
-        target_third_supercell = third_supercell or resolved_supercell
+        target_third_supercell = (
+            resolved_supercell if third_supercell is None else third_supercell
+        )
 
         if not only_second:
             third_order = ThirdOrder.load(folder=folder,
@@ -239,7 +285,11 @@ class ForceConstants:
                                           format=effective_third_format,
                                           third_energy_threshold=third_energy_threshold,
                                           chunk_size=chunk_size,
-                                          supercell_matrix=supercell_matrix)
+                                          supercell_matrix=supercell_matrix,
+                                          atoms_override=(second_order.atoms
+                                                          if effective_third_format in
+                                                          ('qe-sheng', 'shengbte-qe', 'qe-d3q', 'shengbte-d3q')
+                                                          else None))
             target_third_supercell = _normalize_supercell(third_order.supercell)
 
         fourth_order = None
@@ -262,71 +312,183 @@ class ForceConstants:
                    fourth_order=fourth_order,
                    is_acoustic_sum=is_acoustic_sum)
 
-    def unfold_third_order(self, reduced_third=None, distance_threshold=None):
+    @staticmethod
+    def _build_shifted_rep(grid) -> np.ndarray:
+        """Return shifted_rep[rep_i, rel] = index of (grid[rep_i] + grid[rel]) in the replica table.
+
+        For a diagonal Grid uses fast modular arithmetic + ravel_multi_index.
+        For a NonDiagonalGrid uses wrap_lattice_vector_to_replica so that the
+        non-diagonal PBC is handled correctly.
         """
-        This method extrapolates a third order force constant matrix from a unit
-        cell into a matrix for a larger supercell.
+        if isinstance(grid, NonDiagonalGrid):
+            table = grid._replica_table                              # (n_rep, 3) int
+            M = np.rint(grid._M).astype(int)
+            n_rep = len(table)
+
+            # All pairwise sums: (n_rep, n_rep, 3)
+            sums = table[:, None, :] + table[None, :, :]
+
+            # Step 1: [0,1) sc-fractional wrap (vectorized).
+            # Mirrors what build_supercell_replica_mapping does before norm-min.
+            inv_M = np.linalg.inv(M.astype(float))
+            frac = sums.astype(float) @ inv_M                              # (n_rep, n_rep, 3)
+            wrapped = np.rint((frac - np.floor(frac + 1e-4)) @ M).astype(int)  # (n_rep, n_rep, 3)
+
+            # Step 2: norm-minimal search over {-1,0,1}^3 — same shifts used
+            # when the table was built, so exactly one candidate matches each (i,j).
+            sv = np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1],
+                                      indexing='ij')).reshape(3, -1).T   # (27, 3)
+            candidates = wrapped[:, :, None, :] - (sv @ M)[None, None, :, :]  # (n_rep, n_rep, 27, 3)
+
+            # matches[i, j, s, k] = True when candidates[i,j,s] == table[k]
+            matches = (candidates[:, :, :, None, :] == table[None, None, None, :, :]).all(axis=-1)
+            matched = matches.any(axis=2)   # (n_rep, n_rep, n_rep): any shift hits table[k]?
+
+            if not matched.any(axis=-1).all():
+                raise ValueError("Replica sum not found; the replica table may be incomplete.")
+
+            return np.argmax(matched, axis=-1)   # (n_rep, n_rep)
+        else:
+            supercell = grid.grid_shape
+            grid_arr = grid.grid(is_wrapping=False)                                    # (n_rep, 3)
+            combined = (grid_arr[:, np.newaxis, :] + grid_arr[np.newaxis, :, :]) % np.array(supercell)
+            return np.ravel_multi_index(
+                combined.reshape(-1, 3).T, supercell, order=grid.order
+            ).reshape(grid.grid_size, grid.grid_size)
+
+
+    def irred_to_full(self, order: int, grid: Grid | None = None) -> np.ndarray:
+        """Reconstruct the full IFC tensor from the irreducible part stored in this object.
+
+        The irreducible tensor (``self.second`` or ``self.third``) suppresses the replica index
+        of the first atom (always cell 0 by translational convention).  Translational symmetry
+        gives:
+
+            fc_full[rep_i, uc_i, :, abs_j, uc_j, :, ...]
+                = ifc_irred[uc_i, :, rel_j, uc_j, :, ...]
+
+        where  abs_j = shifted_rep[rep_i, rel_j]
+        and    shifted_rep = ForceConstants._build_shifted_rep(grid).
+
+        For the loop-based assignment pattern (resolving ``???`` for 3rd order)::
+
+            shifted_rep = ForceConstants._build_shifted_rep(grid)
+            for rep_i in range(n_rep):
+                for uc_i, rep_j, uc_j, rep_k, uc_k in ...:
+                    fc3_out[rep_i, uc_i, :,
+                            shifted_rep[rep_i, rep_j], uc_j, :,
+                            shifted_rep[rep_i, rep_k], uc_k, :] += ifc3_irred[uc_i, :, rep_j, uc_j, :, rep_k, uc_k, :]
 
         Parameters
         ----------
-        reduced_third : array, optional
-            The third order force constant matrix.
-            Default is ``self.third``
-        distance_threshold : float, optional
-            When calculating force constants, contributions from atoms further than
-            the distance threshold will be ignored.
-            Default is ``self.distance_threshold``
+        order : int
+            IFC order; 2 or 3.
+        grid : Grid, optional
+            Supercell grid.  Defaults to a grid reconstructed from the
+            object's SNF mapping (non-diagonal) or its translation
+            support (diagonal).
+
+        Returns
+        -------
+        fc_full : np.ndarray
+            Full IFC tensor of shape ``(n_rep, n_unit, 3) * order``.
         """
-        logging.info('Unfolding third order matrix')
-        if distance_threshold is None:
-            if self.distance_threshold is not None:
-                distance_threshold = self.distance_threshold
+        if order not in (2, 3):
+            raise ValueError(f'order must be 2 or 3, got {order}.')
+
+        n_unit = self.n_atoms
+
+        if order == 2:
+            ifc_obj = self.second
+            raw = np.asarray(ifc_obj.value[0], dtype=np.float64)
+        else:
+            ifc_obj = self.third
+            n_rep_obj = ifc_obj.translation_support.size
+            raw = ifc_obj.value
+            if hasattr(raw, 'todense'):
+                raw = raw.todense()
+            raw = np.asarray(raw, dtype=np.float64).reshape(n_unit, 3, n_rep_obj, n_unit, 3, n_rep_obj, n_unit, 3)
+
+        if grid is None:
+            mapping = getattr(ifc_obj, "_snf_mapping", None)
+            if mapping is not None:
+                grid = NonDiagonalGrid(
+                    replica_table=np.asarray(mapping["replica_table"], dtype=int),
+                    M=mapping["M"],
+                )
             else:
-                raise ValueError('Please specify a distance threshold in Angstrom')
+                support = ifc_obj.translation_support
+                matrix = np.asarray(support.supercell.matrix)
+                if not np.array_equal(matrix, np.diag(np.diag(matrix))):
+                    raise ValueError(
+                        "irred_to_full needs an SNF mapping for a "
+                        "non-diagonal supercell; this object has none."
+                    )
+                grid = Grid(
+                    tuple(int(x) for x in np.diag(matrix)),
+                    support.supercell.order,
+                )
 
-        logging.info('Distance threshold: ' + str(distance_threshold) + ' A')
-        if (self.atoms.cell[0, 0] / 2 < distance_threshold) | \
-                (self.atoms.cell[1, 1] / 2 < distance_threshold) | \
-                (self.atoms.cell[2, 2] / 2 < distance_threshold):
-            logging.warning('The cell size should be at least twice the distance threshold')
-        if reduced_third is None:
-            reduced_third = self.third.value
-        n_unit_atoms = self.n_atoms
-        atoms = self.atoms
-        n_replicas = self.n_replicas
-        replicated_cell_inv = np.linalg.inv(self.third.replicated_atoms.cell)
+        # The stored translation axis may hold literal per-pair file vectors
+        # in an order or count that differs from the grid's
+        # replica enumeration. Translational expansion needs the closed
+        # det(M) table, so fold the axis onto grid indices first. Congruent
+        # vectors are periodic images; their force constants add.
+        translations = np.asarray(
+            ifc_obj.translation_support.translations, dtype=int
+        )
+        if isinstance(grid, NonDiagonalGrid):
+            class_table = np.asarray(grid._replica_table, dtype=int)
+            M = np.rint(grid._M).astype(int)
+            class_ids = [
+                int(wrap_lattice_vector_to_replica(R, class_table, M))
+                for R in translations
+            ]
+            if any(class_id < 0 for class_id in class_ids):
+                raise ValueError(
+                    "an IFC translation does not reduce to any replica class"
+                )
+        else:
+            class_ids = np.ravel_multi_index(
+                np.mod(translations, grid.grid_shape).T,
+                grid.grid_shape,
+                order=grid.order,
+            )
+        if order == 2:
+            folded = np.zeros(
+                (n_unit, 3, grid.grid_size, n_unit, 3), dtype=np.float64
+            )
+            for source_id, class_id in enumerate(class_ids):
+                folded[:, :, class_id, :, :] += raw[:, :, source_id, :, :]
+            raw = folded
+        else:
+            folded = np.zeros(
+                (n_unit, 3, grid.grid_size, n_unit, 3, grid.grid_size, n_unit, 3),
+                dtype=np.float64,
+            )
+            for r2, c2 in enumerate(class_ids):
+                for r3, c3 in enumerate(class_ids):
+                    folded[:, :, c2, :, :, c3, :, :] += raw[:, :, r2, :, :, r3, :, :]
+            raw = folded
 
-        reduced_third = reduced_third.reshape(
-            (n_unit_atoms, 3, n_replicas, n_unit_atoms, 3, n_replicas, n_unit_atoms, 3))
-        replicated_positions = self.third.replicated_atoms.positions.reshape((n_replicas, n_unit_atoms, 3))
-        dxij_reduced = wrap_coordinates(atoms.positions[:, np.newaxis, np.newaxis, :]
-                                        - replicated_positions[np.newaxis, :, :, :], self.third.replicated_atoms.cell,
-                                        replicated_cell_inv)
-        indices = np.argwhere(np.linalg.norm(dxij_reduced, axis=-1) < distance_threshold)
+        n_rep = grid.grid_size
+        # Relative-replica axes in the irreducible tensor: 2, 5, ... (one per non-first atom)
+        replica_axes = [3 * j - 1 for j in range(1, order)]
 
-        coords = []
-        values = []
-        for index in indices:
-            for l in range(n_replicas):
-                for j in range(n_unit_atoms):
-                    dx2 = dxij_reduced[index[0], l, j]
+        shifted_rep = self._build_shifted_rep(grid)        # (n_rep, n_rep)
+        inv_shifted_rep = np.argsort(shifted_rep, axis=1)  # inv_shifted_rep[rep_i, abs] = rel
 
-                    is_storing = (np.linalg.norm(dx2) < distance_threshold)
-                    if is_storing:
-                        for alpha in range(3):
-                            for beta in range(3):
-                                for gamma in range(3):
-                                    coords.append([index[0], alpha, index[1], index[2], beta, l, j, gamma])
-                                    values.append(reduced_third[index[0], alpha, 0, index[2], beta, 0, j, gamma])
+        full_shape = (n_rep, n_unit, 3) * order
+        fc_full = np.zeros(full_shape, dtype=np.float64)
 
-        logging.info('Created unfolded third order')
+        for rep_i in range(n_rep):
+            inv_perm = inv_shifted_rep[rep_i]
+            temp = raw
+            for ax in replica_axes:
+                temp = np.take(temp, inv_perm, axis=ax)
+            fc_full[rep_i] = temp
 
-        shape = (n_unit_atoms, 3, n_replicas, n_unit_atoms, 3, n_replicas, n_unit_atoms, 3)
-        expanded_third = COO(np.array(coords).T, np.array(values), shape)
-        expanded_third = expanded_third.reshape(
-            (n_unit_atoms * 3, n_replicas * n_unit_atoms * 3, n_replicas * n_unit_atoms * 3))
-        return expanded_third
-
+        return fc_full
 
     def elastic_prop(self):
         """
@@ -350,38 +512,13 @@ class ForceConstants:
         atoms = self.atoms
         masses = atoms.get_masses()
         volume = atoms.get_volume()
-        # The dynmat replica axis and list_of_replicas both follow the grid
-        # declared by the loader, so they pair directly. A former
-        # unconditional C-override here compensated for loaders that
-        # declared F over C-ordered data (QE fixed in #272, VASP alongside
-        # this change); on self-consistent F loads such as hiphive it
-        # mispaired the vectors and corrupted the tensor.
-        list_of_replicas = self.second.list_of_replicas
-
-        dynmat = self.second.dynmat[0]  # units THz^2
-        positions = self.atoms.positions
         n_unit = atoms.positions.shape[0]
-
-        distance = (
-            positions[:, np.newaxis, np.newaxis, :] -
-            (positions[np.newaxis, np.newaxis, :, :] +
-             list_of_replicas[np.newaxis, :, np.newaxis, :])
-        )
-
-        # First order term of the expansion of dynamical matrix
-        d1 = np.einsum(
-            'iljx,ibljc->ibjcx',
-            distance.astype(complex),
-            dynmat.numpy().astype(complex)
-        )
-
-        # Second order term of the expansion of dynamical matrix
-        d2 = -np.einsum(
-            'iljx,iljy,ibljc->ibjcxy',
-            distance.astype(complex),
-            distance.astype(complex),
-            dynmat.numpy().astype(complex)
-        )
+        # Elasticity is the q->0 expansion of the same interpolated harmonic
+        # matrix used for frequencies and velocities. Reuse its pair-specific
+        # Wigner--Seitz geometry so a skew cell cannot pair one raw replica
+        # representative with every basis-atom pair.
+        interpolation = _HarmonicIFCInterpolation.build(self.second, "auto")
+        d1, d2 = interpolation.real_space_moments()
 
         # Compute Gamma tensor as eq.6
         h0 = HarmonicWithQ(np.array([0, 0, 0]), self.second, storage='numpy')

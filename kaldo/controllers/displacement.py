@@ -5,7 +5,7 @@ import numpy as np
 from concurrent.futures import as_completed
 from kaldo.helpers.logger import get_logger
 from kaldo.parallel import (
-    dispatch_with_resume, get_executor, is_parallel, validate_parallel_calculator,
+    dispatch_with_resume, get_executor, is_parallel, resolve_n_workers, validate_parallel_calculator,
 )
 from sparse import COO
 logging = get_logger()
@@ -33,7 +33,10 @@ def _get_symmetry_maps(atoms, supercell, symprec=1e-5):
     grid = np.array(list(np.ndindex(nx, ny, nz)), dtype=int)
 
     lattice = atoms.cell[:]
-    scaled_pos = atoms.get_scaled_positions()
+    # Unwrapped: the force constants index atom i at atoms.positions[i] plus replica
+    # vectors, so images and cell shifts must refer to these positions. Wrapping moves
+    # an atom that sits just below a cell face into the next cell.
+    scaled_pos = atoms.get_scaled_positions(wrap=False)
     dataset = spglib.get_symmetry_dataset(
         (lattice, scaled_pos, atoms.numbers), symprec=symprec
     )
@@ -87,12 +90,10 @@ def _get_symmetry_maps(atoms, supercell, symprec=1e-5):
     for k in range(n_ops):
         R, t = rotations[k], translations[k]
         imgs    = scaled_pos @ R.T + t[np.newaxis, :]
-        shifts  = np.floor(imgs + 0.5 * symprec).astype(int)
-        imgs_w  = imgs - shifts
         for i in range(n_unit):
-            diffs = imgs_w[i] - scaled_pos
-            diffs -= np.round(diffs)
-            norms = np.linalg.norm(diffs, axis=1)
+            diffs = imgs[i] - scaled_pos
+            shifts = np.round(diffs)
+            norms = np.linalg.norm(diffs - shifts, axis=1)
             ip = int(np.argmin(norms))
             if norms[ip] > symprec * 10:
                 raise RuntimeError(
@@ -100,7 +101,7 @@ def _get_symmetry_maps(atoms, supercell, symprec=1e-5):
                     "Increase symprec or check the structure."
                 )
             atom_map[k, i]    = ip
-            cell_shifts[k, i] = shifts[i]
+            cell_shifts[k, i] = shifts[ip]
 
     return {
         'rotations': rotations,
@@ -367,6 +368,16 @@ def calculate_second(atoms, replicated_atoms, second_order_delta, is_verbose=Fal
             validate_parallel_calculator(calculator, method='calculate_second')
         elif getattr(replicated_atoms, 'calc', None) is not None:
             validate_parallel_calculator(replicated_atoms.calc, method='calculate_second')
+        # Memory-safe worker resolution (kaldo.parallel.memory): auto-select
+        # when n_workers is None, raise before dispatch when an explicit
+        # request would exhaust memory and swap-thrash.
+        n_workers = resolve_n_workers(
+            n_workers, len(atoms), len(replicated_atoms) // len(atoms),
+            use_scratch=scratch_dir is not None,
+            calculator=calculator if calculator is not None else getattr(replicated_atoms, 'calc', None),
+            replicated_atoms=replicated_atoms,
+            mode='second',
+        )
     if use_symmetry and scratch_dir is not None:
         raise ValueError(
             "use_symmetry=True is not compatible with scratch_dir. "
@@ -664,8 +675,9 @@ def calculate_third(atoms, replicated_atoms, third_order_delta, distance_thresho
         are accumulated in memory (original behaviour).
     keep_scratch : bool
         If True, scratch files are preserved after successful assembly. If False
-        (default), each file is deleted as it is consumed during assembly, and the
-        directory is removed if empty.
+        (default), scratch files and sentinels are removed only after the tensor
+        is fully built (a failure mid-assembly never destroys computed forces),
+        and the directory is removed if empty.
     jat_flush_every : int
         Number of jat iterations to buffer before flushing to disk. Only used
         when ``scratch_dir`` is set. Default 50.
@@ -677,6 +689,17 @@ def calculate_third(atoms, replicated_atoms, third_order_delta, distance_thresho
             validate_parallel_calculator(calculator, method='calculate_third')
         elif getattr(replicated_atoms, 'calc', None) is not None:
             validate_parallel_calculator(replicated_atoms.calc, method='calculate_third')
+        # Memory-safe worker resolution (kaldo.parallel.memory): auto-select
+        # when n_workers is None, raise before dispatch when an explicit
+        # request would exhaust memory and swap-thrash.
+        n_workers = resolve_n_workers(
+            n_workers, len(atoms), len(replicated_atoms) // len(atoms),
+            use_scratch=scratch_dir is not None,
+            calculator=calculator if calculator is not None else getattr(replicated_atoms, 'calc', None),
+            replicated_atoms=replicated_atoms,
+            mode='third',
+            jat_flush_every=jat_flush_every,
+        )
     if use_symmetry and scratch_dir is not None:
         raise ValueError(
             "use_symmetry=True is not compatible with scratch_dir. "
@@ -956,38 +979,56 @@ def _flush_chunk_third(scratch_dir, iat, chunk_id, chunk_coords, chunk_values):
 
 
 def _assemble_from_scratch_third(scratch_dir, n_atoms, n_replicas, keep_scratch):
-    """Build the final COO tensor from per-jat-chunk scratch files using two passes.
+    """Build the final ``(n_atoms*3, N3, N3)`` COO tensor from the per-jat-chunk
+    scratch files, where ``N3 = n_replicas*n_atoms*3``.
 
-    Pass 1 reads only array metadata to count total non-zeros, allowing a single
-    pre-allocated set of arrays (peak memory ~1x final COO size + one chunk).
-    Pass 2 fills those arrays slice-by-slice and optionally deletes each file.
+    Each chunk already stores sparse coordinates (iat, ic, jat, jc, k) and
+    values, so the final COO is assembled directly from them in the output
+    3-D index space. The two output rows are computed as
+    ``iat*3 + ic`` and ``jat*3 + jc`` in int64; the k axis is copied as is.
+    We do not reshape a 5-D COO (its flat index ``(n_atoms*3)*N3*N3`` overflows
+    int32 and spawns several nnz-sized int64 temporaries) and we do not go
+    through a dense array (``COO.from_numpy`` runs ``np.nonzero`` on a
+    near-full tensor, allocating three more nnz-sized index arrays). Either of
+    those peaked at tens of GB and OOM-killed 216-atom, full-range assemblies;
+    this route holds one copy of the coordinates.
+
+    Scratch files are removed only AFTER the tensor is built: a crash during
+    assembly must not destroy the (expensive) computed forces.
     """
-    # Find and sort iat chunk files
     files = sorted(glob.glob(os.path.join(scratch_dir, 'iat_*_chunk_*.npz')))
     if not files:
         raise FileNotFoundError(f'No scratch chunk files found in {scratch_dir}')
 
-    # Pass 1: count total non-zeros from metadata only (lazy load — no data read)
+    N3 = n_replicas * n_atoms * 3
+
     total_nnz = 0
     for path in files:
         with np.load(path) as f:
             total_nnz += f['values'].shape[0]
 
-    coords = np.empty((5, total_nnz), dtype=np.int64)
+    row0 = np.empty(total_nnz, dtype=np.int64)   # iat*3 + ic       in [0, n_atoms*3)
+    row1 = np.empty(total_nnz, dtype=np.int64)   # jat*3 + jc       in [0, N3)
+    row2 = np.empty(total_nnz, dtype=np.int64)   # k                in [0, N3)
     values = np.empty(total_nnz, dtype=np.float64)
-
-    # Pass 2: fill pre-allocated arrays, consuming each file as we go
     offset = 0
     for path in files:
         with np.load(path) as f:
-            n = f['values'].shape[0]
-            coords[:, offset:offset + n] = f['coords']
-            values[offset:offset + n] = f['values']
+            c = f['coords']       # (5, n): iat, ic, jat, jc, k
+            v = f['values']
+        n = v.shape[0]
+        row0[offset:offset + n] = c[0].astype(np.int64) * 3 + c[1]
+        row1[offset:offset + n] = c[2].astype(np.int64) * 3 + c[3]
+        row2[offset:offset + n] = c[4]
+        values[offset:offset + n] = v
         offset += n
-        if not keep_scratch:
-            os.remove(path)
+
+    phifull = COO(np.stack([row0, row1, row2]), values,
+                  shape=(n_atoms * 3, N3, N3))
 
     if not keep_scratch:
+        for path in files:
+            os.remove(path)
         for sentinel in glob.glob(os.path.join(scratch_dir, 'iat_*.done')):
             os.remove(sentinel)
         try:
@@ -995,6 +1036,4 @@ def _assemble_from_scratch_third(scratch_dir, n_atoms, n_replicas, keep_scratch)
         except OSError:
             pass  # not empty — leave it
 
-    shape = (n_atoms, 3, n_replicas * n_atoms, 3, n_replicas * n_atoms * 3)
-    phifull = COO(coords, values, shape)
-    return phifull.reshape((n_atoms * 3, n_replicas * n_atoms * 3, n_replicas * n_atoms * 3))
+    return phifull
