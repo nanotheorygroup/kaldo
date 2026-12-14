@@ -1,5 +1,6 @@
 from kaldo.observables.forceconstant import ForceConstant, require_full_pbc_for_nac
 from ase import Atoms
+from hashlib import sha256
 import os
 import tensorflow as tf
 import ase.io
@@ -14,10 +15,63 @@ from kaldo.controllers.displacement import calculate_second, try_symmetrize_ifc
 from kaldo.parallel import is_parallel, validate_parallel_calculator, maybe_warn_ml_delta_shift
 import ase.units as units
 from kaldo.helpers.logger import get_logger, log_size
-from kaldo.storable import Storable, lazy_property
+from kaldo.helpers.tools import array_digest
+from kaldo.storable import Storable
 import kaldo.controllers.nac as nac
 
 logging = get_logger()
+
+
+def _ifc2_source_digest(source_value):
+    """Content identity of IFC2, including dtype, with bounded dense hashing scratch."""
+    if hasattr(source_value, "todense"):
+        source_value = source_value.todense()
+    return array_digest(source_value)
+
+
+def source_digest(second):
+    """Content digest of ``second``'s IFC2 source (``value``, else ``dynmat``), memoized on ``second``.
+
+    Accepts any object with those attributes, not only ``SecondOrder``. The
+    memo holds a strong reference to the source so a recycled object id cannot
+    alias it. Replacing the array re-digests, while in-place edits of the same
+    array object are not detected.
+    """
+    source_value = getattr(second, "value", None)
+    if source_value is None:
+        source_value = getattr(second, "dynmat", None)
+    if source_value is None:
+        return "uninitialized"
+    cached = getattr(second, "_ifc2_digest_cache", None)
+    if cached is None or cached[0] is not source_value:
+        cached = (source_value, _ifc2_source_digest(source_value))
+        second._ifc2_digest_cache = cached
+    return cached[1]
+
+
+def _digest_parts(parts):
+    """Combine digest tokens into an unversioned 16-hex SHA-256 key."""
+    digest = sha256()
+    for part in parts:
+        digest.update(str(part).encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()[:16]
+
+
+def _nac_qe_header_digest(qe_header):
+    """Digest every QE q2r header field consumed by the rigid-ion kernel."""
+    return array_digest(
+        np.asarray(qe_header.at_columns, dtype=np.float64),
+        np.asarray(qe_header.tau, dtype=np.float64),
+        np.asarray(qe_header.born, dtype=np.float64),
+        np.asarray(qe_header.dielectric, dtype=np.float64),
+        np.asarray(qe_header.q_grid, dtype=np.int64),
+        np.asarray(
+            [qe_header.alpha, qe_header.alat_bohr, qe_header.volume_bohr3],
+            dtype=np.float64,
+        ),
+        np.asarray(qe_header.atom_masses_amu, dtype=np.float64),
+    )
 
 
 def acoustic_sum_rule(dynmat):
@@ -50,26 +104,136 @@ class SecondOrder(ForceConstant, Storable):
         super().__init__(value=value, *kargs, **kwargs)
 
         self.n_modes = self.atoms.positions.shape[0] * 3
+        self._ifc2_digest_cache = None
+        self._qe_interleaved_fc_cache = None
         self._nac_precomputed_cache = {}
         self._nac_short_range_force_constants_cache = {}
         self.storage = "numpy"
 
-    def _nac_short_range_force_constants_body(self):
-        return self.calculate_nac_short_range_force_constants()
+    def _effective_nac_bvk_matrix(self, matrix=None):
+        """Return the normalized 3x3 BvK supercell matrix used for NAC caching."""
+        if matrix is not None:
+            return nac.normalize_bvk_supercell_matrix(matrix)
+        raw = np.asarray(self.supercell)
+        if raw.shape == (3,):
+            return np.diag(np.asarray(raw, dtype=np.int64))
+        if raw.shape == (3, 3):
+            return np.asarray(raw, dtype=np.int64)
+        return raw
 
-    _nac_short_range_force_constants_body.__name__ = (
-        "nac_short_range_force_constants"
-    )
-    _nac_short_range_force_constants_lazy = lazy_property(
-        label="", format="numpy"
-    )(_nac_short_range_force_constants_body)
-    del _nac_short_range_force_constants_body
+    def _nac_geometry_digest(self):
+        """Digest primitive and replicated geometry, species, and PBC."""
+        atoms = self.atoms
+        replicated = getattr(self, "_replicated_atoms", None)
+        if replicated is not None:
+            rep_cell = np.asarray(replicated.cell.array, dtype=np.float64)
+            rep_positions = np.asarray(replicated.positions, dtype=np.float64).reshape(-1, 3)
+            rep_numbers = np.asarray(replicated.numbers, dtype=np.int64).reshape(-1)
+        else:
+            rep_cell = np.asarray(self._replicated_cell, dtype=np.float64)
+            rep_positions = np.asarray(self.replicated_positions, dtype=np.float64).reshape(-1, 3)
+            rep_numbers = np.tile(
+                np.asarray(atoms.numbers, dtype=np.int64),
+                len(self.replicated_positions),
+            )
+        return array_digest(
+            np.asarray(atoms.positions, dtype=np.float64),
+            np.asarray(atoms.cell.array, dtype=np.float64),
+            np.asarray(atoms.pbc, dtype=bool),
+            np.asarray(atoms.numbers, dtype=np.int64),
+            rep_cell,
+            rep_positions,
+            rep_numbers,
+        )
+
+    def _nac_polar_tokens(self):
+        """Return digest tokens for Born charges, dielectric tensor, and effective nac_factor."""
+        atoms = self.atoms
+        if "dielectric" in atoms.info:
+            dielectric = array_digest(np.asarray(atoms.info["dielectric"], dtype=np.float64))
+        else:
+            dielectric = "missing"
+        if "charges" in atoms.arrays:
+            charges = array_digest(np.asarray(atoms.get_array("charges"), dtype=np.float64))
+        else:
+            charges = "missing"
+        raw_factor = atoms.info.get("nac_factor", units.Hartree * units.Bohr)
+        effective_factor = array_digest(np.float64(float(raw_factor)))
+        return (dielectric, charges, effective_factor)
+
+    def _qe_interleaved_fc_key(self):
+        """Identity of the compact interleaved QE short-range IFC body."""
+        atoms = self.atoms
+        return _digest_parts(
+            [
+                source_digest(self),
+                str(self.translation_support.digest),
+                str(self.supercell_grid.order),
+                array_digest(
+                    np.asarray(self.supercell_grid.matrix, dtype=np.int64),
+                    np.asarray(atoms.positions, dtype=np.float64),
+                    np.asarray(atoms.cell.array, dtype=np.float64),
+                ),
+            ]
+        )
+
+    def _get_qe_interleaved_fc(self):
+        """Return cached compact QE short-range IFCs, rebuilding when inputs change."""
+        key = self._qe_interleaved_fc_key()
+        cached = getattr(self, "_qe_interleaved_fc_cache", None)
+        if (
+            cached is None
+            or cached[0] != key
+            or getattr(self, "_qe_interleaved_fc", None) is None
+        ):
+            fc = nac._build_interleaved_fc(self)
+            self._qe_interleaved_fc_cache = (key, fc)
+            self._qe_interleaved_fc = fc
+            return fc
+        return cached[1]
+
+    def _nac_short_range_cache_key(self, matrix=None):
+        """Unversioned digest of every input to Gonze short-range IFC subtraction."""
+        effective_bvk = self._effective_nac_bvk_matrix(matrix)
+        return _digest_parts(
+            [
+                source_digest(self),
+                str(self.translation_support.digest),
+                str(self.supercell_grid.order),
+                array_digest(
+                    np.asarray(self.supercell_grid.matrix, dtype=np.int64),
+                    np.asarray(self.supercell, dtype=np.int64),
+                    np.asarray(effective_bvk, dtype=np.int64),
+                ),
+                self._nac_geometry_digest(),
+                *self._nac_polar_tokens(),
+            ]
+        )
+
+    def _nac_precomputed_cache_key(self, matrix=None):
+        """Unversioned digest of every input to q-independent NAC precomputation."""
+        effective_bvk = self._effective_nac_bvk_matrix(matrix)
+        qe_header = getattr(self, "_qe_q2r_header", None)
+        is_qe = bool(getattr(qe_header, "has_zstar", False))
+        parts = [
+            "qe_q2r" if is_qe else "gonze_total",
+            array_digest(
+                np.asarray(self.supercell, dtype=np.int64),
+                np.asarray(effective_bvk, dtype=np.int64),
+            ),
+            self._nac_geometry_digest(),
+        ]
+        if is_qe:
+            parts.append(_nac_qe_header_digest(qe_header))
+        else:
+            parts.append(array_digest(np.asarray(self.atoms.get_masses(), dtype=np.float64)))
+            parts.extend(self._nac_polar_tokens())
+        return _digest_parts(parts)
 
     @property
     def nac_short_range_force_constants(self):
         """Return cached Gonze short-range IFCs for the default BvK grid."""
-        require_full_pbc_for_nac(self.atoms)
-        return self._nac_short_range_force_constants_lazy
+        return self.get_nac_short_range_force_constants()
 
     def _refuse_dipole_subtracted_fc(self):
         """Reject short-range IFCs whose matching restoration is unavailable.
@@ -98,7 +262,7 @@ class SecondOrder(ForceConstant, Storable):
         QE q2r IFCs are already short range, so they are converted only to the
         controller's compact atom-major ordering without another subtraction.
         Total-IFC inputs are converted once through the Gonze
-        commensurate-mesh subtraction and cached by BvK matrix.
+        commensurate-mesh subtraction and cached by their full input key.
         """
         require_full_pbc_for_nac(self.atoms)
         self._refuse_dipole_subtracted_fc()
@@ -106,13 +270,9 @@ class SecondOrder(ForceConstant, Storable):
         if getattr(getattr(self, "_qe_q2r_header", None), "has_zstar", False):
             # A q2r file written with epsil=.true. already contains QE's
             # short-range IFCs. Do not run Gonze subtraction or share its cache.
-            if getattr(self, "_qe_interleaved_fc", None) is None:
-                self._qe_interleaved_fc = nac._build_interleaved_fc(self)
-            return self._qe_interleaved_fc
-        if matrix is None:
-            return self.nac_short_range_force_constants
+            return self._get_qe_interleaved_fc()
 
-        key = nac.bvk_supercell_matrix_key(matrix)
+        key = self._nac_short_range_cache_key(matrix)
         if key in self._nac_short_range_force_constants_cache:
             return self._nac_short_range_force_constants_cache[key]
 
@@ -131,7 +291,10 @@ class SecondOrder(ForceConstant, Storable):
                 + " not found in numpy format, calculating "
                 + property_name
             )
-            force_constants = self.calculate_nac_short_range_force_constants(matrix)
+            if matrix is None:
+                force_constants = self.calculate_nac_short_range_force_constants()
+            else:
+                force_constants = self.calculate_nac_short_range_force_constants(matrix)
             self._save_property(property_name, folder, force_constants, format="numpy")
             self._nac_short_range_force_constants_cache[key] = force_constants
             return force_constants
@@ -148,7 +311,7 @@ class SecondOrder(ForceConstant, Storable):
         """Return cached NAC kernel data and any convention-required mapping."""
         require_full_pbc_for_nac(self.atoms)
         matrix = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
-        key = nac.bvk_supercell_matrix_key(matrix) if matrix is not None else "default"
+        key = self._nac_precomputed_cache_key(matrix)
         if key not in self._nac_precomputed_cache:
             static_data = self._build_nac_static_data(matrix)
             if static_data.get("convention") == "qe_q2r":
@@ -183,9 +346,7 @@ class SecondOrder(ForceConstant, Storable):
         require_full_pbc_for_nac(self.atoms)
         self._refuse_dipole_subtracted_fc()
         if getattr(getattr(self, "_qe_q2r_header", None), "has_zstar", False):
-            if getattr(self, "_qe_interleaved_fc", None) is None:
-                self._qe_interleaved_fc = nac._build_interleaved_fc(self)
-            return self._qe_interleaved_fc
+            return self._get_qe_interleaved_fc()
         if "dielectric" not in self.atoms.info or "charges" not in self.atoms.arrays:
             raise ValueError(
                 "NAC short-range force constants require atoms.info['dielectric'] "
@@ -739,6 +900,7 @@ class SecondOrder(ForceConstant, Storable):
                 self.value = try_symmetrize_ifc(2, self.value, atoms, self.supercell, symprec)
         if self.is_acoustic_sum:
             self.value = acoustic_sum_rule(self.value)
+        self._ifc2_digest_cache = None
 
     def symmetrize(self, symprec=1e-5):
         """Project the stored force constants onto the space-group-invariant subspace.
@@ -756,6 +918,7 @@ class SecondOrder(ForceConstant, Storable):
                 'was loaded on a non-diagonal (SNF) replica mapping.'
             )
         self.value = symmetrize_ifc_second(self.value, self.atoms, self.supercell, symprec)
+        self._ifc2_digest_cache = None
         try:
             del self._dynmat
         except AttributeError:

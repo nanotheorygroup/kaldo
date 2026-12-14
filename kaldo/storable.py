@@ -209,7 +209,13 @@ class Storable:
         # An explicit NAC-off calculation is a distinct harmonic model. Keep
         # it out of the automatic/NAC-on namespace so a diagnostic comparison
         # cannot silently reuse polar frequencies, velocities, or flux data.
-        if getattr(self, "_nac_requested", None) is False:
+        # Resolve both NAC-off state and IFC cache identity through the owning
+        # Phonons instance so Conductivity and other wrappers share the same
+        # cache namespace as their underlying phonons.
+        cache_owner = getattr(self, "phonons", None)
+        if cache_owner is None:
+            cache_owner = self
+        if getattr(cache_owner, "_nac_requested", None) is False:
             base_folder += "/nac_off"
         # IFC interpolation changes every downstream harmonic and anharmonic
         # observable. Always use a versioned, support-specific namespace so
@@ -217,7 +223,6 @@ class Storable:
         # Conductivity and other wrappers may have copied the key before a
         # lazy IFC3 object was loaded. Resolve it from their Phonons owner at
         # path-construction time so literal third-order support is included.
-        cache_owner = getattr(self, "phonons", self)
         if hasattr(cache_owner, "ifc_cache_key"):
             base_folder += "/ifc_" + str(cache_owner.ifc_cache_key)
         return base_folder
