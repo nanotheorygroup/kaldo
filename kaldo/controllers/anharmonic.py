@@ -414,7 +414,8 @@ def calculate_default_smearing_per_band(frequency):
     to avoid pathologically small σ on flat bands.
 
     Args:
-        frequency (np.ndarray): shape (n_k, n_m), phonon frequencies in THz
+        frequency (np.ndarray): shape (n_k, n_m), phonon frequencies in any
+                                consistent unit (e.g. THz, rad/ps, or rad/s)
 
     Returns:
         np.ndarray, shape (n_m,): baseline σ per band, same units as frequency.
@@ -442,16 +443,17 @@ def calculate_adaptive_sigma_tdep(radius, velocity, default_sigma, scale=1.0):
 
     clamped into [0.25 · default_σ · scale, 4 · default_σ · scale].
 
-    Unit contract. The radius is in 1/Å and excludes 2π. The prefactor
-    includes 2π. The main term inherits the frequency convention of
-    ``radius * ‖v‖`` times that 2π; the clamp bounds inherit the convention
-    of ``default_sigma``. The cumulant F2 caller
-    (kaldo/cumulant/free_energy.py) evaluates dω/dq with ω in rad/s and q
-    in rad/Å, passes a rad/s baseline, and receives widths in rad/s; the Ne
-    and Si cumulant reference pins depend on this exact output. The BTE
-    caller (calculate_broadening_tdep below) supplies Å/ps velocities and a
-    THz baseline; see its units note. Unit changes belong in the callers,
-    not here.
+    Unit contract: ``radius`` is in 1/Å (excluding 2π) and
+    ``ADAPTIVE_SIGMA_PREFACTOR = 2π/√2`` supplies the 2π factor converting
+    ``radius`` to rad/Å. Multiplying by ``‖v‖ = ‖dω/dq‖`` (q in rad/Å)
+    yields σ in angular frequency units (rad/s for Å/s velocities, or
+    rad/ps for Å/ps velocities), and the clamp bounds inherit the units of
+    ``default_sigma``. The cumulant F2 caller
+    (kaldo/cumulant/free_energy.py) evaluates dω/dq in Å/s, passes a rad/s
+    baseline, and receives widths in rad/s. The BTE caller
+    (calculate_broadening_tdep below) converts THz frequencies to rad/ps
+    for the baseline, evaluates σ in rad/ps with Å/ps velocities, and
+    converts the result back to THz.
 
     Args:
         radius        (float):       effective per-q-point BZ-cell radius
@@ -482,24 +484,26 @@ def calculate_bz_cell_radius(cell_inv, n_k_points):
         V_primitive = |det(cell)| = 1 / |det(cell_inv)|
         r = cbrt( 3 / (V_primitive × N_q × 4π) )
 
-    Note: TDEP operates in atomic units (bohr), but the formula is
-    dimension-agnostic — as long as ``cell_inv`` and the velocity used
-    downstream share the same length convention. When velocity is
-    ``dω/dq`` with ω in rad/s and q in 1/Å (no 2π factor), radius in
-    1/Å as here gives σ in rad/s.
+    Note: TDEP operates in atomic units (bohr), and the formula is
+    dimension-agnostic as long as ``cell_inv`` and the velocity used
+    downstream share the same length unit. With ``radius`` in 1/Å (no
+    2π), ``ADAPTIVE_SIGMA_PREFACTOR = 2π/√2`` supplies the 2π factor
+    converting ``radius`` to rad/Å, so ``(2π/√2) * radius * ‖v‖`` with
+    ``v = dω/dq`` (q in rad/Å) yields σ in angular frequency units
+    (rad/s for Å/s velocities, or rad/ps for Å/ps velocities).
 
-    This is NOT the "Brillouin-zone volume including the (2π)³ factor"
-    — an earlier version of this function wrongly inserted (2π)³ which
-    made σ too large by exactly 2π. The earlier docstring mentioned
-    "V_BZ = (2π)³ / |det(cell)|" but the physical σ formula wants
-    radius without 2π to cancel correctly against a 1/Å velocity.
+    This is NOT the Brillouin-zone volume including the (2π)³ factor:
+    including (2π)³ in the volume multiplies the radius and the unclamped
+    width σ by an extra factor of 2π because ``ADAPTIVE_SIGMA_PREFACTOR``
+    already includes 2π.
 
     Args:
-        cell_inv    (np.ndarray): inverse unit cell (rows are b_i without 2π)
+        cell_inv    (np.ndarray): inverse unit cell ``inv(cell)`` without 2π
         n_k_points  (int):        number of q-points in the mesh
 
     Returns:
-        float: radius in the same length units as 1/cell_inv rows.
+        float: effective radius in reciprocal length units, matching
+               ``cell_inv`` (Å⁻¹ for a cell in Å), without 2π.
     """
     cell_inv = np.asarray(cell_inv)
     # Primitive real-space volume V = 1 / |det(cell_inv)|  (cell_inv has no 2π).
@@ -513,21 +517,16 @@ def calculate_broadening_tdep(velocity, frequency, cell_inv, n_k_points,
     TDEP-style adaptive broadening: per-mode σ, |v|-based, gauge-invariant.
 
     Args:
-        velocity           (np.ndarray): shape (n_k, n_m, 3)
+        velocity           (np.ndarray): shape (n_k, n_m, 3) in Å/ps
         frequency          (np.ndarray): shape (n_k, n_m) in THz
-        cell_inv           (np.ndarray): shape (3, 3)
+        cell_inv           (np.ndarray): shape (3, 3) in 1/Å (without 2π)
         n_k_points         (int):        mesh size (prod of kpts)
-        smearing_prefactor (float):      TDEP `scale`; default 1.0
+        smearing_prefactor (float):      TDEP `scale`, default 1.0
 
     Returns:
-        np.ndarray, shape (n_k, n_m): per-mode σ.
-
-    Units note. The BTE caller supplies velocities in Å/ps and frequencies
-    in THz, so the baseline and clamp bounds are in THz while the main σ
-    term carries the prefactor's 2π, and `calculate_dirac_delta_crystal`
-    multiplies the returned width by 2π once more. Resolving the BTE unit
-    convention belongs in this function, leaving the cumulant F2 pins
-    untouched.
+        np.ndarray, shape (n_k, n_m): per-mode σ in THz (cyclic), matching
+        `calculate_broadening_shengbte` and `third_bandwidth` so
+        `calculate_dirac_delta_crystal` applies the 2π conversion once.
 
     Reference
     ---------
@@ -536,11 +535,13 @@ def calculate_broadening_tdep(velocity, frequency, cell_inv, n_k_points,
     energy calculations of solids.* Phys. Rev. B **87**, 104111 (2013).
     doi:10.1103/PhysRevB.87.104111
     """
-    default_sigma = calculate_default_smearing_per_band(frequency)
+    omega = 2.0 * np.pi * np.asarray(frequency, dtype=np.float64)
+    default_sigma_omega = calculate_default_smearing_per_band(omega)
     radius = calculate_bz_cell_radius(cell_inv, n_k_points)
-    return calculate_adaptive_sigma_tdep(
-        radius, velocity, default_sigma, scale=smearing_prefactor
+    sigma_omega = calculate_adaptive_sigma_tdep(
+        radius, velocity, default_sigma_omega, scale=smearing_prefactor
     )
+    return sigma_omega / (2.0 * np.pi)
 
 
 def combine_sigma_triplet_tdep(sigma_mode, index_k, mu, index_kpp_full):

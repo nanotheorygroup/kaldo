@@ -894,6 +894,51 @@ class Phonons(Storable):
             + third_live
         )
 
+    def _has_fixed_third_bandwidth(self):
+        """Return whether an explicit fixed third_bandwidth overrides adaptive sigma."""
+        tb = self.third_bandwidth
+        if tb is None:
+            return False
+        if isinstance(tb, np.ndarray) or np.ndim(tb) > 0:
+            return bool(np.any(tb))
+        return bool(tb)
+
+    def _broadening_kernel_cache_component(self):
+        """Return the cache path component for adaptive non-default kernels.
+
+        Returns ``None`` for default ShengBTE or when an explicit
+        ``third_bandwidth`` overrides adaptive broadening, matching the worker
+        branch in :func:`_compute_kpoint_projection`. For adaptive TDEP, emits
+        ``kern_tdep_sigma_thz`` (plus a round-trip prefactor suffix when
+        ``smearing_prefactor != 1.0``) so cyclic-THz caches stay isolated from
+        released ``kern_tdep`` caches.
+        """
+        if self._has_fixed_third_bandwidth() or self.broadening_kernel == "shengbte":
+            return None
+        if self.broadening_kernel == "tdep":
+            component = "kern_tdep_sigma_thz"
+            if self.smearing_prefactor != 1.0:
+                component += "_sp" + repr(float(self.smearing_prefactor))
+            return component
+        return "kern_" + str(self.broadening_kernel)
+
+    def _projection_resume_dir(self, support_digest):
+        """Return the namespaced resume directory for ``projection_output_dir``."""
+        if self.projection_output_dir is None:
+            return None
+        # Resume files are numerical results, not generic work markers.
+        # Put each interpolation/support topology and adaptive non-default
+        # broadening kernel in its own namespace so stale or other-kernel
+        # checkpoints cannot satisfy a run.
+        output_dir = os.path.join(
+            self.projection_output_dir,
+            "ifc_" + self.ifc_cache_key + "_" + support_digest[:16],
+        )
+        kernel_component = self._broadening_kernel_cache_component()
+        if kernel_component is not None:
+            output_dir = os.path.join(output_dir, kernel_component)
+        return output_dir
+
     def _get_folder_path_components(self, label):
         """Get folder path components for Phonons-specific attributes."""
         components = []
@@ -929,13 +974,13 @@ class Phonons(Storable):
             components.append('br_' + str(self.broadening_shape))
 
         # broadening_kernel (and its smearing prefactor) change the adaptive
-        # sigma whenever third_bandwidth is None. Only emit a component for
-        # the non-default kernel so existing ShengBTE caches keep their paths.
-        if '<broadening_kernel>' in label and self.broadening_kernel != 'shengbte':
-            component = 'kern_' + str(self.broadening_kernel)
-            if self.smearing_prefactor != 1.0:
-                component += '_sp' + format(self.smearing_prefactor, 'g')
-            components.append(component)
+        # sigma whenever no explicit fixed third_bandwidth is active. Only emit
+        # a component for non-default adaptive kernels so existing ShengBTE and
+        # fixed-width caches keep their paths.
+        if '<broadening_kernel>' in label:
+            component = self._broadening_kernel_cache_component()
+            if component is not None:
+                components.append(component)
 
         if '<is_balanced>' in label and self.is_balanced:
             components.append('balanced')
@@ -2125,15 +2170,7 @@ class Phonons(Storable):
         )
 
         worker_fn = functools.partial(_compute_kpoint_projection, **shared)
-        output_dir = self.projection_output_dir
-        if output_dir is not None:
-            # Resume files are numerical results, not generic work markers.
-            # Put each interpolation/support topology in its own namespace so
-            # a periodic or pre-refactor checkpoint cannot satisfy a WS run.
-            output_dir = os.path.join(
-                output_dir,
-                "ifc_" + self.ifc_cache_key + "_" + interpolation.support.digest[:16],
-            )
+        output_dir = self._projection_resume_dir(interpolation.support.digest)
 
         # Memory handling:
         # - output_dir set: write to disk inside the loop and DROP the

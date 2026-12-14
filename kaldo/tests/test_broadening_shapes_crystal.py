@@ -29,14 +29,15 @@ def phonons():
 
 def test_triangle_broadening(phonons):
     phonons.broadening_shape = "triangle"
-    np.testing.assert_allclose(np.mean(phonons.bandwidth[0][3:6]), 0.331071, rtol=1e-3, atol=0.0)
+    # Recalibrated after fixing the 2pi unit mismatch in calculate_broadening_tdep.
+    np.testing.assert_allclose(np.mean(phonons.bandwidth[0][3:6]), 0.090345, rtol=1e-3, atol=0.0)
 
 
 def test_gaussian_broadening(phonons):
     phonons.broadening_shape = "gauss"
-    np.testing.assert_allclose(np.mean(phonons.bandwidth[0][3:6]), 0.467721, rtol=1e-3, atol=0.0)
+    np.testing.assert_allclose(np.mean(phonons.bandwidth[0][3:6]), 0.122073, rtol=1e-3, atol=0.0)
 
 
 def test_lorentz_broadening(phonons):
     phonons.broadening_shape = "lorentz"
-    np.testing.assert_allclose(np.mean(phonons.bandwidth[0][3:6]), 0.364596, rtol=1e-3, atol=0.0)
+    np.testing.assert_allclose(np.mean(phonons.bandwidth[0][3:6]), 0.093493, rtol=1e-3, atol=0.0)
