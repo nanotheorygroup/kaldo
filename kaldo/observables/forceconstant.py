@@ -16,6 +16,98 @@ from ase import Atoms
 logging = get_logger()
 
 
+_IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
+
+
+def validate_ifc_interpolation(mode, name="ifc_interpolation"):
+    """Validate the public IFC interpolation selector without aliases."""
+    if mode not in _IFC_INTERPOLATION_MODES:
+        raise ValueError(
+            f"{name}={mode!r} is invalid; choose one of "
+            f"{_IFC_INTERPOLATION_MODES}"
+        )
+    return mode
+
+
+def resolve_ifc_interpolation(forceconstant, requested_mode):
+    """Resolve source-aware ``auto`` for one NAC-off IFC container.
+
+    The resolution is pure: it reads the container's native-gauge hint, the
+    provenance of its translation support, and the live ``atoms.pbc``, in
+    that order. ``file`` is an internal resolved representation meaning
+    literal file-provided translations are kept; it is not a user-selectable
+    mode. The active-NAC long-range path has its own treatment and never
+    consults this function.
+    """
+    requested_mode = validate_ifc_interpolation(requested_mode)
+    if requested_mode != "auto":
+        return requested_mode
+    hint = getattr(forceconstant, "ifc_interpolation_hint", None)
+    if hint is not None:
+        if hint not in ("periodic", "wigner-seitz"):
+            raise ValueError(f"ifc_interpolation_hint={hint!r} is invalid")
+        return hint
+    if forceconstant.translation_support.provenance == "file":
+        return "file"
+    if not all(bool(p) for p in forceconstant.atoms.pbc):
+        # Unhinted compact data keep the historical periodic convention:
+        # the pair-image search needs full periodicity.
+        return "periodic"
+    return "wigner-seitz"
+
+
+def warn_partial_pbc_fallback(forceconstant, pbc, order_name):
+    """Log the compact partial-PBC fallback once per source and pbc tuple."""
+    warned = getattr(forceconstant, "_warned_partial_pbc", None)
+    if warned is None:
+        warned = set()
+        forceconstant._warned_partial_pbc = warned
+    key = (forceconstant.translation_support.digest, tuple(pbc))
+    if key in warned:
+        return
+    warned.add(key)
+    logging.warning(
+        "%s IFCs fall back from 'auto' to the periodic representation for "
+        "boundary conditions %s: pair-dependent Wigner-Seitz interpolation "
+        "is not yet implemented for partial-periodic geometries. Treat "
+        "transport derivatives with care.",
+        order_name,
+        tuple(pbc),
+    )
+
+
+def warn_file_translation_folding(forceconstant, requested_mode, order_name):
+    """Log explicit folding of file-provided translations once per source and mode."""
+    support = forceconstant.translation_support
+    warned = getattr(forceconstant, "_warned_file_folding", None)
+    if warned is None:
+        warned = set()
+        forceconstant._warned_file_folding = warned
+    key = (support.digest, requested_mode)
+    if key in warned:
+        return
+    warned.add(key)
+    logging.warning(
+        "%r interpolation folds %d file-provided %s translations "
+        "into %d periodic classes.",
+        requested_mode,
+        support.size,
+        order_name,
+        support.supercell.size,
+    )
+
+
+def require_full_pbc_for_nac(atoms):
+    """Refuse the non-analytic correction on a partially periodic system."""
+    pbc = tuple(bool(p) for p in atoms.pbc)
+    if not all(pbc):
+        raise NotImplementedError(
+            "the non-analytic correction requires periodic boundary "
+            f"conditions in all three directions, got pbc={pbc}. Pass "
+            "is_nac=False for a short-range diagnostic."
+        )
+
+
 def chi(qvec, list_of_replicas, cell_inv):
     chi_k = np.exp(1j * 2 * np.pi * list_of_replicas.dot(cell_inv.dot(qvec.T)))
     return chi_k

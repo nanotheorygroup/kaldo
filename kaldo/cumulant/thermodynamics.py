@@ -15,6 +15,8 @@ matches to 1.7e-7 eV/atom < Ethan's own SE).
 """
 from __future__ import annotations
 
+import copy
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,11 +25,11 @@ from typing import Sequence
 import numpy as np
 
 from kaldo.helpers.logger import get_logger
+from ._pool import run_scoped_pool
 from .harmonic import harmonic_thermo
 from .sampler import SCSampler
 from .contractors import SCContractors
 from .bootstrap import bootstrap_corrections
-from kaldo.forceconstants import ForceConstants
 
 logging = get_logger()
 
@@ -73,13 +75,75 @@ class CumulantResult:
     V2_tilde: np.ndarray
 
 
-def _harmonic_thermo(forceconstants, kmesh, T_K, is_classic=False):
+def _parallel_phonon_frequencies(ph, n_workers):
+    """``HarmonicWithQ`` frequencies on ``ph``'s mesh, sharded over processes."""
+    from concurrent.futures import as_completed
+
+    from kaldo.parallel import get_executor
+
+    from ._harmonic_worker import freq_q_chunk, init_freq_worker
+
+    # Same points, same order as the serial Phonons.frequency loop.
+    q_points = np.asarray(ph._reciprocal_grid.fractional_points)
+    n_q = int(q_points.shape[0])
+    n_cpu = n_workers if n_workers is not None else (os.cpu_count() or 1)
+    n_cpu = max(1, min(int(n_cpu), n_q))
+    chunks = [c for c in np.array_split(q_points, n_cpu) if c.size]
+    second = ph.forceconstants.second
+    # Ship a shallow copy whose cached dynmat is numpy, so spawn pickles
+    # arrays instead of TF tensors. The caller's SecondOrder is untouched:
+    # overwriting second._dynmat in place broke every later
+    # second.dynmat.numpy() call site (elastic constants, unfolding).
+    second_for_workers = copy.copy(second)
+    second_for_workers._dynmat = np.asarray(second.dynmat)
+    # Mirror every physics kwarg of the serial Phonons.frequency loop so a
+    # worker row equals the serial row (NAC included); storage stays
+    # "memory" because workers must not write the cache.
+    hwq_kwargs = dict(
+        distance_threshold=ph.forceconstants.distance_threshold,
+        folder=ph.folder,
+        storage="memory",
+        is_nw=ph.is_nw,
+        ifc_interpolation=ph.ifc_interpolation,
+        is_amorphous=ph._is_amorphous,
+        is_nac=ph.is_nac,
+        nac_bvk_supercell_matrix=ph.nac_bvk_supercell_matrix,
+        nac_q_direction=ph.nac_q_direction,
+    )
+    parts = [None] * len(chunks)
+
+    def _make():
+        return get_executor(
+            backend="process",
+            n_workers=len(chunks),
+            initializer=init_freq_worker,
+            initargs=(1, second_for_workers, hwq_kwargs),
+        )
+
+    def _submit(executor):
+        return {executor.submit(freq_q_chunk, chunk): i
+                for i, chunk in enumerate(chunks)}
+
+    def _collect(executor, futures):
+        for fut in as_completed(futures):
+            parts[futures[fut]] = fut.result()
+        return parts
+
+    run_scoped_pool(_make, _submit, _collect)
+    return np.concatenate(parts, axis=0)
+
+
+def _harmonic_thermo(forceconstants, kmesh, T_K, is_classic=False, n_workers=1):
     """Phase-1 F_H/U_H/S_H/Cv_H from ``Phonons`` frequencies.
 
     Uses kaldo's ``HarmonicWithQ`` dynamical matrix (including the
     per-pair Fourier phases on non-diagonal TDEP supercells from PR #301),
     then the cumulant classical/quantum closed-form sums.
+    ``n_workers=1`` is the in-process ``Phonons.frequency`` loop; ``>1``
+    shards that q-loop across processes (same dynmat, same ``n_workers``
+    flag as F1/F2 and Phase 5).
     """
+    from kaldo.parallel import is_parallel
     from kaldo.phonons import Phonons
 
     ph = Phonons(
@@ -89,7 +153,10 @@ def _harmonic_thermo(forceconstants, kmesh, T_K, is_classic=False):
         is_classic=is_classic,
         storage="memory",
     )
-    freqs = np.asarray(ph.frequency)  # (n_q, n_modes) THz
+    if is_parallel(n_workers):
+        freqs = _parallel_phonon_frequencies(ph, n_workers)
+    else:
+        freqs = np.asarray(ph.frequency)  # (n_q, n_modes) THz
     n_q, n_modes = freqs.shape
     n_uc = n_modes // 3
     F, U, S, Cv = harmonic_thermo(
@@ -113,6 +180,7 @@ def cumulant_thermo(
     lammps_kwargs: dict | None = None,
     calculator=None,
     verbose: bool = True,
+    n_workers: int | None = 1,
 ) -> CumulantResult:
     """
     Full cumulant thermodynamics on TDEP IFC inputs.
@@ -167,9 +235,22 @@ def cumulant_thermo(
         Phase-5 energies then go through the plain
         ``atoms.get_potential_energy()`` path (correct, without the LAMMPS
         neighbor-list reuse speedup). Exactly one of ``lammps_cmds`` and
-        ``calculator`` must be given.
+        ``calculator`` must be given. With ``n_workers > 1`` pass a
+        picklable instance or a no-arg factory defined at module top level
+        (importable in spawned workers); a class or factory is called once
+        per process, serial runs included.
     verbose : bool
         If True, print progress messages. Default is True.
+    n_workers : int or None
+        Process-pool size for Phase-1 frequencies (full harmonic q-mesh),
+        analytic F1/F2 (outer IBZ q1 loop), and Phase-5 sampling (one
+        LAMMPS / calculator per process). ``1`` (default) is serial; ``>1``
+        that many processes; ``None`` uses all CPUs. This is the only
+        parallelism control for ``cumulant_thermo``; V2/V3/V4 contractions
+        stay in-process. See :func:`kaldo.cumulant.free_energy.F1_vectorized`.
+        When ``n_workers > 1`` and ``calculator=`` is used, pass a picklable
+        instance or a no-arg factory (same rule as finite-difference
+        ``n_workers``).
 
     Returns
     -------
@@ -177,6 +258,12 @@ def cumulant_thermo(
     """
 
     from ase import Atoms
+    from kaldo.cumulant.free_energy import _check_n_workers
+    from kaldo.parallel import is_parallel, get_executor, validate_parallel_calculator
+
+    _check_n_workers(n_workers)
+    if nconf < 1:
+        raise ValueError(f"nconf must be >= 1, got {nconf}")
 
     if (lammps_cmds is None) == (calculator is None):
         raise ValueError(
@@ -185,6 +272,14 @@ def cumulant_thermo(
         )
     if calculator is not None and lammps_kwargs:
         raise ValueError("lammps_kwargs is only valid together with lammps_cmds.")
+    # One flag decides every Phase-5 parallel question: a single
+    # configuration stays serial (no pool, no jumped stream), while the
+    # harmonic and F1/F2 pools still honor n_workers.
+    phase5_parallel = is_parallel(n_workers) and nconf >= 2
+    # Fail fast: the calculator is first touched in Phase 5, hours after the
+    # harmonic and F1/F2 phases on production meshes.
+    if calculator is not None and phase5_parallel:
+        validate_parallel_calculator(calculator, "cumulant_thermo")
 
     if lammps_cmds is not None:
         # Normalize lammps commands to a list of strings
@@ -203,6 +298,9 @@ def cumulant_thermo(
                 "via the lammps_cmds argument, not through lammps_kwargs."
             )
 
+    # Imported here, not at module level: spawn workers import this
+    # package and must not pay for TensorFlow via forceconstants.
+    from kaldo.forceconstants import ForceConstants
     forceconstants = ForceConstants.from_folder(
             tdep_folder,
             supercell=supercell,
@@ -228,6 +326,7 @@ def cumulant_thermo(
     t0 = time.time()
     harm = _harmonic_thermo(
         forceconstants, tuple(harmonic_mesh), temperature, is_classic=is_classic,
+        n_workers=n_workers,
     )
     if verbose:
         logging.info(f"  F_H={harm['F_H']:+.4e}  U_H={harm['U_H']:+.4e}  "
@@ -243,6 +342,7 @@ def cumulant_thermo(
         forceconstants, masses_amu=masses_amu_uc,
         kmesh=tuple(free_energy_mesh), T_K=temperature,
         use_q_symmetry=use_q_symmetry, is_classic=is_classic,
+        n_workers=n_workers,
     )
     if verbose:
         logging.info(f"  F1={res1['F1']:+.4e}  U1={res1['U1']:+.4e}  "
@@ -258,6 +358,7 @@ def cumulant_thermo(
         forceconstants, masses_amu=masses_amu_uc,
         kmesh=tuple(free_energy_mesh), T_K=temperature, sigma_THz=None,
         use_q_symmetry=use_q_symmetry, is_classic=is_classic,
+        n_workers=n_workers,
     )
     if verbose:
         logging.info(f"  F2={res2['F2']:+.4e}  U2={res2['U2']:+.4e}  "
@@ -310,22 +411,26 @@ def cumulant_thermo(
     if verbose:
         logging.info(f"Phase 5: Built sampler ...")
 
-    contractors = SCContractors.from_tdep_folder(tdep_folder, include_fourth=True)
-
-    if verbose:
-        logging.info(f"Phase 5: Build contractors ...")
+    # Serial keeps contractors in-process. Parallel workers rebuild from
+    # the TDEP folder so we do not pickle phi4.
+    contractors = None
+    if not phase5_parallel:
+        contractors = SCContractors.from_tdep_folder(tdep_folder, include_fourth=True)
+        if verbose:
+            logging.info("Phase 5: Build contractors ...")
 
     sc_cell_A = np.asarray(sc.get_cell())
     sc_pos_eq_A = np.asarray(sc.get_positions())
 
-    at = Atoms(species_sc, positions=sc_pos_eq_A, cell=sc_cell_A, pbc=True)
+    from ._phase5_worker import (
+        run_phase5_loop, run_phase5_chunk, _lammps_log_path,
+        close_calc_and_remove_log,
+    )
+
     if calculator is not None:
         if verbose:
             logging.info(f"Phase 5: Using ASE calculator {type(calculator).__name__} ...")
-        at.calc = calculator
     else:
-        from ase.calculators.lammpslib import LAMMPSlib
-
         # Build mappings for the LAMMPS calculator
         _, unique_species_idx = np.unique(species_uc, return_index=True)
         if "atom_types" not in lammps_kwargs:
@@ -333,42 +438,142 @@ def cumulant_thermo(
         if "atom_type_masses" not in lammps_kwargs:
             lammps_kwargs["atom_type_masses"] = {species_uc[idx]: masses_amu_uc[idx]
                                                  for i, idx in enumerate(unique_species_idx)}
-
         if verbose:
             logging.info("Phase 5: Building LAMMPS calculator ...")
             logging.info(f"  LAMMPS atom_types: {lammps_kwargs['atom_types']}")
             logging.info(f"  LAMMPS atom_type_masses: {lammps_kwargs['atom_type_masses']}")
 
-        at.calc = LAMMPSlib(
-            lmpcmds=list(lammps_cmds),
-            keep_alive=True,
-            log_file="/tmp/cumulant_thermo_lammps.log",
-            **lammps_kwargs
-        )
-    # Every sampled configuration shares topology (same atoms, same box; only
-    # positions move), so keep one LAMMPS instance alive and, per config,
-    # scatter coordinates + `run 1 pre no` (LDT pattern: recompute pe without
-    # rebuilding neighbors; large skin keeps the list valid). The first
-    # energy() call does the full ASE setup. See BatchEnergyEvaluator.
-    from ._energy_evaluator import BatchEnergyEvaluator
-    energy_eval = BatchEnergyEvaluator(at, sc_pos_eq_A)
-
-    V = np.zeros(nconf)
-    V2 = np.zeros(nconf)
-    V3 = np.zeros(nconf)
-    V4 = np.zeros(nconf)
-    V2_tilde = np.zeros(nconf)
-    dV2_tilde_dT = np.zeros(nconf)
     t0 = time.time()
-    for n in range(nconf):
-        u, z = sampler.draw_with_z()
-        V[n] = energy_eval.energy(u)
-        V2[n] = contractors.V2(u)
-        V3[n] = contractors.V3(u)
-        V4[n] = contractors.V4(u)
-        V2_tilde[n], dV2_tilde_dT[n] = sampler.V2_tilde_and_dT_from_z(z)
-        if verbose and (n + 1) % max(1, nconf // 10) == 0:
-            logging.info(f"  n={n+1}/{nconf}  ({time.time()-t0:.1f}s)")
+    if not phase5_parallel:
+        at = Atoms(species_sc, positions=sc_pos_eq_A, cell=sc_cell_A, pbc=True)
+        serial_log_path = None
+        if calculator is not None:
+            # Same rule as the finite-difference n_workers path and the
+            # Phase-5 workers: a class or factory is called once, an
+            # instance is used as is.
+            at.calc = calculator() if callable(calculator) else calculator
+        else:
+            from ase.calculators.lammpslib import LAMMPSlib
+            serial_log_path = _lammps_log_path()
+            at.calc = LAMMPSlib(
+                lmpcmds=list(lammps_cmds),
+                keep_alive=True,
+                log_file=serial_log_path,
+                **lammps_kwargs
+            )
+        # Every sampled configuration shares topology (same atoms, same box; only
+        # positions move), so keep one LAMMPS instance alive and, per config,
+        # scatter coordinates + `run 1 pre no` (LDT pattern: recompute pe without
+        # rebuilding neighbors; large skin keeps the list valid). The first
+        # energy() call does the full ASE setup. See BatchEnergyEvaluator.
+        from ._energy_evaluator import BatchEnergyEvaluator
+        energy_eval = BatchEnergyEvaluator(at, sc_pos_eq_A)
+        V, V2, V3, V4, V2_tilde, dV2_tilde_dT = run_phase5_loop(
+            nconf, sampler, contractors, energy_eval,
+            verbose=verbose, logger=logging,
+        )
+        # The per-PID LAMMPS log is a debug aid: keep it on failure, close
+        # the handle and remove it after a clean run so the temp directory
+        # does not accumulate one orphan per invocation.
+        close_calc_and_remove_log(at.calc, serial_log_path)
+    else:
+        n_cpu = n_workers if n_workers is not None else (os.cpu_count() or 1)
+        n_cpu = max(1, min(int(n_cpu), nconf))
+        counts = [len(c) for c in np.array_split(np.arange(nconf), n_cpu)]
+        counts = [c for c in counts if c > 0]
+        if verbose:
+            logging.info(f"Phase 5: starting {len(counts)} processes "
+                         f"({nconf} configs, one LAMMPS each) ...")
+        from multiprocessing import shared_memory
+        progress_shape = (len(counts), 8)  # one cache line per worker
+        progress_shm = shared_memory.SharedMemory(
+            create=True, size=int(np.prod(progress_shape)) * np.dtype(np.int64).itemsize,
+        )
+        progress = None
+        progress_shm_cleaned = False
+
+        def _cleanup_progress_shm():
+            nonlocal progress, progress_shm_cleaned
+            if progress_shm_cleaned:
+                return
+            progress_shm_cleaned = True
+            progress = None
+            try:
+                progress_shm.close()
+            finally:
+                progress_shm.unlink()
+
+        try:
+            progress = np.ndarray(progress_shape, dtype=np.int64, buffer=progress_shm.buf)
+            progress.fill(0)
+            base = dict(
+                sampler=sampler,
+                tdep_folder=str(Path(tdep_folder)),
+                include_fourth=True,
+                species=list(species_sc),
+                eq=np.asarray(sc_pos_eq_A),
+                cell=np.asarray(sc_cell_A),
+                lammps_cmds=lammps_cmds,
+                lammps_kwargs=lammps_kwargs,
+                calculator=calculator,
+                seed=seed,
+                progress_shm_name=progress_shm.name,
+                progress_shape=progress_shape,
+            )
+            specs = []
+            for i, n_local in enumerate(counts):
+                spec = dict(base)
+                spec["n_local"] = int(n_local)
+                spec["worker_id"] = i
+                specs.append(spec)
+        except BaseException:
+            _cleanup_progress_shm()
+            raise
+        from concurrent.futures import FIRST_COMPLETED, wait
+        parts = [None] * len(specs)
+
+        def _make():
+            return get_executor(backend="process", n_workers=len(specs))
+
+        def _submit(executor):
+            return {executor.submit(run_phase5_chunk, spec): i
+                    for i, spec in enumerate(specs)}
+
+        def _collect(executor, futures):
+            # run_scoped_pool cancels pending chunks and shuts the pool down
+            # once if this loop raises, so one failed worker (or Ctrl-C)
+            # does not stall while the siblings finish their whole chunks.
+            pending = set(futures)
+            report_every = max(1, (nconf + 49) // 50)
+            next_report = report_every
+            while pending:
+                done, pending = wait(
+                    pending, timeout=1.0, return_when=FIRST_COMPLETED,
+                )
+                for fut in done:
+                    i = futures[fut]
+                    parts[i] = fut.result()
+                elapsed = time.time() - t0
+                completed = int(progress[:, 0].sum())
+                if verbose and (completed >= next_report or not pending):
+                    logging.info(
+                        f"  Phase 5: {completed}/{nconf} "
+                        f"({100.0*completed/nconf:.0f}%)  "
+                        f"elapsed={elapsed:.1f}s"
+                    )
+                    while next_report <= completed:
+                        next_report += report_every
+            return parts
+
+        # On failure the reaper unlinks only after running siblings finish,
+        # so they never hit a missing shared-memory segment.
+        run_scoped_pool(_make, _submit, _collect, on_cleanup=_cleanup_progress_shm)
+        V = np.concatenate([p[0] for p in parts])
+        V2 = np.concatenate([p[1] for p in parts])
+        V3 = np.concatenate([p[2] for p in parts])
+        V4 = np.concatenate([p[3] for p in parts])
+        V2_tilde = np.concatenate([p[4] for p in parts])
+        dV2_tilde_dT = np.concatenate([p[5] for p in parts])
 
     # Classical: V_ref = V2, dV_ref_dT ≡ 0.
     # Quantum: V_ref = V2_tilde (Bose-reweighted), with explicit ∂Ṽ₂/∂T.
@@ -426,6 +631,8 @@ def print_thermo_table(result: CumulantResult) -> None:
         ("Cv", "kB/atom", result.Cv_H, result.Cv_0, result.Cv_1, result.Cv_2,
          result.Cv_total, result.Cv_total_SE),
     ]
+    # Public output format: unchanged since the cumulant module landed, so
+    # downstream scripts that scrape it keep parsing.
     for name, unit, H, zeroth, a1, a2, tot, se in rows:
         print(f"\n# {name} [{unit}]")
         print(f"       {name}_H          {name}_0            "

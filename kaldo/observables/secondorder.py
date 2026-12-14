@@ -1,6 +1,5 @@
-from kaldo.observables.forceconstant import ForceConstant
+from kaldo.observables.forceconstant import ForceConstant, require_full_pbc_for_nac
 from ase import Atoms
-import hashlib
 import os
 import tensorflow as tf
 import ase.io
@@ -55,24 +54,22 @@ class SecondOrder(ForceConstant, Storable):
         self._nac_short_range_force_constants_cache = {}
         self.storage = "numpy"
 
+    def _nac_short_range_force_constants_body(self):
+        return self.calculate_nac_short_range_force_constants()
+
+    _nac_short_range_force_constants_body.__name__ = (
+        "nac_short_range_force_constants"
+    )
+    _nac_short_range_force_constants_lazy = lazy_property(
+        label="", format="numpy"
+    )(_nac_short_range_force_constants_body)
+    del _nac_short_range_force_constants_body
+
     @property
     def nac_short_range_force_constants(self):
         """Return cached Gonze short-range IFCs for the default BvK grid."""
-        return self.get_nac_short_range_force_constants()
-
-    def _nac_short_range_cache_key(self, matrix):
-        """Key the short-range cache on every input of the subtraction.
-
-        The BvK matrix alone let a corrected Born tensor or a replaced IFC
-        file reuse a stale file in the same folder.
-        """
-        payload = [np.ascontiguousarray(self.value).tobytes(),
-                   np.ascontiguousarray(self.atoms.get_array("charges"), dtype=float).tobytes(),
-                   np.ascontiguousarray(self.atoms.info["dielectric"], dtype=float).tobytes(),
-                   np.ascontiguousarray(self.supercell).tobytes()]
-        digest = hashlib.sha256(b"".join(payload)).hexdigest()[:16]
-        bvk = nac.bvk_supercell_matrix_key(matrix) if matrix is not None else "default"
-        return bvk + "_" + digest
+        require_full_pbc_for_nac(self.atoms)
+        return self._nac_short_range_force_constants_lazy
 
     def _refuse_dipole_subtracted_fc(self):
         """Reject short-range IFCs whose matching restoration is unavailable.
@@ -103,6 +100,7 @@ class SecondOrder(ForceConstant, Storable):
         Total-IFC inputs are converted once through the Gonze
         commensurate-mesh subtraction and cached by BvK matrix.
         """
+        require_full_pbc_for_nac(self.atoms)
         self._refuse_dipole_subtracted_fc()
         matrix = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
         if getattr(getattr(self, "_qe_q2r_header", None), "has_zstar", False):
@@ -111,12 +109,10 @@ class SecondOrder(ForceConstant, Storable):
             if getattr(self, "_qe_interleaved_fc", None) is None:
                 self._qe_interleaved_fc = nac._build_interleaved_fc(self)
             return self._qe_interleaved_fc
-        if "dielectric" not in self.atoms.info or "charges" not in self.atoms.arrays:
-            raise ValueError(
-                "NAC short-range force constants require atoms.info['dielectric'] "
-                "and atoms.arrays['charges']."
-            )
-        key = self._nac_short_range_cache_key(matrix)
+        if matrix is None:
+            return self.nac_short_range_force_constants
+
+        key = nac.bvk_supercell_matrix_key(matrix)
         if key in self._nac_short_range_force_constants_cache:
             return self._nac_short_range_force_constants_cache[key]
 
@@ -150,6 +146,7 @@ class SecondOrder(ForceConstant, Storable):
 
     def get_nac_precomputed(self, nac_bvk_supercell_matrix=None):
         """Return cached NAC kernel data and any convention-required mapping."""
+        require_full_pbc_for_nac(self.atoms)
         matrix = nac.normalize_bvk_supercell_matrix(nac_bvk_supercell_matrix)
         key = nac.bvk_supercell_matrix_key(matrix) if matrix is not None else "default"
         if key not in self._nac_precomputed_cache:
@@ -183,6 +180,7 @@ class SecondOrder(ForceConstant, Storable):
         Polar q2r inputs bypass this operation because q2r already performed
         the corresponding QE subtraction before writing the IFC body.
         """
+        require_full_pbc_for_nac(self.atoms)
         self._refuse_dipole_subtracted_fc()
         if getattr(getattr(self, "_qe_q2r_header", None), "has_zstar", False):
             if getattr(self, "_qe_interleaved_fc", None) is None:
@@ -598,7 +596,7 @@ class SecondOrder(ForceConstant, Storable):
 
         See the *Parallel runs with ML calculators* section of the
         ForceConstants documentation for the recommended pattern when
-        running torch-based calculators (Orb, MACE, MatterSim, CPUNEP) in
+        running ML calculators (Orb, MACE, MatterSim, CPUNEP) in
         parallel: define a no-arg factory function at module top level
         and pass it (without parentheses) as ``calculator``.
 

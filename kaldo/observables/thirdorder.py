@@ -9,7 +9,12 @@ projects the tensor into phonon modes.
 from dataclasses import dataclass
 
 from kaldo.grid import TranslationSupport, WignerSeitzImages
-from kaldo.observables.forceconstant import ForceConstant
+from kaldo.observables.forceconstant import (
+    ForceConstant,
+    resolve_ifc_interpolation,
+    warn_file_translation_folding,
+    warn_partial_pbc_fallback,
+)
 from ase import Atoms
 import os
 import ase.io
@@ -32,8 +37,6 @@ REPLICATED_ATOMS_THIRD_FILE = 'replicated_atoms_third.xyz'
 REPLICATED_ATOMS_FILE = 'replicated_atoms.xyz'
 THIRD_ORDER_FILE_SPARSE = 'third.npz'
 THIRD_ORDER_FILE = 'third.npy'
-
-_IFC_INTERPOLATION_MODES = ("auto", "wigner-seitz", "periodic")
 
 
 def _ifc3_source_digest(source_value):
@@ -67,6 +70,7 @@ class _ThirdOrderIFCInterpolation:
     value: object
     support: TranslationSupport
     resolved_mode: str
+    folded_file_translations: bool = False
 
 
 def _as_coo(value):
@@ -157,59 +161,86 @@ class ThirdOrder(ForceConstant):
         ``auto`` preserves literal file-provided translations, honors an
         interface's explicit native-gauge hint (for example d3q's unrecentered
         cell indices), and otherwise selects pair-dependent Wigner--Seitz
-        interpolation.  ``periodic`` and ``wigner-seitz`` are explicit user
+        interpolation. Only this last, unhinted compact case falls back to the
+        periodic representation when the system is not periodic along all
+        three directions; literal file translations and native hints are kept.
+        ``periodic`` and ``wigner-seitz`` are explicit user
         overrides: both first fold every source translation into its exact
         supercell quotient class.  The latter then distributes each ``(i,j)``
         and ``(i,k)`` pair independently over all tied shortest images, with
         the Cartesian-product weight.
 
-        Sparse input remains sparse throughout compilation.  The returned
-        object is cached per requested mode and source identity.
+        Sparse input remains sparse throughout compilation.  Plans are
+        cached by resolved mode, boundary conditions and source identity.
+        Wigner-Seitz plans also depend on cell and positions.
         """
-        if mode not in _IFC_INTERPOLATION_MODES:
-            raise ValueError(
-                f"ifc_interpolation={mode!r} is invalid; choose one of "
-                f"{_IFC_INTERPOLATION_MODES}"
-            )
         support = self.translation_support
         source_value = self.value
         if source_value is None:
             raise ValueError("third-order IFC value is not available")
         value = _rank8_ifc3(source_value, len(self.atoms), support.size)
 
-        cache_key = (mode, _ifc3_source_digest(source_value), support.digest)
+        # Resolve the effective rule before any cache lookup: the resolution
+        # depends on atoms.pbc, which can change on a live object.
+        pbc = tuple(bool(p) for p in self.atoms.pbc)
+        resolved = resolve_ifc_interpolation(self, mode)
+        if resolved == "wigner-seitz" and not all(pbc):
+            raise NotImplementedError(
+                "Wigner-Seitz IFC interpolation currently requires periodic "
+                "boundary conditions in all three directions. Partial-periodic "
+                "nanowires and slabs need an axis-restricted image search, which "
+                "is not implemented."
+            )
+        if (
+            mode == "auto"
+            and resolved == "periodic"
+            and not all(pbc)
+            and getattr(self, "ifc_interpolation_hint", None) is None
+        ):
+            warn_partial_pbc_fallback(self, pbc, "Unhinted compact third-order")
+
+        cache_key = (resolved, pbc, _ifc3_source_digest(source_value), support.digest)
+        if resolved == "wigner-seitz":
+            # Wigner-Seitz images depend on the geometry, not only the tensor.
+            geometry = hashlib.sha256()
+            geometry.update(np.ascontiguousarray(self.atoms.positions, dtype=float).tobytes())
+            geometry.update(np.ascontiguousarray(np.asarray(self.atoms.cell), dtype=float).tobytes())
+            cache_key = cache_key + (geometry.hexdigest()[:16],)
         cache = getattr(self, "_interpolation_cache", None)
         if cache is None:
             cache = {}
             self._interpolation_cache = cache
         if cache_key in cache:
-            return cache[cache_key]
-
-        hint = getattr(self, "ifc_interpolation_hint", None)
-        if mode == "auto" and support.provenance == "file":
-            result = _ThirdOrderIFCInterpolation(value, support, "file")
+            result = cache[cache_key]
         else:
-            resolved = (hint or "wigner-seitz") if mode == "auto" else mode
-            if support.provenance == "file" and mode != "auto":
-                logging.warning(
-                    "ifc_interpolation=%r folds %d file-provided IFC3 "
-                    "translations into %d periodic classes by explicit "
-                    "user request.",
-                    mode,
-                    support.size,
-                    support.supercell.size,
-                )
-            folded, periodic_support = self._fold_periodic_classes(value, support)
-            if resolved == "periodic":
-                result = _ThirdOrderIFCInterpolation(folded, periodic_support, resolved)
+            if resolved == "file":
+                result = _ThirdOrderIFCInterpolation(value, support, "file")
             else:
-                compiled, compiled_support = self._compile_wigner_seitz(
-                    folded, periodic_support
+                folded, periodic_support = self._fold_periodic_classes(value, support)
+                # Compare literal translations against their class representatives:
+                # folding can change the Fourier phases even when the support size
+                # equals the supercell size (for example 0, +-2 -> 0, +-1).
+                folded_changed = bool(
+                    support.provenance == "file"
+                    and not np.array_equal(
+                        support.translations,
+                        periodic_support.translations[support.class_ids],
+                    )
                 )
-                result = _ThirdOrderIFCInterpolation(
-                    compiled, compiled_support, resolved
-                )
-        cache[cache_key] = result
+                if resolved == "periodic":
+                    result = _ThirdOrderIFCInterpolation(
+                        folded, periodic_support, resolved, folded_changed
+                    )
+                else:
+                    compiled, compiled_support = self._compile_wigner_seitz(
+                        folded, periodic_support
+                    )
+                    result = _ThirdOrderIFCInterpolation(
+                        compiled, compiled_support, resolved, folded_changed
+                    )
+            cache[cache_key] = result
+        if mode != "auto" and result.folded_file_translations:
+            warn_file_translation_folding(self, mode, "IFC3")
         return result
 
     def gamma_contracted_value(self):
@@ -495,7 +526,15 @@ class ThirdOrder(ForceConstant):
                     config_file = os.path.join(folder, "CONFIG")
                     replicated_atoms = ase.io.read(config_file, format='dlp4')
                 elif format == 'lammps':
-                    config_file = os.path.join(folder, "replicated_atoms.xyz")
+                    # Mixed-supercell support: a replicated_atoms_third.xyz
+                    # describes a (smaller) third-order supercell alongside the
+                    # second-order replicated_atoms.xyz, matching the
+                    # convention of the sparse/numpy loaders.
+                    config_file, config_name = detect_path(
+                        [REPLICATED_ATOMS_THIRD_FILE, REPLICATED_ATOMS_FILE], folder)
+                    if config_name == REPLICATED_ATOMS_THIRD_FILE:
+                        logging.info(f'Loading third-order supercell from {config_name} '
+                                     f'(mixed-supercell run; second order uses {REPLICATED_ATOMS_FILE})')
                     replicated_atoms = ase.io.read(config_file, format='extxyz')
 
                 third_file = os.path.join(folder, "THIRD")
@@ -802,7 +841,7 @@ class ThirdOrder(ForceConstant):
 
         See the *Parallel runs with ML calculators* section of the
         ForceConstants documentation for the recommended pattern when
-        running torch-based calculators (Orb, MACE, MatterSim, CPUNEP) in
+        running ML calculators (Orb, MACE, MatterSim, CPUNEP) in
         parallel: define a no-arg factory function at module top level
         and pass it (without parentheses) as ``calculator``.
 
