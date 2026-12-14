@@ -99,3 +99,13 @@ def test_print_thermo_table_runs(capsys):
     assert "F_0" in out and "F_total" in out
     assert "F_offset" not in out
     assert "+0.0698000" in out  # F_total value rendered
+    # Pin the public stdout contract of the F block exactly: header, values
+    # and SE lines, as downstream scrapers see them.
+    lines = out.splitlines()
+    i = lines.index("# F [eV/atom]")
+    assert lines[i + 1] == ("       F_H          F_0            "
+                            "F_1            F_2            F_total")
+    assert lines[i + 2] == ("  +0.0700000      -0.0000100      "
+                            "+0.0001000      -0.0000200      +0.0698000")
+    assert lines[i + 3] == (f"  {'0':>14}      0.0000020      "
+                            f"{'0':>14}      {'0':>14}      0.0000020")
