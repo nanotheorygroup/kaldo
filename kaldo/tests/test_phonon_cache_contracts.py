@@ -345,3 +345,88 @@ def test_inplace_ifc3_mutation_invalidates_fresh_phonons_disk_cache(tmp_path):
     assert third_run.ifc_cache_key != second_run.ifc_cache_key
     freq_after = np.asarray(third_run.frequency)
     np.testing.assert_allclose(freq_after, freq_before * np.sqrt(2.0), rtol=1e-11, atol=1e-11)
+
+
+def test_harmonic_cache_key_tracks_effective_nac_factor_and_qe_masses(tmp_path):
+    """Changing atoms.info['nac_factor'] misses cached Gonze frequencies, while defaults share one key."""
+    from dataclasses import replace
+    from ase import Atoms
+    import ase.units as units
+    from kaldo.observables.secondorder import SecondOrder
+
+    def make_polar_second(folder, nac_factor=None):
+        atoms = Atoms(
+            "NaCl",
+            positions=[[0.0, 0.0, 0.0], [2.82, 0.0, 0.0]],
+            cell=np.eye(3) * 5.64,
+            pbc=True,
+        )
+        atoms.info["dielectric"] = np.eye(3) * 2.4
+        atoms.set_array(
+            "charges",
+            np.array([np.eye(3) * 1.1, -np.eye(3) * 1.1], dtype=np.float64),
+        )
+        if nac_factor is not None:
+            atoms.info["nac_factor"] = nac_factor
+        value = np.zeros((1, 2, 3, 8, 2, 3), dtype=np.float64)
+        for atom in range(2):
+            for axis in range(3):
+                value[0, atom, axis, 0, atom, axis] = 10.0
+                value[0, atom, axis, 0, 1 - atom, axis] = -10.0
+        return SecondOrder.from_supercell(
+            atoms=atoms,
+            grid_type="C",
+            supercell=(2, 2, 2),
+            value=value,
+            is_acoustic_sum=True,
+            folder=str(folder),
+        )
+
+    q_point = np.array([0.08, 0.01, 0.03], dtype=np.float64)
+    shared_hwq = str(tmp_path / "hwq_shared")
+
+    second_default = make_polar_second(tmp_path / "sec_default")
+    second_explicit = make_polar_second(
+        tmp_path / "sec_explicit", nac_factor=units.Hartree * units.Bohr
+    )
+    second_doubled = make_polar_second(
+        tmp_path / "sec_doubled", nac_factor=2.0 * units.Hartree * units.Bohr
+    )
+
+    hwq_default = HarmonicWithQ(q_point, second_default, folder=shared_hwq, storage="numpy")
+    hwq_explicit = HarmonicWithQ(q_point, second_explicit, folder=shared_hwq, storage="numpy")
+    hwq_doubled = HarmonicWithQ(q_point, second_doubled, folder=shared_hwq, storage="numpy")
+    hwq_default.storage = "numpy"
+    hwq_doubled.storage = "numpy"
+
+    assert hwq_explicit.ifc_cache_key == hwq_default.ifc_cache_key
+    assert hwq_doubled.ifc_cache_key != hwq_default.ifc_cache_key
+
+    freq_default = np.asarray(hwq_default.frequency).copy()
+    freq_doubled = np.asarray(hwq_doubled.frequency).copy()
+    cold_doubled = np.asarray(
+        HarmonicWithQ(q_point, second_doubled, storage="memory").frequency
+    )
+    assert float(np.max(np.abs(freq_doubled - freq_default))) > 0.1
+    np.testing.assert_allclose(freq_doubled, cold_doubled, rtol=1e-12, atol=1e-12)
+
+    # QE q2r ignores atoms.info["nac_factor"] but uses qe_header masses.
+    mgo_fc = ForceConstants.from_folder(
+        folder=str(Path(__file__).parent / "mgo"),
+        supercell=[5, 5, 5],
+        only_second=True,
+        format="qe-d3q",
+    )
+    mgo_second = mgo_fc.second
+    mgo_second.folder = str(tmp_path / "mgo_sec")
+    key_base = HarmonicWithQ(q_point, mgo_second, storage="memory").ifc_cache_key
+    mgo_second.atoms.info["nac_factor"] = 2.0 * units.Hartree * units.Bohr
+    key_with_factor = HarmonicWithQ(q_point, mgo_second, storage="memory").ifc_cache_key
+    assert key_with_factor == key_base
+
+    header = mgo_second._qe_q2r_header
+    mgo_second._qe_q2r_header = replace(
+        header, type_masses_amu=header.type_masses_amu * 1.5
+    )
+    key_with_mass = HarmonicWithQ(q_point, mgo_second, storage="memory").ifc_cache_key
+    assert key_with_mass != key_base

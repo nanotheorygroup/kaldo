@@ -81,8 +81,9 @@ def harmonic_cache_key(
     array object so mesh q-point loops hash IFC2 once and refresh on array
     reassignment), atomic masses, cell/positions/pbc geometry, translation
     support, resolved interpolation, ``distance_threshold``, and (when NAC is
-    active) Born charges, dielectric tensor, effective BvK cell, convention,
-    native q2r header metadata, and optional directional limit.
+    active) Born charges, dielectric tensor, effective ``nac_factor``,
+    effective BvK cell, convention, native q2r header metadata, and optional
+    directional limit.
     """
     digest = sha256()
     parts = [
@@ -118,14 +119,23 @@ def harmonic_cache_key(
         if is_qe_q2r:
             parts.append(
                 array_digest(
-                    np.asarray(qe_header.cell_rows_bohr, dtype=np.float64),
+                    np.asarray(qe_header.at_columns, dtype=np.float64),
                     np.asarray(qe_header.tau, dtype=np.float64),
-                    np.asarray([qe_header.alat_bohr, qe_header.alpha], dtype=np.float64),
+                    np.asarray(
+                        [qe_header.alpha, qe_header.alat_bohr, qe_header.volume_bohr3],
+                        dtype=np.float64,
+                    ),
                     np.asarray(qe_header.q_grid, dtype=np.int64),
                     np.asarray(qe_header.dielectric, dtype=np.float64),
                     np.asarray(qe_header.born, dtype=np.float64),
+                    np.asarray(qe_header.atom_masses_amu, dtype=np.float64),
                 )
             )
+        else:
+            effective_nac_factor = float(
+                atoms.info.get("nac_factor", units.Hartree * units.Bohr)
+            )
+            parts.append(array_digest(np.float64(effective_nac_factor)))
         if nac_q_direction is not None:
             direction = np.asarray(nac_q_direction, dtype=np.float64).reshape(-1)
             norm = float(np.linalg.norm(direction))
