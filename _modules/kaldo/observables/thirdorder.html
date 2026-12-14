@@ -921,7 +921,12 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">TranslationSupport</span><span class="p">,</span> <span class="n">WignerSeitzImages</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.forceconstant</span><span class="w"> </span><span class="kn">import</span> <span class="n">ForceConstant</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.forceconstant</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ForceConstant</span><span class="p">,</span>
+    <span class="n">resolve_ifc_interpolation</span><span class="p">,</span>
+    <span class="n">warn_file_translation_folding</span><span class="p">,</span>
+    <span class="n">warn_partial_pbc_fallback</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">ase</span><span class="w"> </span><span class="kn">import</span> <span class="n">Atoms</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">ase.io</span>
@@ -944,8 +949,6 @@
 <span class="n">REPLICATED_ATOMS_FILE</span> <span class="o">=</span> <span class="s1">&#39;replicated_atoms.xyz&#39;</span>
 <span class="n">THIRD_ORDER_FILE_SPARSE</span> <span class="o">=</span> <span class="s1">&#39;third.npz&#39;</span>
 <span class="n">THIRD_ORDER_FILE</span> <span class="o">=</span> <span class="s1">&#39;third.npy&#39;</span>
-
-<span class="n">_IFC_INTERPOLATION_MODES</span> <span class="o">=</span> <span class="p">(</span><span class="s2">&quot;auto&quot;</span><span class="p">,</span> <span class="s2">&quot;wigner-seitz&quot;</span><span class="p">,</span> <span class="s2">&quot;periodic&quot;</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_ifc3_source_digest</span><span class="p">(</span><span class="n">source_value</span><span class="p">):</span>
@@ -979,6 +982,7 @@
     <span class="n">value</span><span class="p">:</span> <span class="nb">object</span>
     <span class="n">support</span><span class="p">:</span> <span class="n">TranslationSupport</span>
     <span class="n">resolved_mode</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">folded_file_translations</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_as_coo</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
@@ -1069,59 +1073,86 @@
 <span class="sd">        ``auto`` preserves literal file-provided translations, honors an</span>
 <span class="sd">        interface&#39;s explicit native-gauge hint (for example d3q&#39;s unrecentered</span>
 <span class="sd">        cell indices), and otherwise selects pair-dependent Wigner--Seitz</span>
-<span class="sd">        interpolation.  ``periodic`` and ``wigner-seitz`` are explicit user</span>
+<span class="sd">        interpolation. Only this last, unhinted compact case falls back to the</span>
+<span class="sd">        periodic representation when the system is not periodic along all</span>
+<span class="sd">        three directions; literal file translations and native hints are kept.</span>
+<span class="sd">        ``periodic`` and ``wigner-seitz`` are explicit user</span>
 <span class="sd">        overrides: both first fold every source translation into its exact</span>
 <span class="sd">        supercell quotient class.  The latter then distributes each ``(i,j)``</span>
 <span class="sd">        and ``(i,k)`` pair independently over all tied shortest images, with</span>
 <span class="sd">        the Cartesian-product weight.</span>
 
-<span class="sd">        Sparse input remains sparse throughout compilation.  The returned</span>
-<span class="sd">        object is cached per requested mode and source identity.</span>
+<span class="sd">        Sparse input remains sparse throughout compilation.  Plans are</span>
+<span class="sd">        cached by resolved mode, boundary conditions and source identity.</span>
+<span class="sd">        Wigner-Seitz plans also depend on cell and positions.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_IFC_INTERPOLATION_MODES</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">&quot;ifc_interpolation=</span><span class="si">{</span><span class="n">mode</span><span class="si">!r}</span><span class="s2"> is invalid; choose one of &quot;</span>
-                <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">_IFC_INTERPOLATION_MODES</span><span class="si">}</span><span class="s2">&quot;</span>
-            <span class="p">)</span>
         <span class="n">support</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">translation_support</span>
         <span class="n">source_value</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">value</span>
         <span class="k">if</span> <span class="n">source_value</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">&quot;third-order IFC value is not available&quot;</span><span class="p">)</span>
         <span class="n">value</span> <span class="o">=</span> <span class="n">_rank8_ifc3</span><span class="p">(</span><span class="n">source_value</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">),</span> <span class="n">support</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
 
-        <span class="n">cache_key</span> <span class="o">=</span> <span class="p">(</span><span class="n">mode</span><span class="p">,</span> <span class="n">_ifc3_source_digest</span><span class="p">(</span><span class="n">source_value</span><span class="p">),</span> <span class="n">support</span><span class="o">.</span><span class="n">digest</span><span class="p">)</span>
+        <span class="c1"># Resolve the effective rule before any cache lookup: the resolution</span>
+        <span class="c1"># depends on atoms.pbc, which can change on a live object.</span>
+        <span class="n">pbc</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="o">.</span><span class="n">pbc</span><span class="p">)</span>
+        <span class="n">resolved</span> <span class="o">=</span> <span class="n">resolve_ifc_interpolation</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">mode</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">resolved</span> <span class="o">==</span> <span class="s2">&quot;wigner-seitz&quot;</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="n">pbc</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span>
+                <span class="s2">&quot;Wigner-Seitz IFC interpolation currently requires periodic &quot;</span>
+                <span class="s2">&quot;boundary conditions in all three directions. Partial-periodic &quot;</span>
+                <span class="s2">&quot;nanowires and slabs need an axis-restricted image search, which &quot;</span>
+                <span class="s2">&quot;is not implemented.&quot;</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">mode</span> <span class="o">==</span> <span class="s2">&quot;auto&quot;</span>
+            <span class="ow">and</span> <span class="n">resolved</span> <span class="o">==</span> <span class="s2">&quot;periodic&quot;</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="n">pbc</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;ifc_interpolation_hint&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="p">):</span>
+            <span class="n">warn_partial_pbc_fallback</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pbc</span><span class="p">,</span> <span class="s2">&quot;Unhinted compact third-order&quot;</span><span class="p">)</span>
+
+        <span class="n">cache_key</span> <span class="o">=</span> <span class="p">(</span><span class="n">resolved</span><span class="p">,</span> <span class="n">pbc</span><span class="p">,</span> <span class="n">_ifc3_source_digest</span><span class="p">(</span><span class="n">source_value</span><span class="p">),</span> <span class="n">support</span><span class="o">.</span><span class="n">digest</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">resolved</span> <span class="o">==</span> <span class="s2">&quot;wigner-seitz&quot;</span><span class="p">:</span>
+            <span class="c1"># Wigner-Seitz images depend on the geometry, not only the tensor.</span>
+            <span class="n">geometry</span> <span class="o">=</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">()</span>
+            <span class="n">geometry</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ascontiguousarray</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="o">.</span><span class="n">positions</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span><span class="o">.</span><span class="n">tobytes</span><span class="p">())</span>
+            <span class="n">geometry</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ascontiguousarray</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="o">.</span><span class="n">cell</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span><span class="o">.</span><span class="n">tobytes</span><span class="p">())</span>
+            <span class="n">cache_key</span> <span class="o">=</span> <span class="n">cache_key</span> <span class="o">+</span> <span class="p">(</span><span class="n">geometry</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()[:</span><span class="mi">16</span><span class="p">],)</span>
         <span class="n">cache</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;_interpolation_cache&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">cache</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">cache</span> <span class="o">=</span> <span class="p">{}</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_interpolation_cache</span> <span class="o">=</span> <span class="n">cache</span>
         <span class="k">if</span> <span class="n">cache_key</span> <span class="ow">in</span> <span class="n">cache</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">cache</span><span class="p">[</span><span class="n">cache_key</span><span class="p">]</span>
-
-        <span class="n">hint</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;ifc_interpolation_hint&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">&quot;auto&quot;</span> <span class="ow">and</span> <span class="n">support</span><span class="o">.</span><span class="n">provenance</span> <span class="o">==</span> <span class="s2">&quot;file&quot;</span><span class="p">:</span>
-            <span class="n">result</span> <span class="o">=</span> <span class="n">_ThirdOrderIFCInterpolation</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">support</span><span class="p">,</span> <span class="s2">&quot;file&quot;</span><span class="p">)</span>
+            <span class="n">result</span> <span class="o">=</span> <span class="n">cache</span><span class="p">[</span><span class="n">cache_key</span><span class="p">]</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="n">resolved</span> <span class="o">=</span> <span class="p">(</span><span class="n">hint</span> <span class="ow">or</span> <span class="s2">&quot;wigner-seitz&quot;</span><span class="p">)</span> <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">&quot;auto&quot;</span> <span class="k">else</span> <span class="n">mode</span>
-            <span class="k">if</span> <span class="n">support</span><span class="o">.</span><span class="n">provenance</span> <span class="o">==</span> <span class="s2">&quot;file&quot;</span> <span class="ow">and</span> <span class="n">mode</span> <span class="o">!=</span> <span class="s2">&quot;auto&quot;</span><span class="p">:</span>
-                <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-                    <span class="s2">&quot;ifc_interpolation=</span><span class="si">%r</span><span class="s2"> folds </span><span class="si">%d</span><span class="s2"> file-provided IFC3 &quot;</span>
-                    <span class="s2">&quot;translations into </span><span class="si">%d</span><span class="s2"> periodic classes by explicit &quot;</span>
-                    <span class="s2">&quot;user request.&quot;</span><span class="p">,</span>
-                    <span class="n">mode</span><span class="p">,</span>
-                    <span class="n">support</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
-                    <span class="n">support</span><span class="o">.</span><span class="n">supercell</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
-                <span class="p">)</span>
-            <span class="n">folded</span><span class="p">,</span> <span class="n">periodic_support</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fold_periodic_classes</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">support</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">resolved</span> <span class="o">==</span> <span class="s2">&quot;periodic&quot;</span><span class="p">:</span>
-                <span class="n">result</span> <span class="o">=</span> <span class="n">_ThirdOrderIFCInterpolation</span><span class="p">(</span><span class="n">folded</span><span class="p">,</span> <span class="n">periodic_support</span><span class="p">,</span> <span class="n">resolved</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">resolved</span> <span class="o">==</span> <span class="s2">&quot;file&quot;</span><span class="p">:</span>
+                <span class="n">result</span> <span class="o">=</span> <span class="n">_ThirdOrderIFCInterpolation</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">support</span><span class="p">,</span> <span class="s2">&quot;file&quot;</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
-                <span class="n">compiled</span><span class="p">,</span> <span class="n">compiled_support</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compile_wigner_seitz</span><span class="p">(</span>
-                    <span class="n">folded</span><span class="p">,</span> <span class="n">periodic_support</span>
+                <span class="n">folded</span><span class="p">,</span> <span class="n">periodic_support</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fold_periodic_classes</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">support</span><span class="p">)</span>
+                <span class="c1"># Compare literal translations against their class representatives:</span>
+                <span class="c1"># folding can change the Fourier phases even when the support size</span>
+                <span class="c1"># equals the supercell size (for example 0, +-2 -&gt; 0, +-1).</span>
+                <span class="n">folded_changed</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span>
+                    <span class="n">support</span><span class="o">.</span><span class="n">provenance</span> <span class="o">==</span> <span class="s2">&quot;file&quot;</span>
+                    <span class="ow">and</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span>
+                        <span class="n">support</span><span class="o">.</span><span class="n">translations</span><span class="p">,</span>
+                        <span class="n">periodic_support</span><span class="o">.</span><span class="n">translations</span><span class="p">[</span><span class="n">support</span><span class="o">.</span><span class="n">class_ids</span><span class="p">],</span>
+                    <span class="p">)</span>
                 <span class="p">)</span>
-                <span class="n">result</span> <span class="o">=</span> <span class="n">_ThirdOrderIFCInterpolation</span><span class="p">(</span>
-                    <span class="n">compiled</span><span class="p">,</span> <span class="n">compiled_support</span><span class="p">,</span> <span class="n">resolved</span>
-                <span class="p">)</span>
-        <span class="n">cache</span><span class="p">[</span><span class="n">cache_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">result</span>
+                <span class="k">if</span> <span class="n">resolved</span> <span class="o">==</span> <span class="s2">&quot;periodic&quot;</span><span class="p">:</span>
+                    <span class="n">result</span> <span class="o">=</span> <span class="n">_ThirdOrderIFCInterpolation</span><span class="p">(</span>
+                        <span class="n">folded</span><span class="p">,</span> <span class="n">periodic_support</span><span class="p">,</span> <span class="n">resolved</span><span class="p">,</span> <span class="n">folded_changed</span>
+                    <span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">compiled</span><span class="p">,</span> <span class="n">compiled_support</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compile_wigner_seitz</span><span class="p">(</span>
+                        <span class="n">folded</span><span class="p">,</span> <span class="n">periodic_support</span>
+                    <span class="p">)</span>
+                    <span class="n">result</span> <span class="o">=</span> <span class="n">_ThirdOrderIFCInterpolation</span><span class="p">(</span>
+                        <span class="n">compiled</span><span class="p">,</span> <span class="n">compiled_support</span><span class="p">,</span> <span class="n">resolved</span><span class="p">,</span> <span class="n">folded_changed</span>
+                    <span class="p">)</span>
+            <span class="n">cache</span><span class="p">[</span><span class="n">cache_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">result</span>
+        <span class="k">if</span> <span class="n">mode</span> <span class="o">!=</span> <span class="s2">&quot;auto&quot;</span> <span class="ow">and</span> <span class="n">result</span><span class="o">.</span><span class="n">folded_file_translations</span><span class="p">:</span>
+            <span class="n">warn_file_translation_folding</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">mode</span><span class="p">,</span> <span class="s2">&quot;IFC3&quot;</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">result</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">gamma_contracted_value</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>

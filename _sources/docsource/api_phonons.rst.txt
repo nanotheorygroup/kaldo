@@ -92,16 +92,9 @@ source-aware choices. ``"wigner-seitz"`` explicitly folds translations by
 periodic class and applies pair-dependent shortest images, while
 ``"periodic"`` selects the historical direct-periodic diagnostic.
 
-See :doc:`Choosing IFC interpolation <ifc_interpolation>` for user-facing
-guidance, examples, source-specific behavior, and migration from
-``is_unfolding``.
+See :doc:`Choosing IFC interpolation <ifc_interpolation>` for user-facing guidance, examples, source-specific behavior, and the relation to the ``is_unfolding`` alias.
 
-A periodically repeated amorphous simulation cell follows the same geometry
-without assuming any space-group symmetry: the entire disordered cell is the
-reference cell and atom pairs crossing its boundary receive their nearest
-periodic images. Slabs, wires, and isolated clusters keep the historical
-periodic translation model; kALDo does not invent images through a
-nonperiodic direction.
+A periodically repeated amorphous simulation cell follows the same geometry without assuming any space-group symmetry: the entire disordered cell is the reference cell and atom pairs crossing its boundary receive their nearest periodic images. Slabs, wires, and isolated clusters keep literal file translations and move unhinted compact IFCs to the historical periodic translation model. kALDo does not invent images through a nonperiodic direction.
 
 The optional
 ``nac_bvk_supercell_matrix`` identifies the Born--von Karman cell that defines

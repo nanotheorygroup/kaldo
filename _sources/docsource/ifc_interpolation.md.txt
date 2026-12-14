@@ -102,10 +102,7 @@ each nonzero IFC block, kALDo finds the periodic copy that gives the shortest
 Cartesian separation for that atom pair. If symmetry produces several equally
 short images, kALDo distributes the block evenly among them.
 
-This makes the result independent of an arbitrary choice of unit-cell origin.
-Moving a crystal rigidly and wrapping its atoms back into the cell changes how
-interactions are labelled, but it must not change frequencies, velocities,
-scattering rates, or thermal conductivity.
+This makes the result independent of an arbitrary choice of unit-cell origin. Moving a crystal rigidly and wrapping its atoms back into the cell changes how interactions are labelled, but it must not change frequencies, subspace-summed linewidths, or thermal conductivity. Per-mode velocities and individual linewidths inside a degenerate subspace depend on the eigenvector basis the solver returns and are compared only through basis-invariant quantities.
 
 This use of Wigner--Seitz is unrelated to the Wigner transport equation or to
 the coherence contribution to thermal conductivity.
@@ -147,27 +144,20 @@ boundary conditions in all three directions.
   Wigner--Seitz interpolation kernel. An explicit
   `ifc_interpolation="wigner-seitz"` request therefore raises an error.
 
-For compatibility with earlier kALDo releases, `ifc_interpolation="auto"`
-instead selects the historical periodic representation for systems that are
-not periodic in all three directions. This fallback lets existing workflows
-run, but it is not a validated shortest-image treatment for slabs, wires, or
-isolated systems. Treat results from such models with care.
+For compatibility with earlier kALDo releases, `ifc_interpolation="auto"` keeps running on systems that are not periodic in all three directions. Literal file translations are preserved for both the second and the third order. Unhinted compact IFCs fall back to the historical periodic representation, and kALDo logs that fallback once per source. Wigner--Seitz source hints (such as QE q2r), explicit `ifc_interpolation="wigner-seitz"`, and active NAC require full three-dimensional periodicity and raise an error otherwise. The fallback lets existing workflows run, but it is not a validated shortest-image treatment for slabs, wires, or isolated systems. Treat transport derivatives from such models with care.
 
 The `is_nw=True` option changes the Gamma-point acoustic-mode mask; it does not
 provide axis-only IFC interpolation for a nanowire.
 
-## Migrating from `is_unfolding`
+## Relation to `is_unfolding` and earlier releases
 
-The former `is_unfolding` name is deprecated because it described the
-operation poorly. New workflows should use `ifc_interpolation`.
+The `is_unfolding` argument remains available as a backward-compatible alias.
 
-- `is_unfolding=True` maps to `ifc_interpolation="wigner-seitz"` during the
-  compatibility period.
-- `is_unfolding=False` maps to `ifc_interpolation="auto"`.
-- The old direct-periodic result is selected explicitly with
-  `ifc_interpolation="periodic"`; it is not the meaning of the new default.
+- `is_unfolding=True` selects `ifc_interpolation="wigner-seitz"`, also when combined with `ifc_interpolation="auto"`.
+- `is_unfolding=False` leaves the choice to `ifc_interpolation`.
+- `is_unfolding=True` together with `ifc_interpolation="periodic"` is contradictory and raises a `ValueError`.
 
-Do not pass both the old and new controls in the same calculation.
+The kALDo 2.3.0 documentation already listed `ifc_interpolation`, but the 2.3.0 `Phonons` constructor silently ignored it and used the mode selected by `is_unfolding` (the default when `is_unfolding=False`). Scripts that passed `ifc_interpolation` to `Phonons` now honor the requested mode.
 
 ## Interpreting changed results
 
@@ -204,8 +194,4 @@ Wigner--Seitz interpolation was explicitly requested for a structure that is
 not periodic in all three directions. This interpolation is currently
 supported only for fully periodic systems.
 
-With `"auto"`, kALDo retains the historical periodic representation for slabs,
-wires, and isolated systems. That compatibility path is not a validated
-shortest-image treatment for partially periodic or nonperiodic geometries. Use
-a fully periodic model when Wigner--Seitz interpolation is required, and assess
-other geometries according to the assumptions of your calculation.
+With `"auto"` on slabs, wires, and isolated systems, kALDo preserves literal file translations and native gauge hints and moves only unhinted compact IFCs to the historical periodic representation, with a one-time warning. That compatibility path is not a validated shortest-image treatment for partially periodic or nonperiodic geometries. Use a fully periodic model when Wigner--Seitz interpolation is required, and assess other geometries according to the assumptions of your calculation.

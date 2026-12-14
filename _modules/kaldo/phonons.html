@@ -919,12 +919,18 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">hashlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">sha256</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SimpleNamespace</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_calculated</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">lazy_property</span><span class="p">,</span> <span class="n">Storable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.helpers.logger</span><span class="w"> </span><span class="kn">import</span> <span class="n">log_size</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">FOLDER_NAME</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">QGrid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.forceconstant</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">require_full_pbc_for_nac</span><span class="p">,</span>
+    <span class="n">validate_ifc_interpolation</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.harmonic_with_q</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">HarmonicWithQ</span><span class="p">,</span>
     <span class="n">resolve_ifc_interpolation</span><span class="p">,</span>
@@ -1375,11 +1381,26 @@
 <span class="sd">        Enforce detailed balance when calculating anharmonic properties. Useful for</span>
 <span class="sd">        simulations where it may be difficult to get a sufficiently dense k-point grid.</span>
 <span class="sd">        Default: False</span>
+<span class="sd">    ifc_interpolation : str or None, optional</span>
+<span class="sd">        Selects how real-space force constants are interpolated to arbitrary</span>
+<span class="sd">        q. ``&quot;auto&quot;`` lets each source keep its own convention: pair-dependent</span>
+<span class="sd">        Wigner--Seitz images for compact periodic data and QE q2r, literal</span>
+<span class="sd">        translations for TDEP and for ShengBTE third order, and the native</span>
+<span class="sd">        gauge for QE d3q third order. ``&quot;wigner-seitz&quot;`` applies pair-dependent</span>
+<span class="sd">        Wigner--Seitz images to every source and requires periodic boundary</span>
+<span class="sd">        conditions in all three directions. ``&quot;periodic&quot;`` selects the</span>
+<span class="sd">        historical direct-periodic diagnostic and cannot be combined with</span>
+<span class="sd">        active NAC. With partial or no periodicity, literal file translations</span>
+<span class="sd">        are preserved for both IFC orders, unhinted compact IFCs fall back to</span>
+<span class="sd">        the periodic representation with a one-time warning, and explicit</span>
+<span class="sd">        Wigner--Seitz interpolation or active NAC raises an error.</span>
+<span class="sd">        Default: None, which resolves to ``&quot;auto&quot;``.</span>
 <span class="sd">    is_unfolding : bool</span>
-<span class="sd">        If the second order force constants need to be unfolded like in P. B. Allen</span>
-<span class="sd">        et al., Phys. Rev. B 87, 085322 (2013) set this to True. Folding and</span>
-<span class="sd">        unfolding now use pair-dependent Wigner--Seitz images of each atom</span>
-<span class="sd">        pair, and sources that provide literal translations keep them.</span>
+<span class="sd">        Backward-compatible alias for ``ifc_interpolation=&quot;wigner-seitz&quot;``.</span>
+<span class="sd">        Combining ``is_unfolding=True`` with ``ifc_interpolation=&quot;periodic&quot;``</span>
+<span class="sd">        raises ``ValueError``; combining it with ``&quot;auto&quot;`` or</span>
+<span class="sd">        ``&quot;wigner-seitz&quot;`` selects Wigner--Seitz interpolation.</span>
+<span class="sd">        Despite the name, it does not unfold a phonon band structure.</span>
 <span class="sd">        Default: False</span>
 <span class="sd">    is_nac : bool or None, optional</span>
 <span class="sd">        Controls the harmonic long-range correction. ``None`` automatically</span>
@@ -1516,8 +1537,15 @@
                  <span class="n">is_nac</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
                  <span class="n">nac_bvk_supercell_matrix</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
                  <span class="n">nac_q_direction</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span>
+                 <span class="n">ifc_interpolation</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
                  <span class="n">_ifc_interpolation</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
                  <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">kwargs</span><span class="p">:</span>
+            <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">&quot;Phonons ignores unknown keyword arguments </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">kwargs</span><span class="p">)</span><span class="si">}</span><span class="s2">; &quot;</span>
+                <span class="s2">&quot;passing them will raise TypeError in a future release.&quot;</span><span class="p">,</span>
+                <span class="ne">FutureWarning</span><span class="p">,</span> <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+            <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span> <span class="o">=</span> <span class="n">forceconstants</span>
         <span class="k">if</span> <span class="n">n_workers</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">n_workers</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;n_workers must be &gt;= 1 or None, got </span><span class="si">{</span><span class="n">n_workers</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
@@ -1530,16 +1558,38 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">kpts</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">kpts</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_grid_type</span> <span class="o">=</span> <span class="n">grid_type</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_reciprocal_grid</span> <span class="o">=</span> <span class="n">QGrid</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kpts</span><span class="p">),</span> <span class="n">order</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_grid_type</span><span class="p">)</span>
-        <span class="c1"># _ifc_interpolation is an internal diagnostic override used by the</span>
-        <span class="c1"># test suite; the public control is the boolean above.</span>
-        <span class="k">if</span> <span class="n">_ifc_interpolation</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">_ifc_interpolation</span> <span class="o">=</span> <span class="s2">&quot;wigner-seitz&quot;</span> <span class="k">if</span> <span class="n">is_unfolding</span> <span class="k">else</span> <span class="s2">&quot;auto&quot;</span>
-        <span class="k">elif</span> <span class="n">_ifc_interpolation</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">&quot;auto&quot;</span><span class="p">,</span> <span class="s2">&quot;wigner-seitz&quot;</span><span class="p">,</span> <span class="s2">&quot;periodic&quot;</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">&quot;_ifc_interpolation must be &#39;auto&#39;, &#39;wigner-seitz&#39;, or &#39;periodic&#39;&quot;</span>
-            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">ifc_interpolation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">validate_ifc_interpolation</span><span class="p">(</span><span class="n">ifc_interpolation</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">_ifc_interpolation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">validate_ifc_interpolation</span><span class="p">(</span><span class="n">_ifc_interpolation</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">&quot;_ifc_interpolation&quot;</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">ifc_interpolation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">_ifc_interpolation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">ifc_interpolation</span> <span class="o">!=</span> <span class="n">_ifc_interpolation</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">&quot;ifc_interpolation=</span><span class="si">{</span><span class="n">ifc_interpolation</span><span class="si">!r}</span><span class="s2"> and the &quot;</span>
+                    <span class="sa">f</span><span class="s2">&quot;compatibility alias _ifc_interpolation=&quot;</span>
+                    <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">_ifc_interpolation</span><span class="si">!r}</span><span class="s2"> disagree; pass only &quot;</span>
+                    <span class="s2">&quot;ifc_interpolation.&quot;</span>
+                <span class="p">)</span>
+            <span class="n">_ifc_interpolation</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">_ifc_interpolation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># 2.3.0 compatibility: the private alias selects the mode directly,</span>
+            <span class="c1"># even when is_unfolding=True is also passed.</span>
+            <span class="n">selected</span> <span class="o">=</span> <span class="n">_ifc_interpolation</span>
+        <span class="k">elif</span> <span class="n">ifc_interpolation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">is_unfolding</span><span class="p">)</span> <span class="ow">and</span> <span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;periodic&quot;</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">&quot;is_unfolding=True requests Wigner-Seitz interpolation &quot;</span>
+                    <span class="s2">&quot;and contradicts ifc_interpolation=&#39;periodic&#39;; pass only &quot;</span>
+                    <span class="s2">&quot;one of them.&quot;</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">is_unfolding</span><span class="p">)</span> <span class="ow">and</span> <span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;auto&quot;</span><span class="p">:</span>
+                <span class="n">selected</span> <span class="o">=</span> <span class="s2">&quot;wigner-seitz&quot;</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">selected</span> <span class="o">=</span> <span class="n">ifc_interpolation</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">selected</span> <span class="o">=</span> <span class="s2">&quot;wigner-seitz&quot;</span> <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="n">is_unfolding</span><span class="p">)</span> <span class="k">else</span> <span class="s2">&quot;auto&quot;</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">is_unfolding</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">is_unfolding</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">=</span> <span class="n">_ifc_interpolation</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">=</span> <span class="n">selected</span>
         <span class="k">if</span> <span class="n">is_nac</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">is_nac</span><span class="p">,</span> <span class="p">(</span><span class="nb">bool</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">bool_</span><span class="p">)):</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
                 <span class="s2">&quot;is_nac must be True, False, or None for automatic detection&quot;</span>
@@ -1580,6 +1630,7 @@
             <span class="ow">and</span> <span class="n">born_charges</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span> <span class="o">==</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">)</span>
             <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">born_charges</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mf">1.0e-8</span><span class="p">)</span>
         <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_has_polar_data</span> <span class="o">=</span> <span class="n">has_polar_data</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;periodic&quot;</span>
             <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">False</span>
@@ -1695,15 +1746,66 @@
         <span class="k">if</span> <span class="n">loaded_third</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">digests</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">loaded_third</span><span class="o">.</span><span class="n">translation_support</span><span class="o">.</span><span class="n">digest</span><span class="p">)</span>
         <span class="n">third_hint</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">loaded_third</span><span class="p">,</span> <span class="s2">&quot;ifc_interpolation_hint&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">return</span> <span class="p">(</span>
+        <span class="n">second</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">second</span>
+        <span class="n">second_pbc</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">second</span><span class="o">.</span><span class="n">atoms</span><span class="o">.</span><span class="n">pbc</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;auto&quot;</span><span class="p">:</span>
+            <span class="n">harmonic_live</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="s2">&quot;wigner-seitz&quot;</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">False</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_polar_data</span>
+                <span class="k">else</span> <span class="n">resolve_ifc_interpolation</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="s2">&quot;auto&quot;</span><span class="p">)</span>
+            <span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">harmonic_live</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="p">(</span>
             <span class="s2">&quot;v4_req-&quot;</span>
             <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
             <span class="o">+</span> <span class="s2">&quot;_harm-&quot;</span>
-            <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation_resolved</span>
+            <span class="o">+</span> <span class="n">harmonic_live</span>
             <span class="o">+</span> <span class="s2">&quot;_third-&quot;</span>
             <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="n">third_hint</span> <span class="ow">or</span> <span class="s2">&quot;source&quot;</span><span class="p">)</span>
             <span class="o">+</span> <span class="s2">&quot;_&quot;</span>
             <span class="o">+</span> <span class="s2">&quot;_&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">digest</span><span class="p">[:</span><span class="mi">16</span><span class="p">]</span> <span class="k">for</span> <span class="n">digest</span> <span class="ow">in</span> <span class="n">digests</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">third_atoms</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">loaded_third</span><span class="p">,</span> <span class="s2">&quot;atoms&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="c1"># A lazily declared or minimally stubbed IFC3 object shares the</span>
+        <span class="c1"># harmonic boundary conditions until it carries its own atoms.</span>
+        <span class="n">third_pbc</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="nb">tuple</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">third_atoms</span><span class="o">.</span><span class="n">pbc</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">third_atoms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="n">second_pbc</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">second_pbc</span><span class="p">)</span> <span class="ow">and</span> <span class="p">(</span><span class="n">loaded_third</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">all</span><span class="p">(</span><span class="n">third_pbc</span><span class="p">)):</span>
+            <span class="c1"># Fully periodic keys keep the exact historical format.</span>
+            <span class="k">return</span> <span class="n">key</span>
+        <span class="c1"># Partial periodicity changes how ``auto`` resolves on a live object,</span>
+        <span class="c1"># so append the live boundary conditions and effective modes.</span>
+        <span class="k">if</span> <span class="n">loaded_third</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">third_live</span> <span class="o">=</span> <span class="s2">&quot;lazy&quot;</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">third_target</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">loaded_third</span>
+                <span class="k">if</span> <span class="n">third_atoms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                <span class="k">else</span> <span class="n">SimpleNamespace</span><span class="p">(</span>
+                    <span class="n">ifc_interpolation_hint</span><span class="o">=</span><span class="n">third_hint</span><span class="p">,</span>
+                    <span class="n">translation_support</span><span class="o">=</span><span class="n">loaded_third</span><span class="o">.</span><span class="n">translation_support</span><span class="p">,</span>
+                    <span class="n">atoms</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">second</span><span class="o">.</span><span class="n">atoms</span><span class="p">,</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+            <span class="n">third_live</span> <span class="o">=</span> <span class="n">resolve_ifc_interpolation</span><span class="p">(</span>
+                <span class="n">third_target</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
+            <span class="p">)</span>
+        <span class="n">second_mask</span> <span class="o">=</span> <span class="s2">&quot;&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="s2">&quot;1&quot;</span> <span class="k">if</span> <span class="n">periodic</span> <span class="k">else</span> <span class="s2">&quot;0&quot;</span> <span class="k">for</span> <span class="n">periodic</span> <span class="ow">in</span> <span class="n">second_pbc</span><span class="p">)</span>
+        <span class="n">third_mask</span> <span class="o">=</span> <span class="s2">&quot;&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="s2">&quot;1&quot;</span> <span class="k">if</span> <span class="n">periodic</span> <span class="k">else</span> <span class="s2">&quot;0&quot;</span> <span class="k">for</span> <span class="n">periodic</span> <span class="ow">in</span> <span class="n">third_pbc</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">key</span>
+            <span class="o">+</span> <span class="s2">&quot;_pbc-&quot;</span>
+            <span class="o">+</span> <span class="n">second_mask</span>
+            <span class="o">+</span> <span class="s2">&quot;-&quot;</span>
+            <span class="o">+</span> <span class="n">third_mask</span>
+            <span class="o">+</span> <span class="s2">&quot;_live-&quot;</span>
+            <span class="o">+</span> <span class="n">harmonic_live</span>
+            <span class="o">+</span> <span class="s2">&quot;-&quot;</span>
+            <span class="o">+</span> <span class="n">third_live</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_folder_path_components</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">label</span><span class="p">):</span>
@@ -2430,8 +2532,22 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_load_property</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">property_name</span><span class="p">,</span> <span class="n">folder</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s1">&#39;formatted&#39;</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
-<span class="sd">        Override to handle custom loading for sparse tensors.</span>
+<span class="sd">        Override to enforce periodicity guards before storage reuse and handle</span>
+<span class="sd">        custom loading for sparse tensors.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
+        <span class="n">second</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">second</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="kc">True</span> <span class="ow">or</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_polar_data</span><span class="p">):</span>
+            <span class="n">require_full_pbc_for_nac</span><span class="p">(</span><span class="n">second</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">pbc</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">second</span><span class="o">.</span><span class="n">atoms</span><span class="o">.</span><span class="n">pbc</span><span class="p">)</span>
+            <span class="n">harmonic_live</span> <span class="o">=</span> <span class="n">resolve_ifc_interpolation</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">harmonic_live</span> <span class="o">==</span> <span class="s2">&quot;wigner-seitz&quot;</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="n">pbc</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span>
+                    <span class="s2">&quot;Wigner-Seitz IFC interpolation currently requires &quot;</span>
+                    <span class="s2">&quot;periodic boundary conditions in all three directions. &quot;</span>
+                    <span class="s2">&quot;Partial-periodic nanowires and slabs need an &quot;</span>
+                    <span class="s2">&quot;axis-restricted image search, which is not implemented.&quot;</span>
+                <span class="p">)</span>
         <span class="k">if</span> <span class="n">property_name</span> <span class="o">==</span> <span class="s1">&#39;_sparse_phase_and_potential&#39;</span> <span class="ow">and</span> <span class="nb">format</span> <span class="o">==</span> <span class="s1">&#39;numpy&#39;</span><span class="p">:</span>
             <span class="c1"># Custom loading for sparse tensors from per-mu numpy arrays</span>
             <span class="n">base_name</span> <span class="o">=</span> <span class="n">folder</span> <span class="o">+</span> <span class="s1">&#39;/&#39;</span> <span class="o">+</span> <span class="n">property_name</span>

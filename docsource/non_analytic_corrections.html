@@ -1347,10 +1347,7 @@ such a request.</p>
 <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>. kALDo then chooses the interpolation that matches the force-constant
 source. When NAC is active, kALDo automatically uses the interpolation needed
 to combine the short-range force constants with the long-range dipole term.</p>
-<p>The <code class="docutils literal notranslate"><span class="pre">&quot;periodic&quot;</span></code> setting is only a developer option for comparing against
-legacy NAC-off results; kALDo rejects it when NAC is active. See
-<a class="reference external" href="https://github.com/nanotheorygroup/kaldo/blob/main/docs/docsource/ifc_interpolation.md">Choosing IFC interpolation</a>
-for the available modes and guidance.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">&quot;periodic&quot;</span></code> setting is only a developer option for comparing against legacy NAC-off results, and kALDo rejects it when NAC is active. Active NAC also requires periodic boundary conditions in all three directions. See <a class="reference external" href="https://github.com/nanotheorygroup/kaldo/blob/main/docs/docsource/ifc_interpolation.md">Choosing IFC interpolation</a> for the available modes and guidance.</p>
 <h2 id="input-conventions-and-provenance">Input conventions and provenance<a class="headerlink" href="#input-conventions-and-provenance" title="Link to this heading">¶</a></h2>
 <p>kALDo supports two input conventions. They are not user-selectable NAC
 algorithms. The loader records how the force constants were produced and

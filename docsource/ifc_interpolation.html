@@ -694,10 +694,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#migrating-from-is-unfolding" class="md-nav__link">
+  <a href="#relation-to-is-unfolding-and-earlier-releases" class="md-nav__link">
     
     <span class="md-ellipsis">
-      <span title="/docsource/ifc_interpolation.md#migrating-from-is-unfolding (reference label)"><span>Migrating from is_<wbr>unfolding</span></span>
+      <span title="/docsource/ifc_interpolation.md#relation-to-is-unfolding-and-earlier-releases (reference label)"><span>Relation to is_<wbr>unfolding and earlier releases</span></span>
     </span>
   </a>
   
@@ -1230,10 +1230,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#migrating-from-is-unfolding" class="md-nav__link">
+  <a href="#relation-to-is-unfolding-and-earlier-releases" class="md-nav__link">
     
     <span class="md-ellipsis">
-      <span title="/docsource/ifc_interpolation.md#migrating-from-is-unfolding (reference label)"><span>Migrating from is_<wbr>unfolding</span></span>
+      <span title="/docsource/ifc_interpolation.md#relation-to-is-unfolding-and-earlier-releases (reference label)"><span>Relation to is_<wbr>unfolding and earlier releases</span></span>
     </span>
   </a>
   
@@ -1392,10 +1392,7 @@ sources.</p>
 each nonzero IFC block, kALDo finds the periodic copy that gives the shortest
 Cartesian separation for that atom pair. If symmetry produces several equally
 short images, kALDo distributes the block evenly among them.</p>
-<p>This makes the result independent of an arbitrary choice of unit-cell origin.
-Moving a crystal rigidly and wrapping its atoms back into the cell changes how
-interactions are labelled, but it must not change frequencies, velocities,
-scattering rates, or thermal conductivity.</p>
+<p>This makes the result independent of an arbitrary choice of unit-cell origin. Moving a crystal rigidly and wrapping its atoms back into the cell changes how interactions are labelled, but it must not change frequencies, subspace-summed linewidths, or thermal conductivity. Per-mode velocities and individual linewidths inside a degenerate subspace depend on the eigenvector basis the solver returns and are compared only through basis-invariant quantities.</p>
 <p>This use of Wigner–Seitz is unrelated to the Wigner transport equation or to
 the coherence contribution to thermal conductivity.</p>
 <h2 id="polar-materials-and-nac">Polar materials and NAC<a class="headerlink" href="#polar-materials-and-nac" title="Link to this heading">¶</a></h2>
@@ -1429,24 +1426,17 @@ their nearest periodic images without assuming crystal symmetry.</p></li>
 Wigner–Seitz interpolation kernel. An explicit
 <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;wigner-seitz&quot;</span></code> request therefore raises an error.</p></li>
 </ul>
-<p>For compatibility with earlier kALDo releases, <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;auto&quot;</span></code>
-instead selects the historical periodic representation for systems that are
-not periodic in all three directions. This fallback lets existing workflows
-run, but it is not a validated shortest-image treatment for slabs, wires, or
-isolated systems. Treat results from such models with care.</p>
+<p>For compatibility with earlier kALDo releases, <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;auto&quot;</span></code> keeps running on systems that are not periodic in all three directions. Literal file translations are preserved for both the second and the third order. Unhinted compact IFCs fall back to the historical periodic representation, and kALDo logs that fallback once per source. Wigner–Seitz source hints (such as QE q2r), explicit <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;wigner-seitz&quot;</span></code>, and active NAC require full three-dimensional periodicity and raise an error otherwise. The fallback lets existing workflows run, but it is not a validated shortest-image treatment for slabs, wires, or isolated systems. Treat transport derivatives from such models with care.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">is_nw=True</span></code> option changes the Gamma-point acoustic-mode mask; it does not
 provide axis-only IFC interpolation for a nanowire.</p>
-<h2 id="migrating-from-is-unfolding">Migrating from <code class="docutils literal notranslate"><span class="pre">is_unfolding</span></code><a class="headerlink" href="#migrating-from-is-unfolding" title="Link to this heading">¶</a></h2>
-<p>The former <code class="docutils literal notranslate"><span class="pre">is_unfolding</span></code> name is deprecated because it described the
-operation poorly. New workflows should use <code class="docutils literal notranslate"><span class="pre">ifc_interpolation</span></code>.</p>
+<h2 id="relation-to-is-unfolding-and-earlier-releases">Relation to <code class="docutils literal notranslate"><span class="pre">is_unfolding</span></code> and earlier releases<a class="headerlink" href="#relation-to-is-unfolding-and-earlier-releases" title="Link to this heading">¶</a></h2>
+<p>The <code class="docutils literal notranslate"><span class="pre">is_unfolding</span></code> argument remains available as a backward-compatible alias.</p>
 <ul class="simple">
-<li><p><code class="docutils literal notranslate"><span class="pre">is_unfolding=True</span></code> maps to <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;wigner-seitz&quot;</span></code> during the
-compatibility period.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">is_unfolding=False</span></code> maps to <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;auto&quot;</span></code>.</p></li>
-<li><p>The old direct-periodic result is selected explicitly with
-<code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;periodic&quot;</span></code>; it is not the meaning of the new default.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">is_unfolding=True</span></code> selects <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;wigner-seitz&quot;</span></code>, also when combined with <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;auto&quot;</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">is_unfolding=False</span></code> leaves the choice to <code class="docutils literal notranslate"><span class="pre">ifc_interpolation</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">is_unfolding=True</span></code> together with <code class="docutils literal notranslate"><span class="pre">ifc_interpolation=&quot;periodic&quot;</span></code> is contradictory and raises a <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p></li>
 </ul>
-<p>Do not pass both the old and new controls in the same calculation.</p>
+<p>The kALDo 2.3.0 documentation already listed <code class="docutils literal notranslate"><span class="pre">ifc_interpolation</span></code>, but the 2.3.0 <code class="docutils literal notranslate"><span class="pre">Phonons</span></code> constructor silently ignored it and used the mode selected by <code class="docutils literal notranslate"><span class="pre">is_unfolding</span></code> (the default when <code class="docutils literal notranslate"><span class="pre">is_unfolding=False</span></code>). Scripts that passed <code class="docutils literal notranslate"><span class="pre">ifc_interpolation</span></code> to <code class="docutils literal notranslate"><span class="pre">Phonons</span></code> now honor the requested mode.</p>
 <h2 id="interpreting-changed-results">Interpreting changed results<a class="headerlink" href="#interpreting-changed-results" title="Link to this heading">¶</a></h2>
 <p>The corrected interpolation can change off-mesh dispersions, group
 velocities, three-phonon matrix elements, scattering rates, and thermal
@@ -1472,11 +1462,7 @@ comparison.</p>
 <p>Wigner–Seitz interpolation was explicitly requested for a structure that is
 not periodic in all three directions. This interpolation is currently
 supported only for fully periodic systems.</p>
-<p>With <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>, kALDo retains the historical periodic representation for slabs,
-wires, and isolated systems. That compatibility path is not a validated
-shortest-image treatment for partially periodic or nonperiodic geometries. Use
-a fully periodic model when Wigner–Seitz interpolation is required, and assess
-other geometries according to the assumptions of your calculation.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code> on slabs, wires, and isolated systems, kALDo preserves literal file translations and native gauge hints and moves only unhinted compact IFCs to the historical periodic representation, with a one-time warning. That compatibility path is not a validated shortest-image treatment for partially periodic or nonperiodic geometries. Use a fully periodic model when Wigner–Seitz interpolation is required, and assess other geometries according to the assumptions of your calculation.</p>
 
 
 

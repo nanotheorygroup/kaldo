@@ -910,7 +910,7 @@
 
 
 <h1>Source code for kaldo.observables.secondorder</h1><div class="highlight"><pre>
-<span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.forceconstant</span><span class="w"> </span><span class="kn">import</span> <span class="n">ForceConstant</span>
+<span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.forceconstant</span><span class="w"> </span><span class="kn">import</span> <span class="n">ForceConstant</span><span class="p">,</span> <span class="n">require_full_pbc_for_nac</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">ase</span><span class="w"> </span><span class="kn">import</span> <span class="n">Atoms</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">tensorflow</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">tf</span>
@@ -966,10 +966,22 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_nac_short_range_force_constants_cache</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">=</span> <span class="s2">&quot;numpy&quot;</span>
 
-    <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s2">&quot;&quot;</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s2">&quot;numpy&quot;</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_nac_short_range_force_constants_body</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">calculate_nac_short_range_force_constants</span><span class="p">()</span>
+
+    <span class="n">_nac_short_range_force_constants_body</span><span class="o">.</span><span class="vm">__name__</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="s2">&quot;nac_short_range_force_constants&quot;</span>
+    <span class="p">)</span>
+    <span class="n">_nac_short_range_force_constants_lazy</span> <span class="o">=</span> <span class="n">lazy_property</span><span class="p">(</span>
+        <span class="n">label</span><span class="o">=</span><span class="s2">&quot;&quot;</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s2">&quot;numpy&quot;</span>
+    <span class="p">)(</span><span class="n">_nac_short_range_force_constants_body</span><span class="p">)</span>
+    <span class="k">del</span> <span class="n">_nac_short_range_force_constants_body</span>
+
+    <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">nac_short_range_force_constants</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Return cached Gonze short-range IFCs for the default BvK grid.&quot;&quot;&quot;</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">calculate_nac_short_range_force_constants</span><span class="p">()</span>
+        <span class="n">require_full_pbc_for_nac</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nac_short_range_force_constants_lazy</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_refuse_dipole_subtracted_fc</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Reject short-range IFCs whose matching restoration is unavailable.</span>
@@ -1000,6 +1012,7 @@
 <span class="sd">        Total-IFC inputs are converted once through the Gonze</span>
 <span class="sd">        commensurate-mesh subtraction and cached by BvK matrix.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
+        <span class="n">require_full_pbc_for_nac</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_refuse_dipole_subtracted_fc</span><span class="p">()</span>
         <span class="n">matrix</span> <span class="o">=</span> <span class="n">nac</span><span class="o">.</span><span class="n">normalize_bvk_supercell_matrix</span><span class="p">(</span><span class="n">nac_bvk_supercell_matrix</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;_qe_q2r_header&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span> <span class="s2">&quot;has_zstar&quot;</span><span class="p">,</span> <span class="kc">False</span><span class="p">):</span>
@@ -1045,6 +1058,7 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">get_nac_precomputed</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">nac_bvk_supercell_matrix</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Return cached NAC kernel data and any convention-required mapping.&quot;&quot;&quot;</span>
+        <span class="n">require_full_pbc_for_nac</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span>
         <span class="n">matrix</span> <span class="o">=</span> <span class="n">nac</span><span class="o">.</span><span class="n">normalize_bvk_supercell_matrix</span><span class="p">(</span><span class="n">nac_bvk_supercell_matrix</span><span class="p">)</span>
         <span class="n">key</span> <span class="o">=</span> <span class="n">nac</span><span class="o">.</span><span class="n">bvk_supercell_matrix_key</span><span class="p">(</span><span class="n">matrix</span><span class="p">)</span> <span class="k">if</span> <span class="n">matrix</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">&quot;default&quot;</span>
         <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nac_precomputed_cache</span><span class="p">:</span>
@@ -1078,6 +1092,7 @@
 <span class="sd">        Polar q2r inputs bypass this operation because q2r already performed</span>
 <span class="sd">        the corresponding QE subtraction before writing the IFC body.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
+        <span class="n">require_full_pbc_for_nac</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">atoms</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_refuse_dipole_subtracted_fc</span><span class="p">()</span>
         <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;_qe_q2r_header&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span> <span class="s2">&quot;has_zstar&quot;</span><span class="p">,</span> <span class="kc">False</span><span class="p">):</span>
             <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">&quot;_qe_interleaved_fc&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
