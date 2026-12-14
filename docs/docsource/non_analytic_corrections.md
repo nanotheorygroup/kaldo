@@ -116,10 +116,7 @@ For normal calculations, leave `ifc_interpolation` at its default value,
 source. When NAC is active, kALDo automatically uses the interpolation needed
 to combine the short-range force constants with the long-range dipole term.
 
-The `"periodic"` setting is only a developer option for comparing against
-legacy NAC-off results; kALDo rejects it when NAC is active. See
-[Choosing IFC interpolation](https://github.com/nanotheorygroup/kaldo/blob/main/docs/docsource/ifc_interpolation.md)
-for the available modes and guidance.
+The `"periodic"` setting is only a developer option for comparing against legacy NAC-off results, and kALDo rejects it when NAC is active. Active NAC also requires periodic boundary conditions in all three directions. See [Choosing IFC interpolation](https://github.com/nanotheorygroup/kaldo/blob/main/docs/docsource/ifc_interpolation.md) for the available modes and guidance.
 
 ## Input conventions and provenance
 

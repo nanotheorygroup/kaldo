@@ -7,12 +7,18 @@ Anharmonic Lattice Dynamics
 import functools
 from hashlib import sha256
 import os
+from types import SimpleNamespace
+import warnings
 
 from kaldo.storable import is_calculated
 from kaldo.storable import lazy_property, Storable
 from kaldo.helpers.logger import log_size
 from kaldo.storable import FOLDER_NAME
 from kaldo.grid import QGrid
+from kaldo.observables.forceconstant import (
+    require_full_pbc_for_nac,
+    validate_ifc_interpolation,
+)
 from kaldo.observables.harmonic_with_q import (
     HarmonicWithQ,
     resolve_ifc_interpolation,
@@ -461,11 +467,26 @@ class Phonons(Storable):
         Enforce detailed balance when calculating anharmonic properties. Useful for
         simulations where it may be difficult to get a sufficiently dense k-point grid.
         Default: False
+    ifc_interpolation : str or None, optional
+        Selects how real-space force constants are interpolated to arbitrary
+        q. ``"auto"`` lets each source keep its own convention: pair-dependent
+        Wigner--Seitz images for compact periodic data and QE q2r, literal
+        translations for TDEP and for ShengBTE third order, and the native
+        gauge for QE d3q third order. ``"wigner-seitz"`` applies pair-dependent
+        Wigner--Seitz images to every source and requires periodic boundary
+        conditions in all three directions. ``"periodic"`` selects the
+        historical direct-periodic diagnostic and cannot be combined with
+        active NAC. With partial or no periodicity, literal file translations
+        are preserved for both IFC orders, unhinted compact IFCs fall back to
+        the periodic representation with a one-time warning, and explicit
+        Wigner--Seitz interpolation or active NAC raises an error.
+        Default: None, which resolves to ``"auto"``.
     is_unfolding : bool
-        If the second order force constants need to be unfolded like in P. B. Allen
-        et al., Phys. Rev. B 87, 085322 (2013) set this to True. Folding and
-        unfolding now use pair-dependent Wigner--Seitz images of each atom
-        pair, and sources that provide literal translations keep them.
+        Backward-compatible alias for ``ifc_interpolation="wigner-seitz"``.
+        Combining ``is_unfolding=True`` with ``ifc_interpolation="periodic"``
+        raises ``ValueError``; combining it with ``"auto"`` or
+        ``"wigner-seitz"`` selects Wigner--Seitz interpolation.
+        Despite the name, it does not unfold a phonon band structure.
         Default: False
     is_nac : bool or None, optional
         Controls the harmonic long-range correction. ``None`` automatically
@@ -602,8 +623,15 @@ class Phonons(Storable):
                  is_nac: bool | None = None,
                  nac_bvk_supercell_matrix=None,
                  nac_q_direction=(1, 0, 0),
+                 ifc_interpolation: str | None = None,
                  _ifc_interpolation: str | None = None,
                  **kwargs):
+        if kwargs:
+            warnings.warn(
+                f"Phonons ignores unknown keyword arguments {sorted(kwargs)}; "
+                "passing them will raise TypeError in a future release.",
+                FutureWarning, stacklevel=2,
+            )
         self.forceconstants = forceconstants
         if n_workers is not None and n_workers < 1:
             raise ValueError(f"n_workers must be >= 1 or None, got {n_workers}")
@@ -616,16 +644,38 @@ class Phonons(Storable):
         self.kpts = np.array(kpts)
         self._grid_type = grid_type
         self._reciprocal_grid = QGrid(tuple(self.kpts), order=self._grid_type)
-        # _ifc_interpolation is an internal diagnostic override used by the
-        # test suite; the public control is the boolean above.
-        if _ifc_interpolation is None:
-            _ifc_interpolation = "wigner-seitz" if is_unfolding else "auto"
-        elif _ifc_interpolation not in ("auto", "wigner-seitz", "periodic"):
-            raise ValueError(
-                "_ifc_interpolation must be 'auto', 'wigner-seitz', or 'periodic'"
-            )
+        if ifc_interpolation is not None:
+            validate_ifc_interpolation(ifc_interpolation)
+        if _ifc_interpolation is not None:
+            validate_ifc_interpolation(_ifc_interpolation, name="_ifc_interpolation")
+        if ifc_interpolation is not None and _ifc_interpolation is not None:
+            if ifc_interpolation != _ifc_interpolation:
+                raise ValueError(
+                    f"ifc_interpolation={ifc_interpolation!r} and the "
+                    f"compatibility alias _ifc_interpolation="
+                    f"{_ifc_interpolation!r} disagree; pass only "
+                    "ifc_interpolation."
+                )
+            _ifc_interpolation = None
+        if _ifc_interpolation is not None:
+            # 2.3.0 compatibility: the private alias selects the mode directly,
+            # even when is_unfolding=True is also passed.
+            selected = _ifc_interpolation
+        elif ifc_interpolation is not None:
+            if bool(is_unfolding) and ifc_interpolation == "periodic":
+                raise ValueError(
+                    "is_unfolding=True requests Wigner-Seitz interpolation "
+                    "and contradicts ifc_interpolation='periodic'; pass only "
+                    "one of them."
+                )
+            if bool(is_unfolding) and ifc_interpolation == "auto":
+                selected = "wigner-seitz"
+            else:
+                selected = ifc_interpolation
+        else:
+            selected = "wigner-seitz" if bool(is_unfolding) else "auto"
         self.is_unfolding = bool(is_unfolding)
-        self.ifc_interpolation = _ifc_interpolation
+        self.ifc_interpolation = selected
         if is_nac is not None and not isinstance(is_nac, (bool, np.bool_)):
             raise TypeError(
                 "is_nac must be True, False, or None for automatic detection"
@@ -666,6 +716,7 @@ class Phonons(Storable):
             and born_charges.shape[-2:] == (3, 3)
             and np.any(np.abs(born_charges) > 1.0e-8)
         )
+        self._has_polar_data = has_polar_data
         if (
             self.ifc_interpolation == "periodic"
             and self.is_nac is not False
@@ -781,15 +832,66 @@ class Phonons(Storable):
         if loaded_third is not None:
             digests.append(loaded_third.translation_support.digest)
         third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
-        return (
+        second = self.forceconstants.second
+        second_pbc = tuple(bool(p) for p in second.atoms.pbc)
+        if self.ifc_interpolation == "auto":
+            harmonic_live = (
+                "wigner-seitz"
+                if self.is_nac is not False and self._has_polar_data
+                else resolve_ifc_interpolation(second, "auto")
+            )
+        else:
+            harmonic_live = self.ifc_interpolation
+        key = (
             "v4_req-"
             + self.ifc_interpolation
             + "_harm-"
-            + self.ifc_interpolation_resolved
+            + harmonic_live
             + "_third-"
             + str(third_hint or "source")
             + "_"
             + "_".join(digest[:16] for digest in digests)
+        )
+        third_atoms = getattr(loaded_third, "atoms", None)
+        # A lazily declared or minimally stubbed IFC3 object shares the
+        # harmonic boundary conditions until it carries its own atoms.
+        third_pbc = (
+            tuple(bool(p) for p in third_atoms.pbc)
+            if third_atoms is not None
+            else second_pbc
+        )
+        if all(second_pbc) and (loaded_third is None or all(third_pbc)):
+            # Fully periodic keys keep the exact historical format.
+            return key
+        # Partial periodicity changes how ``auto`` resolves on a live object,
+        # so append the live boundary conditions and effective modes.
+        if loaded_third is None:
+            third_live = "lazy"
+        else:
+            third_target = (
+                loaded_third
+                if third_atoms is not None
+                else SimpleNamespace(
+                    ifc_interpolation_hint=third_hint,
+                    translation_support=loaded_third.translation_support,
+                    atoms=self.forceconstants.second.atoms,
+                )
+            )
+            third_live = resolve_ifc_interpolation(
+                third_target, self.ifc_interpolation
+            )
+        second_mask = "".join("1" if periodic else "0" for periodic in second_pbc)
+        third_mask = "".join("1" if periodic else "0" for periodic in third_pbc)
+        return (
+            key
+            + "_pbc-"
+            + second_mask
+            + "-"
+            + third_mask
+            + "_live-"
+            + harmonic_live
+            + "-"
+            + third_live
         )
 
     def _get_folder_path_components(self, label):
@@ -1516,8 +1618,22 @@ class Phonons(Storable):
 
     def _load_property(self, property_name, folder, format='formatted'):
         """
-        Override to handle custom loading for sparse tensors.
+        Override to enforce periodicity guards before storage reuse and handle
+        custom loading for sparse tensors.
         """
+        second = self.forceconstants.second
+        if self.is_nac is True or (self.is_nac is None and self._has_polar_data):
+            require_full_pbc_for_nac(second.atoms)
+        else:
+            pbc = tuple(bool(p) for p in second.atoms.pbc)
+            harmonic_live = resolve_ifc_interpolation(second, self.ifc_interpolation)
+            if harmonic_live == "wigner-seitz" and not all(pbc):
+                raise NotImplementedError(
+                    "Wigner-Seitz IFC interpolation currently requires "
+                    "periodic boundary conditions in all three directions. "
+                    "Partial-periodic nanowires and slabs need an "
+                    "axis-restricted image search, which is not implemented."
+                )
         if property_name == '_sparse_phase_and_potential' and format == 'numpy':
             # Custom loading for sparse tensors from per-mu numpy arrays
             base_name = folder + '/' + property_name
