@@ -10,6 +10,7 @@ from kaldo.observables.forceconstant import (
     warn_partial_pbc_fallback,
 )
 from kaldo.observables.observable import Observable
+from kaldo.observables.secondorder import _ifc2_source_digest
 import numpy as np
 from hashlib import sha256
 from ase import units
@@ -39,17 +40,6 @@ MIN_N_MODES_TO_STORE = 1000
 # DM conversion: 1 Ry/bohr²/amu in (rad/ps)² = (Ry_to_eV/Å²) × eV_to_10Jmol
 # = (units.Ry/units.Bohr²) × (units.mol/(10*units.J))
 # Used to convert kALDo-unit DM to phonopy-unit DM for cross-validation.
-
-
-def _ifc2_source_digest(source_value):
-    """Content digest of an IFC2 source tensor for plan-cache identity."""
-    if hasattr(source_value, "todense"):
-        source_value = source_value.todense()
-    array = np.ascontiguousarray(np.asarray(source_value))
-    digest = sha256()
-    digest.update(str(array.shape).encode())
-    digest.update(array.tobytes())
-    return digest.hexdigest()[:16]
 
 
 # The shared source-aware resolution lives in

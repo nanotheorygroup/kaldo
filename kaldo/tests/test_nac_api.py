@@ -3,7 +3,6 @@ import pytest
 from ase.build import bulk
 
 from kaldo.forceconstants import ForceConstants
-from kaldo.controllers.nac import bvk_supercell_matrix_key
 from kaldo.observables.harmonic_with_q import HarmonicWithQ, _resolve_nac_activation
 
 
@@ -51,10 +50,19 @@ def test_second_order_nac_short_range_force_constants_use_lazy_numpy_cache(
             calculate_once,
         )
         np.testing.assert_allclose(
-            nac_second_order.nac_short_range_force_constants, expected
+            nac_second_order.nac_short_range_force_constants,
+            expected,
+            rtol=0.0,
+            atol=0.0,
         )
         assert calls["count"] == 1
-        assert (tmp_path / "nac_short_range_force_constants.npy").exists()
+        default_key = nac_second_order._nac_short_range_cache_key()
+        assert (tmp_path / f"nac_short_range_force_constants_{default_key}.npy").exists()
+        assert not (tmp_path / "nac_short_range_force_constants.npy").exists()
+        assert (
+            nac_second_order._nac_short_range_cache_key(np.diag(nac_second_order.supercell))
+            == default_key
+        )
 
         def fail_if_recomputed():
             raise AssertionError(
@@ -67,7 +75,10 @@ def test_second_order_nac_short_range_force_constants_use_lazy_numpy_cache(
             fail_if_recomputed,
         )
         np.testing.assert_allclose(
-            nac_second_order.nac_short_range_force_constants, expected
+            nac_second_order.nac_short_range_force_constants,
+            expected,
+            rtol=0.0,
+            atol=0.0,
         )
     finally:
         nac_second_order.folder = original_folder
@@ -94,12 +105,12 @@ def test_second_order_nac_short_range_force_constants_use_matrix_specific_cache(
             calculate_once,
         )
         actual = nac_second_order.get_nac_short_range_force_constants(matrix)
-        np.testing.assert_allclose(actual, expected)
+        np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
         assert calls["count"] == 1
 
-        property_name = (
-            "nac_short_range_force_constants_" + bvk_supercell_matrix_key(matrix)
-        )
+        matrix_key = nac_second_order._nac_short_range_cache_key(matrix)
+        assert matrix_key != nac_second_order._nac_short_range_cache_key()
+        property_name = "nac_short_range_force_constants_" + matrix_key
         assert (tmp_path / f"{property_name}.npy").exists()
 
         def fail_if_recomputed(nac_bvk_supercell_matrix=None):
@@ -458,3 +469,476 @@ def test_phonons_forwards_nac_q_direction(monkeypatch):
     )
     phonons.frequency
     assert captured and all(tuple(d) == (0, 1, 0) for d in captured)
+
+
+def _make_polar_rocksalt_second(
+    folder,
+    *,
+    a=5.64,
+    charge_scale=1.1,
+    dielectric_scale=2.4,
+    nac_factor=None,
+    mass_scale=1.0,
+    ifc_scale=1.0,
+    ifc_dtype=np.float64,
+    swap_translations=False,
+    pbc=True,
+):
+    """Build a compact 2x2x2 polar rocksalt SecondOrder for fast NAC cache tests."""
+    from ase import Atoms
+    from kaldo.grid import SupercellGrid, TranslationSupport
+    from kaldo.observables.secondorder import SecondOrder
+
+    atoms = Atoms(
+        "NaCl",
+        positions=[[0.0, 0.0, 0.0], [a / 2.0, 0.0, 0.0]],
+        cell=np.eye(3) * a,
+        pbc=pbc,
+    )
+    if mass_scale != 1.0:
+        atoms.set_masses(atoms.get_masses() * mass_scale)
+    atoms.info["dielectric"] = np.eye(3, dtype=np.float64) * dielectric_scale
+    atoms.set_array(
+        "charges",
+        np.array(
+            [np.eye(3) * charge_scale, -np.eye(3) * charge_scale],
+            dtype=np.float64,
+        ),
+    )
+    if nac_factor is not None:
+        atoms.info["nac_factor"] = nac_factor
+
+    grid = SupercellGrid(np.diag([2, 2, 2]), order="C")
+    support = TranslationSupport.periodic(grid, order="C")
+    if swap_translations:
+        swapped = support.translations.copy()
+        swapped[[1, 2]] = swapped[[2, 1]]
+        support = TranslationSupport(swapped, grid, provenance="periodic")
+
+    value = np.zeros((1, 2, 3, 8, 2, 3), dtype=np.float64)
+    for atom in range(2):
+        for axis in range(3):
+            value[0, atom, axis, 0, atom, axis] = 12.0 * ifc_scale
+            value[0, atom, axis, 0, 1 - atom, axis] = -8.0 * ifc_scale
+            value[0, atom, axis, 1, 1 - atom, axis] = -3.0 * ifc_scale
+            value[0, atom, axis, 2, 1 - atom, axis] = -1.0 * ifc_scale
+    value = value.astype(ifc_dtype)
+    return SecondOrder.from_supercell(
+        atoms=atoms,
+        grid_type="C",
+        supercell=(2, 2, 2),
+        value=value,
+        is_acoustic_sum=False,
+        folder=str(folder),
+        translation_support=support,
+    )
+
+
+def test_conductivity_inherits_nac_off_cache_namespace(tmp_path, monkeypatch):
+    """Conductivity with is_nac=False must not reuse polar transport caches."""
+    from kaldo.conductivity import Conductivity
+    from kaldo.phonons import Phonons
+
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/mgo",
+        supercell=[5, 5, 5],
+        only_second=True,
+        format="qe-d3q",
+    )
+    fc.second.folder = str(tmp_path / "mgo_sec")
+    shared = str(tmp_path / "transport")
+
+    ph_on = Phonons(
+        forceconstants=fc, kpts=(3, 1, 1), temperature=300.0, storage="numpy", folder=shared
+    )
+    ph_off = Phonons(
+        forceconstants=fc,
+        kpts=(3, 1, 1),
+        temperature=300.0,
+        storage="numpy",
+        folder=shared,
+        is_nac=False,
+    )
+    ph_off_np = Phonons(
+        forceconstants=fc,
+        kpts=(3, 1, 1),
+        temperature=300.0,
+        storage="memory",
+        folder=shared,
+        is_nac=np.bool_(False),
+    )
+
+    cond_on = Conductivity(phonons=ph_on, method="rta", storage="numpy")
+    cond_off = Conductivity(phonons=ph_off, method="rta", storage="numpy")
+    cond_off_np = Conductivity(phonons=ph_off_np, method="rta", storage="memory")
+
+    assert "/nac_off/" not in cond_on.get_folder_from_label("")
+    assert "/nac_off/" in cond_off.get_folder_from_label("")
+    assert "/nac_off/" in cond_off_np.get_folder_from_label("")
+    assert cond_off.get_folder_from_label("") != cond_on.get_folder_from_label("")
+
+    # Supply uniform finite linewidths so RTA transport runs without IFC3.
+    const_bw = np.full((ph_on.n_k_points, ph_on.n_modes), 0.5, dtype=np.float64)
+    monkeypatch.setattr(Phonons, "bandwidth", property(lambda self: const_bw))
+
+    kappa_on = np.asarray(cond_on.conductivity).copy()
+    kappa_off = np.asarray(cond_off.conductivity).copy()
+    kappa_off_cold = np.asarray(cond_off_np.conductivity).copy()
+
+    assert np.isfinite(kappa_on).all()
+    assert np.isfinite(kappa_off).all()
+    assert float(np.max(np.abs(kappa_on - kappa_off))) > 1e-1
+    np.testing.assert_allclose(kappa_off, kappa_off_cold, rtol=1e-12, atol=1e-12)
+
+    # A fresh Conductivity(is_nac=False) in the same folder reloads the /nac_off/ cache.
+    ph_off_reload = Phonons(
+        forceconstants=fc,
+        kpts=(3, 1, 1),
+        temperature=300.0,
+        storage="numpy",
+        folder=shared,
+        is_nac=False,
+    )
+    cond_off_reload = Conductivity(phonons=ph_off_reload, method="rta", storage="numpy")
+
+    def fail_if_recomputed(*args, **kwargs):
+        raise AssertionError("expected /nac_off/ conductivity cache hit")
+
+    monkeypatch.setattr(cond_off_reload, "_save_property", fail_if_recomputed)
+    np.testing.assert_allclose(
+        cond_off_reload.conductivity, kappa_off_cold, rtol=1e-12, atol=1e-12
+    )
+
+
+def test_second_order_nac_short_range_disk_reuse_and_default_bvk_sharing(
+    tmp_path, monkeypatch
+):
+    """Fresh SecondOrder reuses keyed disk cache and shares default and explicit diagonal BvK."""
+    shared = tmp_path / "shared_sec"
+    second_a = _make_polar_rocksalt_second(shared)
+    fc_default = second_a.nac_short_range_force_constants.copy()
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("cached Gonze short-range IFCs should be reused")
+
+    # Explicit diag(supercell) hits the same in-memory entry as matrix=None.
+    monkeypatch.setattr(second_a, "_load_property", fail_if_called)
+    monkeypatch.setattr(second_a, "calculate_nac_short_range_force_constants", fail_if_called)
+    fc_diag = second_a.get_nac_short_range_force_constants(np.diag(second_a.supercell))
+    np.testing.assert_allclose(fc_diag, fc_default, rtol=0.0, atol=0.0)
+
+    # Fresh SecondOrder with identical inputs reuses the keyed disk file.
+    second_b = _make_polar_rocksalt_second(shared)
+    monkeypatch.setattr(second_b, "calculate_nac_short_range_force_constants", fail_if_called)
+    fc_reloaded = second_b.nac_short_range_force_constants
+    np.testing.assert_allclose(fc_reloaded, fc_default, rtol=0.0, atol=0.0)
+
+
+def test_second_order_nac_does_not_rehash_ifc2_at_every_q(tmp_path, monkeypatch):
+    """Repeated HarmonicWithQ evaluations hash IFC2 once until value is replaced."""
+    import kaldo.observables.secondorder as secondorder_module
+
+    second = _make_polar_rocksalt_second(tmp_path / "sec")
+    calls = []
+    original = secondorder_module._ifc2_source_digest
+
+    def counting(value):
+        calls.append(1)
+        return original(value)
+
+    monkeypatch.setattr(secondorder_module, "_ifc2_source_digest", counting)
+    q_points = [
+        np.array([0.05, 0.0, 0.0]),
+        np.array([0.10, 0.02, 0.0]),
+        np.array([0.15, 0.05, 0.05]),
+        np.array([0.20, 0.10, 0.0]),
+        np.array([0.25, 0.25, 0.25]),
+    ]
+    for q_point in q_points:
+        HarmonicWithQ(q_point, second, storage="memory").frequency
+    assert len(calls) == 1
+
+    second.value = second.value * 1.1
+    HarmonicWithQ(q_points[0], second, storage="memory").frequency
+    assert len(calls) == 2
+
+
+def test_second_order_nac_refreshes_on_warm_and_fresh_input_mutations(tmp_path):
+    """Mutating IFC2, support, geometry, charges, dielectric, nac_factor, or masses never returns stale caches."""
+    import ase.units as units
+    from kaldo.grid import TranslationSupport
+
+    shared = tmp_path / "shared"
+    q_point = np.array([0.08, 0.01, 0.03], dtype=np.float64)
+
+    # Warm the shared folder and the warm SecondOrder object.
+    warm = _make_polar_rocksalt_second(shared)
+    fc_base = warm.nac_short_range_force_constants.copy()
+    freq_base = np.asarray(HarmonicWithQ(q_point, warm, storage="memory").frequency).copy()
+
+    # Omitted nac_factor and explicit default Hartree*Bohr share the exact same key.
+    explicit_default = _make_polar_rocksalt_second(
+        tmp_path / "explicit_default", nac_factor=units.Hartree * units.Bohr
+    )
+    assert explicit_default._nac_short_range_cache_key() == warm._nac_short_range_cache_key()
+    assert explicit_default._nac_precomputed_cache_key() == warm._nac_precomputed_cache_key()
+
+    # 1. Reassigned IFC2 value.
+    cold_ifc = _make_polar_rocksalt_second(tmp_path / "cold_ifc", ifc_scale=1.5)
+    fc_cold_ifc = cold_ifc.nac_short_range_force_constants.copy()
+    warm.value = cold_ifc.value.copy()
+    np.testing.assert_allclose(
+        warm.nac_short_range_force_constants, fc_cold_ifc, rtol=1e-12, atol=1e-12
+    )
+    fresh_ifc = _make_polar_rocksalt_second(shared, ifc_scale=1.5)
+    np.testing.assert_allclose(
+        fresh_ifc.nac_short_range_force_constants, fc_cold_ifc, rtol=1e-12, atol=1e-12
+    )
+    assert float(np.max(np.abs(fc_cold_ifc - fc_base))) > 0.5
+
+    # 2. Typed IFC2 dtype distinction (float32 vs float64).
+    fresh_f32 = _make_polar_rocksalt_second(shared, ifc_dtype=np.float32)
+    assert fresh_f32._nac_short_range_cache_key() != _make_polar_rocksalt_second(
+        tmp_path / "ref_f64"
+    )._nac_short_range_cache_key()
+    cold_f32 = _make_polar_rocksalt_second(tmp_path / "cold_f32", ifc_dtype=np.float32)
+    np.testing.assert_allclose(
+        fresh_f32.nac_short_range_force_constants,
+        cold_f32.nac_short_range_force_constants,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # 3. Translation support swap with identical IFC2 bytes.
+    cold_swap = _make_polar_rocksalt_second(tmp_path / "cold_swap", swap_translations=True)
+    fc_cold_swap = cold_swap.nac_short_range_force_constants.copy()
+    warm_swap = _make_polar_rocksalt_second(shared)
+    _ = warm_swap.nac_short_range_force_constants
+    swapped_t = warm_swap.translation_support.translations.copy()
+    swapped_t[[1, 2]] = swapped_t[[2, 1]]
+    warm_swap.translation_support = TranslationSupport(
+        swapped_t, warm_swap.supercell_grid, provenance="periodic"
+    )
+    np.testing.assert_allclose(
+        warm_swap.nac_short_range_force_constants, fc_cold_swap, rtol=1e-12, atol=1e-12
+    )
+    fresh_swap = _make_polar_rocksalt_second(shared, swap_translations=True)
+    np.testing.assert_allclose(
+        fresh_swap.nac_short_range_force_constants, fc_cold_swap, rtol=1e-12, atol=1e-12
+    )
+    assert float(np.max(np.abs(fc_cold_swap - fc_base))) > 0.5
+
+    # 4. Born charges doubled (in-place mutation on warm object and fresh object).
+    cold_chg = _make_polar_rocksalt_second(tmp_path / "cold_chg", charge_scale=2.2)
+    fc_cold_chg = cold_chg.nac_short_range_force_constants.copy()
+    freq_cold_chg = np.asarray(HarmonicWithQ(q_point, cold_chg, storage="memory").frequency)
+    warm_chg = _make_polar_rocksalt_second(shared)
+    _ = warm_chg.nac_short_range_force_constants
+    _ = warm_chg.get_nac_precomputed()
+    warm_chg.atoms.arrays["charges"] *= 2.0
+    np.testing.assert_allclose(
+        warm_chg.nac_short_range_force_constants, fc_cold_chg, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        HarmonicWithQ(q_point, warm_chg, storage="memory").frequency,
+        freq_cold_chg,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    fresh_chg = _make_polar_rocksalt_second(shared, charge_scale=2.2)
+    np.testing.assert_allclose(
+        fresh_chg.nac_short_range_force_constants, fc_cold_chg, rtol=1e-12, atol=1e-12
+    )
+    assert float(np.max(np.abs(fc_cold_chg - fc_base))) > 0.1
+
+    # 5. Dielectric scaled (in-place on warm object and fresh object).
+    cold_eps = _make_polar_rocksalt_second(tmp_path / "cold_eps", dielectric_scale=3.6)
+    fc_cold_eps = cold_eps.nac_short_range_force_constants.copy()
+    warm_eps = _make_polar_rocksalt_second(shared)
+    _ = warm_eps.nac_short_range_force_constants
+    warm_eps.atoms.info["dielectric"] *= 1.5
+    np.testing.assert_allclose(
+        warm_eps.nac_short_range_force_constants, fc_cold_eps, rtol=1e-12, atol=1e-12
+    )
+    fresh_eps = _make_polar_rocksalt_second(shared, dielectric_scale=3.6)
+    np.testing.assert_allclose(
+        fresh_eps.nac_short_range_force_constants, fc_cold_eps, rtol=1e-12, atol=1e-12
+    )
+    assert float(np.max(np.abs(fc_cold_eps - fc_base))) > 0.05
+
+    # 6. Effective nac_factor doubled (warm and fresh).
+    doubled_factor = 2.0 * units.Hartree * units.Bohr
+    cold_fac = _make_polar_rocksalt_second(tmp_path / "cold_fac", nac_factor=doubled_factor)
+    fc_cold_fac = cold_fac.nac_short_range_force_constants.copy()
+    freq_cold_fac = np.asarray(HarmonicWithQ(q_point, cold_fac, storage="memory").frequency)
+    warm_fac = _make_polar_rocksalt_second(shared)
+    _ = warm_fac.nac_short_range_force_constants
+    _ = warm_fac.get_nac_precomputed()
+    warm_fac.atoms.info["nac_factor"] = doubled_factor
+    np.testing.assert_allclose(
+        warm_fac.nac_short_range_force_constants, fc_cold_fac, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        HarmonicWithQ(q_point, warm_fac, storage="memory").frequency,
+        freq_cold_fac,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    fresh_fac = _make_polar_rocksalt_second(shared, nac_factor=doubled_factor)
+    np.testing.assert_allclose(
+        fresh_fac.nac_short_range_force_constants, fc_cold_fac, rtol=1e-12, atol=1e-12
+    )
+    assert float(np.max(np.abs(fc_cold_fac - fc_base))) > 0.05
+
+    # 7. Geometry scaled consistently (warm and fresh).
+    cold_geo = _make_polar_rocksalt_second(tmp_path / "cold_geo", a=5.90)
+    fc_cold_geo = cold_geo.nac_short_range_force_constants.copy()
+    freq_cold_geo = np.asarray(HarmonicWithQ(q_point, cold_geo, storage="memory").frequency)
+    warm_geo = _make_polar_rocksalt_second(shared)
+    _ = warm_geo.nac_short_range_force_constants
+    _ = warm_geo.get_nac_precomputed()
+    scale = 5.90 / 5.64
+    warm_geo.atoms.set_cell(warm_geo.atoms.cell * scale, scale_atoms=True)
+    warm_geo.replicated_positions = warm_geo.replicated_positions * scale
+    warm_geo._replicated_atoms = None
+    np.testing.assert_allclose(
+        warm_geo.nac_short_range_force_constants, fc_cold_geo, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        HarmonicWithQ(q_point, warm_geo, storage="memory").frequency,
+        freq_cold_geo,
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    fresh_geo = _make_polar_rocksalt_second(shared, a=5.90)
+    np.testing.assert_allclose(
+        fresh_geo.nac_short_range_force_constants, fc_cold_geo, rtol=1e-12, atol=1e-12
+    )
+    assert float(np.max(np.abs(fc_cold_geo - fc_base))) > 0.01
+
+    # 8. Masses doubled on warm object: precomputed refreshes, force constants remain mass-independent.
+    warm_mass = _make_polar_rocksalt_second(shared)
+    key_before_mass = warm_mass._nac_short_range_cache_key()
+    _ = warm_mass.get_nac_precomputed()
+    warm_mass.atoms.set_masses(warm_mass.atoms.get_masses() * 2.0)
+    assert warm_mass._nac_short_range_cache_key() == key_before_mass
+    freq_heavy = np.asarray(HarmonicWithQ(q_point, warm_mass, storage="memory").frequency)
+    np.testing.assert_allclose(
+        freq_heavy, freq_base / np.sqrt(2.0), rtol=1e-12, atol=1e-12
+    )
+    cold_heavy = _make_polar_rocksalt_second(tmp_path / "cold_heavy", mass_scale=2.0)
+    np.testing.assert_allclose(
+        cold_heavy.nac_short_range_force_constants, fc_base, rtol=1e-12, atol=1e-12
+    )
+
+
+def test_second_order_nac_guards_and_qe_bypass_run_ahead_of_caches(tmp_path, monkeypatch):
+    """Full-PBC, provenance, and QE bypass checks fire even after caches are warm."""
+    from dataclasses import replace
+    from kaldo.controllers import nac
+
+    second = _make_polar_rocksalt_second(tmp_path / "gonze_guards")
+    _ = second.nac_short_range_force_constants
+    _ = second.get_nac_precomputed()
+
+    # Flipping atoms.pbc must fail ahead of both memory and keyed disk caches.
+    second.atoms.pbc = (True, True, False)
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        _ = second.nac_short_range_force_constants
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        second.get_nac_short_range_force_constants(np.diag(second.supercell))
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        second.get_nac_precomputed()
+    with pytest.raises(NotImplementedError, match="all three directions"):
+        second.calculate_nac_short_range_force_constants()
+
+    # Restoring full PBC and adding a bare dipole_subtracted_fc marker must fail ahead of caches.
+    second.atoms.pbc = (True, True, True)
+    second.atoms.info["dipole_subtracted_fc"] = True
+    with pytest.raises(NotImplementedError, match="dipole-subtracted"):
+        _ = second.nac_short_range_force_constants
+    with pytest.raises(NotImplementedError, match="dipole-subtracted"):
+        second.get_nac_short_range_force_constants(np.diag(second.supercell))
+    with pytest.raises(NotImplementedError, match="dipole-subtracted"):
+        second.get_nac_precomputed()
+
+    # QE q2r bypasses Gonze subtraction, writes no Gonze .npy file, and refreshes on IFC2/header edits.
+    mgo_fc = ForceConstants.from_folder(
+        folder="kaldo/tests/mgo",
+        supercell=[5, 5, 5],
+        only_second=True,
+        format="qe-d3q",
+    )
+    qe_dir = tmp_path / "qe_bypass"
+    mgo = mgo_fc.second
+    mgo.folder = str(qe_dir)
+
+    def fail_if_gonze(*args, **kwargs):
+        raise AssertionError("QE q2r must not run Gonze dipole subtraction")
+
+    monkeypatch.setattr(nac, "_dipole_dipole_dynamical_matrix", fail_if_gonze)
+    fc_qe_1 = mgo.nac_short_range_force_constants.copy()
+    assert not qe_dir.exists() or list(qe_dir.glob("*.npy")) == []
+
+    mgo.value = mgo.value * 1.5
+    fc_qe_2 = mgo.nac_short_range_force_constants
+    np.testing.assert_allclose(fc_qe_2, fc_qe_1 * 1.5, rtol=1e-12, atol=1e-12)
+
+    bundle_1 = mgo.get_nac_precomputed()
+    masses_1 = bundle_1["static_data"]["masses"].copy()
+    mgo._qe_q2r_header = replace(
+        mgo._qe_q2r_header, type_masses_amu=mgo._qe_q2r_header.type_masses_amu * 2.0
+    )
+    bundle_2 = mgo.get_nac_precomputed()
+    np.testing.assert_allclose(
+        bundle_2["static_data"]["masses"], masses_1 * 2.0, rtol=1e-12, atol=1e-12
+    )
+
+
+def test_second_order_nac_and_ordinary_paths_share_typed_ifc2_digest(tmp_path):
+    """Ordinary-first and NAC-first share one typed IFC2 digest and distinguish dtypes."""
+    q_point = np.array([0.08, 0.01, 0.03], dtype=np.float64)
+
+    # 1. Ordinary-first (is_nac=False) vs NAC-first must produce identical Gonze keys.
+    ordinary_first = _make_polar_rocksalt_second(tmp_path / "ord_first")
+    nac_first = _make_polar_rocksalt_second(tmp_path / "nac_first")
+    _ = HarmonicWithQ(q_point, ordinary_first, storage="memory", is_nac=False).frequency
+    assert (
+        ordinary_first._nac_short_range_cache_key()
+        == nac_first._nac_short_range_cache_key()
+    )
+
+    # 2. Same raw bytes interpreted as native <f8 vs big-endian >f8 after ordinary-first.
+    shared = tmp_path / "shared_endian"
+    raw_scalar = bytes.fromhex("4010000000002040")
+    val_le = float(np.frombuffer(raw_scalar, dtype="<f8")[0])
+    val_be = float(np.frombuffer(raw_scalar, dtype=">f8")[0])
+    assert abs(val_le - val_be) > 3.0
+
+    sec_le = _make_polar_rocksalt_second(shared)
+    sec_be = _make_polar_rocksalt_second(shared)
+    arr_le = np.zeros_like(sec_le.value, dtype="<f8")
+    for atom in range(2):
+        for axis in range(3):
+            arr_le[0, atom, axis, 0, atom, axis] = val_le
+            arr_le[0, atom, axis, 0, 1 - atom, axis] = -val_le
+    raw_bytes = arr_le.tobytes()
+    arr_be = np.frombuffer(raw_bytes, dtype=">f8").reshape(arr_le.shape).copy()
+    assert arr_le.tobytes() == arr_be.tobytes()
+    assert arr_le.dtype != arr_be.dtype
+
+    sec_le.value = arr_le
+    sec_be.value = arr_be
+    _ = HarmonicWithQ(q_point, sec_le, storage="memory", is_nac=False).frequency
+    _ = HarmonicWithQ(q_point, sec_be, storage="memory", is_nac=False).frequency
+    assert sec_le._nac_short_range_cache_key() != sec_be._nac_short_range_cache_key()
+
+    fc_le = sec_le.nac_short_range_force_constants.copy()
+    fc_be = sec_be.nac_short_range_force_constants.copy()
+
+    cold_be = _make_polar_rocksalt_second(tmp_path / "cold_be")
+    cold_be.value = arr_be.copy()
+    fc_cold_be = cold_be.nac_short_range_force_constants.copy()
+
+    assert float(np.max(np.abs(fc_le - fc_be))) > 1.0
+    np.testing.assert_allclose(fc_be, fc_cold_be, rtol=1e-12, atol=1e-12)
