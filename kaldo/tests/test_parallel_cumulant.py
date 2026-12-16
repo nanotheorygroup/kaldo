@@ -25,6 +25,37 @@ def _have_ne_fixture():
            (NE_IFC / "infile.ucposcar").exists()
 
 
+@pytest.mark.parametrize("mesh", [(3, 3, 3), (4, 4, 2)])
+def test_cumulant_ibz_matches_phonons(mesh):
+    """Preserve C-order indices, time reversal and orbit sizes on a polar cell."""
+    from ase.build import bulk
+    from kaldo.cumulant.free_energy import _q1_sampling
+    from kaldo.phonons import _get_ir_kgrid_data
+
+    atoms = bulk("GaN", "wurtzite", a=3.19, c=5.19)
+    expected, _, reps, _ = _get_ir_kgrid_data(atoms, list(mesh), grid_type="C")
+    points, weights, mapping = _q1_sampling(atoms, mesh, True)
+    np.testing.assert_array_equal(mapping, expected)
+    np.testing.assert_array_equal(points, reps)
+    assert weights == {i: np.count_nonzero(expected == i) for i in reps}
+
+
+def test_cumulants_skip_rotation_tables(ne_fc, monkeypatch):
+    """F2 uses symmetry for adaptive widths even when q1 runs over the full mesh."""
+    import kaldo.phonons
+
+    def unexpected_rotation_tables(*args, **kwargs):
+        raise AssertionError("Cumulants only need the IBZ map")
+
+    monkeypatch.setattr(kaldo.phonons, "_get_ir_kgrid_data", unexpected_rotation_tables)
+    args = dict(fc=ne_fc, masses_amu=ne_fc.atoms.get_masses(), kmesh=(3, 3, 3), T_K=REF_T_K)
+    for evaluator in (F1_from_fc, F2_from_fc):
+        reduced = evaluator(**args, use_q_symmetry=True)
+        full = evaluator(**args, use_q_symmetry=False)
+        for key in reduced:
+            np.testing.assert_allclose(reduced[key], full[key], rtol=1e-9, atol=1e-12)
+
+
 def test_quartet_mode_contraction_matches_scatter():
     """Direct quartet-space Psi4 matches the original real-space scatter."""
     from kaldo.cumulant.free_energy import (

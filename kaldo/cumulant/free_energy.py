@@ -574,6 +574,39 @@ _ACCUMULATORS = {
 }
 
 
+def _ir_qgrid(atoms, kmesh):
+    """Return the full-to-IBZ map and representatives in C mesh order.
+
+    Scalar cumulants need the same representatives as Phonons, but no
+    rotations or full-grid permutations for scattering tensors.
+    """
+    import spglib
+
+    cell = (atoms.cell[:], atoms.get_scaled_positions(), atoms.get_atomic_numbers())
+    mapping, addresses = spglib.get_ir_reciprocal_mesh(
+        kmesh, cell, is_shift=[0, 0, 0], is_time_reversal=True,
+    )
+    # Translate both sides of spglib's map, wrapping negative addresses.
+    indices = np.ravel_multi_index(addresses.T, kmesh, mode="wrap", order="C")
+    ir_mapping = np.empty_like(indices)
+    ir_mapping[indices] = indices[mapping]
+    return ir_mapping, np.unique(ir_mapping)
+
+
+def _q1_sampling(atoms, kmesh, use_q_symmetry):
+    """Outer q points, orbit weights and optional map for adaptive widths."""
+    nq = int(np.prod(kmesh))
+    if not use_q_symmetry:
+        return range(nq), dict.fromkeys(range(nq), 1), None
+    if atoms is None:
+        raise ValueError("use_q_symmetry=True requires atoms= ASE Atoms of primitive cell")
+    mapping, reps = _ir_qgrid(atoms, kmesh)
+    sizes = np.bincount(mapping, minlength=nq)
+    logging.info(f"use_q_symmetry: reducing q1 from {nq} to {len(reps)} "
+                 f"IBZ reps (avg orbit size {nq / len(reps):.1f})")
+    return reps, {int(i): int(sizes[i]) for i in reps}, mapping
+
+
 def F1_vectorized(neighbors_pair, quartets, masses_kg, uc_positions, uc_cell,
                   kmesh, T_K, use_q_symmetry=False, atoms=None, is_classic=False,
                   n_workers=1, q2_batch_size=None):
@@ -581,8 +614,7 @@ def F1_vectorized(neighbors_pair, quartets, masses_kg, uc_positions, uc_cell,
     F1 / S1 / Cv1 / U1 quartic cumulant evaluator on a regular MP q-mesh.
 
     When ``use_q_symmetry=True`` (and ``atoms`` is supplied), the outer q1
-    loop is restricted to the IBZ reps returned by
-    ``kaldo.phonons._get_ir_kgrid_data`` and each contribution is weighted
+    loop is restricted to the same IBZ reps as ``Phonons`` and each contribution is weighted
     by its orbit size. The full-BZ q2 sum is shared across all q1 points.
 
     The F1 integrand Psi_4(q1, q2) * (2n+1)(2n+1) / (omega_1 omega_2) is
@@ -628,21 +660,7 @@ def F1_vectorized(neighbors_pair, quartets, masses_kg, uc_positions, uc_cell,
                      for ix in range(nx) for iy in range(ny) for iz in range(nz)])
     cart = frac @ recip
 
-    # q-symmetry: restrict outer q1 loop to IBZ reps, weighted by orbit size.
-    if use_q_symmetry:
-        if atoms is None:
-            raise ValueError("use_q_symmetry=True requires atoms= ASE Atoms of primitive cell")
-        from kaldo.phonons import _get_ir_kgrid_data
-        ir_mapping, _, ibz_indices, _ = _get_ir_kgrid_data(
-            atoms, kpts=list(kmesh), grid_type='C')
-        orbit_sizes = np.bincount(ir_mapping, minlength=nq)
-        q1_indices = list(ibz_indices)
-        q1_weights = {int(iq): int(orbit_sizes[iq]) for iq in ibz_indices}
-        logging.info(f"use_q_symmetry: reducing q1 from {nq} to {len(q1_indices)} "
-              f"IBZ reps (avg orbit size {nq / len(q1_indices):.1f})")
-    else:
-        q1_indices = list(range(nq))
-        q1_weights = {iq: 1 for iq in q1_indices}
+    q1_indices, q1_weights, _ = _q1_sampling(atoms, kmesh, use_q_symmetry)
 
     t0 = time.time()
     omegas = np.empty((nq, nb))
@@ -1005,20 +1023,7 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
                      for ix in range(nx) for iy in range(ny) for iz in range(nz)])
     cart = frac @ recip
 
-    if use_q_symmetry:
-        if atoms is None:
-            raise ValueError("use_q_symmetry=True requires atoms= ASE Atoms of primitive cell")
-        from kaldo.phonons import _get_ir_kgrid_data
-        ir_mapping, _, ibz_indices, _ = _get_ir_kgrid_data(
-            atoms, kpts=list(kmesh), grid_type='C')
-        orbit_sizes = np.bincount(ir_mapping, minlength=nq)
-        q1_indices = list(ibz_indices)
-        q1_weights = {int(iq): int(orbit_sizes[iq]) for iq in ibz_indices}
-        logging.info(f"use_q_symmetry: reducing q1 from {nq} to {len(q1_indices)} "
-              f"IBZ reps (avg orbit size {nq / len(q1_indices):.1f})")
-    else:
-        q1_indices = list(range(nq))
-        q1_weights = {iq: 1 for iq in q1_indices}
+    q1_indices, q1_weights, ir_mapping = _q1_sampling(atoms, kmesh, use_q_symmetry)
 
     t0 = time.time()
     omegas = np.empty((nq, nb))
@@ -1036,22 +1041,12 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
         if sigma_THz is None:
             t_sig = time.time()
             from kaldo.controllers.anharmonic import calculate_bz_cell_radius
-            if atoms is None:
-                # No primitive cell for the symmetry search: evaluate every
-                # full-grid q point directly. The σ values are unchanged
-                # (max-gap default smearing and the velocity norm are
-                # point-group invariant), at nq instead of n_IBZ velocity
-                # evaluations.
-                ir_mapping = None
-                ibz_indices = np.arange(nq, dtype=np.int64)
+            if atoms is not None and ir_mapping is None:
+                # Even for a full q1 sum, widths can use the IBZ if we have a cell.
+                ir_mapping, ibz_indices = _ir_qgrid(atoms, kmesh)
             else:
-                if not use_q_symmetry:
-                    from kaldo.phonons import _get_ir_kgrid_data
-                    ir_mapping, _, ibz_indices, _ = _get_ir_kgrid_data(
-                        atoms, kpts=list(kmesh), grid_type='C')
-                # With use_q_symmetry the mapping from the q1 reduction above
-                # is reused unchanged.
-                ibz_indices = np.asarray(ibz_indices, dtype=np.int64)
+                # Reuse the outer representatives, or all points without a cell.
+                ibz_indices = np.asarray(q1_indices, dtype=np.int64)
             default_sigma_bands = compute_default_smearing(omegas[ibz_indices])
             radius = calculate_bz_cell_radius(np.linalg.inv(uc_cell), nq)
             sigma_ibz = np.empty((len(ibz_indices), nb), dtype=np.float64)
