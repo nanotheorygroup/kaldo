@@ -34,7 +34,7 @@ logging = get_logger()
 
 def dynmat_and_eigs(neighbors_pair, uc_positions, masses_kg, q_cart):
     """
-    Build and diagonalize the mass-weighted dynamical matrix at a single q.
+    Build and diagonalize the mass-weighted dynamical matrix at one q or a batch.
 
     Uses the **sum convention** (= TDEP / LDT convention):
         D_{a,b}(q) = sum_R Phi_{a,b}(R) exp(i q . R) / sqrt(m_a m_b)
@@ -49,26 +49,42 @@ def dynmat_and_eigs(neighbors_pair, uc_positions, masses_kg, q_cart):
     convention - which breaks the IFC3/IFC4 quartet contraction for
     multi-atom cells.
 
-    Returns ``(omegas, egvs)``:
+    Returns ``(omegas, egvs)``. A batch of q points adds a leading axis to both.
       * ``omegas`` (n_bands,): frequencies in rad/s, with sign preserved
         for imaginary modes (negative omega**2 -> negative omega).
       * ``egvs`` (n_bands, n_bands): complex eigenvectors of the
         dynamical matrix, column-indexed by band.
     """
-    n = len(neighbors_pair)
-    nb = 3 * n
-    D = np.zeros((nb, nb), dtype=complex)
+    nb = 3 * len(neighbors_pair)
+    q_cart = np.asarray(q_cart)
+    D = np.zeros(q_cart.shape[:-1] + (nb, nb), dtype=complex)
     for i, il in enumerate(neighbors_pair):
         for (j, rj, _lp, phi) in il:
             # R is the pure lattice vector between cell of atom i and cell of
             # atom j. rj = tau_j + R and uc_positions[j] = tau_j, so
             # R = rj - tau_j = rj - uc_positions[j].
             R = rj - uc_positions[j]
-            ph = np.exp(1j * np.dot(q_cart, R))
-            D[3*i:3*i+3, 3*j:3*j+3] += phi * ph / np.sqrt(masses_kg[i] * masses_kg[j])
-    D = 0.5 * (D + D.conj().T)
+            # Keep one three-component dot product per q. A single matrix-vector
+            # product can round differently and rotate degenerate eigenvectors.
+            ph = np.exp(1j * (q_cart[..., None, :] @ R))
+            D[..., 3*i:3*i+3, 3*j:3*j+3] += phi * ph[..., None] / np.sqrt(masses_kg[i] * masses_kg[j])
+    D = 0.5 * (D + D.conj().swapaxes(-1, -2))
     w2, egv = np.linalg.eigh(D * (EV / ANG ** 2))
     return np.sign(w2) * np.sqrt(np.abs(w2)), egv
+
+
+def _mesh_eigens(neighbors_pair, uc_positions, masses_kg, cart):
+    """Amortize the neighbor loop over q points while bounding temporary storage."""
+    t0 = time.time()
+    nq, nb = len(cart), 3 * len(neighbors_pair)
+    omegas = np.empty((nq, nb))
+    egvs = np.empty((nq, nb, nb), dtype=complex)
+    # Limit each temporary stack of complex dynamical matrices to 16 MiB.
+    batch = max(1, min(512, (16 * 1024**2) // (16 * nb**2)))
+    for q in _term_slices(nq, batch):
+        omegas[q], egvs[q] = dynmat_and_eigs(neighbors_pair, uc_positions, masses_kg, cart[q])
+    logging.info(f"eigs {nq} qs in {time.time()-t0:.1f}s")
+    return omegas, egvs
 
 # ---------------------------------------------------------------------------
 # Quartic: F1 = <V_4>_0 / (4! * 2)  (LDT prefactor /32)
@@ -653,7 +669,6 @@ def F1_vectorized(neighbors_pair, quartets, masses_kg, uc_positions, uc_cell,
     q2_batch_size = _validate_q2_batch_size(q2_batch_size)
     nx, ny, nz = kmesh
     n_uc = len(uc_positions)
-    nb = 3 * n_uc
     recip = 2 * np.pi * np.linalg.inv(uc_cell).T
     nq = nx * ny * nz
     frac = np.array([[ix/nx, iy/ny, iz/nz]
@@ -661,15 +676,7 @@ def F1_vectorized(neighbors_pair, quartets, masses_kg, uc_positions, uc_cell,
     cart = frac @ recip
 
     q1_indices, q1_weights, _ = _q1_sampling(atoms, kmesh, use_q_symmetry)
-
-    t0 = time.time()
-    omegas = np.empty((nq, nb))
-    egvs = np.empty((nq, nb, nb), dtype=complex)
-    for iq, q in enumerate(cart):
-        omegas[iq], egvs[iq] = dynmat_and_eigs(
-            neighbors_pair, uc_positions, masses_kg, q
-        )
-    logging.info(f"eigs {nq} qs in {time.time()-t0:.1f}s")
+    omegas, egvs = _mesh_eigens(neighbors_pair, uc_positions, masses_kg, cart)
 
     # Occupations: Bose–Einstein or classical (2n+1 = 2 kT / ħω).
     n_tab, dn_tab, ddn_tab, ok = planck_and_derivs(omegas, T_K, is_classic=is_classic)
@@ -1024,15 +1031,7 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
     cart = frac @ recip
 
     q1_indices, q1_weights, ir_mapping = _q1_sampling(atoms, kmesh, use_q_symmetry)
-
-    t0 = time.time()
-    omegas = np.empty((nq, nb))
-    egvs = np.empty((nq, nb, nb), dtype=complex)
-    for iq, q in enumerate(cart):
-        omegas[iq], egvs[iq] = dynmat_and_eigs(
-            neighbors_pair, uc_positions, masses_kg, q
-        )
-    logging.info(f"eigs {nq} qs in {time.time()-t0:.1f}s")
+    omegas, egvs = _mesh_eigens(neighbors_pair, uc_positions, masses_kg, cart)
 
     # Adaptive σ only needed for the quantum (resonant) branch.
     # default_smearing from IBZ frequencies; per-mode σ from BZ-cell radius

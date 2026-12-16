@@ -56,6 +56,26 @@ def test_cumulants_skip_rotation_tables(ne_fc, monkeypatch):
             np.testing.assert_allclose(reduced[key], full[key], rtol=1e-9, atol=1e-12)
 
 
+def test_batched_modes_match_single_points_across_batch_boundary():
+    """A complex two-atom dynamical matrix exercises both Cartesian axes."""
+    from kaldo.cumulant.free_energy import _mesh_eigens, dynmat_and_eigs
+
+    rng = np.random.default_rng(76)
+    positions = rng.random((2, 3))
+    masses = np.array([1.0, 2.0])
+    neighbors = [
+        [(j, positions[j] + rng.normal(size=3), None, rng.normal(size=(3, 3)))
+         for j in range(2)] for _ in range(2)
+    ]
+    cart = rng.normal(size=(515, 3))
+    omega, vectors = _mesh_eigens(neighbors, positions, masses, cart)
+    for iq in (0, 511, 512, 514):
+        w, v = dynmat_and_eigs(neighbors, positions, masses, cart[iq])
+        np.testing.assert_allclose(omega[iq], w, rtol=1e-12)
+        # Compare eigenvectors up to an arbitrary complex phase.
+        np.testing.assert_allclose(np.abs(v.conj().T @ vectors[iq]), np.eye(6), atol=1e-12)
+
+
 def test_quartet_mode_contraction_matches_scatter():
     """Direct quartet-space Psi4 matches the original real-space scatter."""
     from kaldo.cumulant.free_energy import (
