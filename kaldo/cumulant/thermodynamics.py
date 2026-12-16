@@ -181,6 +181,7 @@ def cumulant_thermo(
     calculator=None,
     verbose: bool = True,
     n_workers: int | None = 1,
+    q2_batch_size: int | None = None,
 ) -> CumulantResult:
     """
     Full cumulant thermodynamics on TDEP IFC inputs.
@@ -251,6 +252,9 @@ def cumulant_thermo(
         When ``n_workers > 1`` and ``calculator=`` is used, pass a picklable
         instance or a no-arg factory (same rule as finite-difference
         ``n_workers``).
+    q2_batch_size : int or None
+        Maximum q2 points per batch for both analytic corrections. None
+        uses the kernel defaults (64), subject to the workspace budget.
 
     Returns
     -------
@@ -258,10 +262,11 @@ def cumulant_thermo(
     """
 
     from ase import Atoms
-    from kaldo.cumulant.free_energy import _check_n_workers
+    from kaldo.cumulant.free_energy import _check_n_workers, _validate_q2_batch_size
     from kaldo.parallel import is_parallel, get_executor, validate_parallel_calculator
 
     _check_n_workers(n_workers)
+    q2_batch_size = _validate_q2_batch_size(q2_batch_size)
     if nconf < 1:
         raise ValueError(f"nconf must be >= 1, got {nconf}")
 
@@ -343,6 +348,7 @@ def cumulant_thermo(
         kmesh=tuple(free_energy_mesh), T_K=temperature,
         use_q_symmetry=use_q_symmetry, is_classic=is_classic,
         n_workers=n_workers,
+        q2_batch_size=q2_batch_size,
     )
     if verbose:
         logging.info(f"  F1={res1['F1']:+.4e}  U1={res1['U1']:+.4e}  "
@@ -359,6 +365,7 @@ def cumulant_thermo(
         kmesh=tuple(free_energy_mesh), T_K=temperature, sigma_THz=None,
         use_q_symmetry=use_q_symmetry, is_classic=is_classic,
         n_workers=n_workers,
+        q2_batch_size=q2_batch_size,
     )
     if verbose:
         logging.info(f"  F2={res2['F2']:+.4e}  U2={res2['U2']:+.4e}  "
