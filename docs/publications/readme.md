@@ -1,36 +1,38 @@
 # Publications using kALDo
 
-## Preprints (5)
+## Preprints (4)
 
+* Z. Zeng, X. Liang, H. Zheng, A. Walsh, D. E. Manolopoulos, ["Heat Transport Mechanisms in MOF-5"](https://arxiv.org/abs/2611.08024), arXiv:2611.08024 (2026).
 * Jielan Li, Zekun Chen, Qian Wang, Han Yang, Ziheng Lu, Guanzhi Li, Shuizhou Chen, Yu Zhu, Xixian Liu, Junfu Tan, Mingfa Tang, Yichi Zhou, Claudio Zeni, Andrew Fowler, Daniel Zügner, Robert Pinsler, Matthew Horton, Tian Xie, Tie-Yan Liu, Haiguang Liu, Tao Qin, Bing Lv, Davide Donadio, Hongxia Hao, ["Probing the Limit of Heat Transfer in Inorganic Crystals with Deep Learning"](https://arxiv.org/pdf/2503.11568), arXiv:2503.11568 (2025).
 * M. Yazdani-Kachoei, B. Rabihavi, I. E. Brumboiu, S. Mehdi Vaez Allaei, I. Di Marco, ["Understanding the role of defects in the lattice transport properties of half-Heusler compounds: a machine learning analysis"](https://arxiv.org/abs/2412.10794), arXiv:2412.10794 (2024).
 * G. Romano, ["Openbte: a solver for ab-initio phonon transport in multidimensional structures"](https://arxiv.org/abs/2106.02764), arXiv:2106.02764 (2021).
-* Y. Xia, ["Self-Consistent Phonon Spectral Functions and Thermal Transport Beyond the Quasiparticle Approximation"](https://arxiv.org/abs/2607.10211), arXiv:2607.10211 (2026).
-* T. Maranets, H. Cui, M. Nasiri, E. Doe, Y. Wang, ["Fundamental concepts of thermal phonon coherence"](https://arxiv.org/abs/2609.36270), arXiv:2609.36270 (2026).
 
-## 2026 (17)
+## 2026 (21)
 
-* G. Barbalinardo, Z. Chen, D. Folkner, B. Li, N. W. Lundgren, N. Troup, A. Fiorentino, D. Donadio, ["κALDo 2.0: Scalable Thermal Transport from First Principles and Machine Learning Potentials"](https://doi.org/10.1016/j.cpc.2026.110282), *Comput. Phys. Commun.*, 110282 (2026).
+* Q.-H. Hu, Y. Wang, X. Leng, H. Shao, L. Dai, ["Strain-Induced bcc-to-fcc Transformation in Tungsten Uncovered by Molecular Dynamics Simulations with Machine-Learned Potentials"](https://journals.aps.org/prxintelligence/abstract/10.1103/vpt6-v3rt), *PRX Intelligence* **1**, 023024 (2026).
+* Y. Xia, ["Self-Consistent Phonon Spectral Functions and Thermal Transport Beyond the Quasiparticle Approximation"](https://journals.aps.org/prl/accepted/10.1103/5pdy-qx61), *Phys. Rev. Lett.* (accepted, 2026).
+* G. Barbalinardo, Z. Chen, D. Folkner, B. Li, N. W. Lundgren, N. Troup, A. Fiorentino, D. Donadio, ["κALDo 2.0: Scalable Thermal Transport from First Principles and Machine Learning Potentials"](https://doi.org/10.1016/j.cpc.2026.110282), *Comput. Phys. Commun.* **327**, 110282 (2026).
+* T. Maranets, H. Cui, M. Nasiri, E. Doe, Y. Wang, ["Fundamental concepts of thermal phonon coherence"](https://doi.org/10.1016/j.mtphys.2026.102321), *Mater. Today Phys.* **69**, 102321 (2026).
 * V. Efremkin, S. Mossa, J.-L. Barrat, M. Holzmann, ["Nonperturbative Computation of Thermal Conductivity Based on Path Integral Monte Carlo Methods"](https://doi.org/10.1103/PhysRevLett.137.096302), *Phys. Rev. Lett.* **137**, 096302 (2026).
-* F. Tao, X. Zhang, D. Tang, S. Maruyama, Y. Feng, ["Bose–Einstein Phonon Statistics Explain Drastic Thermal Conductivity Reduction in SWCNT Bundles"](https://pubs.acs.org/doi/10.1021/acs.nanolett.2026), *Nano Lett.* **26**, 3814–3822 (2026).
+* F. Tao, X. Zhang, D. Tang, S. Maruyama, Y. Feng, ["Bose–Einstein Phonon Statistics Explain Drastic Thermal Conductivity Reduction in SWCNT Bundles"](https://pubs.acs.org/doi/10.1021/acs.nanolett.5c06521), *Nano Lett.* **26**, 3814–3822 (2026).
 * B. Póta, P. Ahlawat, G. Csányi, M. Simoncelli, ["Thermal conductivity predictions with foundation atomistic models"](https://doi.org/10.1038/s41467-026-76391-w), *Nat. Commun.* **17**, 76391 (2026).
 * Z. Zhang, R. Ma, S. Lu, S. Volz, J. Chen, ["Decoding thermal transport mechanisms induced by short-range order in amorphous system"](https://journals.aps.org/prresearch/abstract/10.1103/k5pw-jnl8), *Phys. Rev. Research* **8**, 013007 (2026).
 * Y. Xia, ["Quintic-anharmonicity-assisted three-phonon scattering: A previously overlooked same-order channel to four-phonon scattering"](https://doi.org/10.1103/PhysRevB.114.L111202), *Phys. Rev. B* **114**, L111202 (2026).
 * D. Park, Y. Peng, J. Deng, ["Thermal conductivity of seifertite and pyrite-type SiO2: A comparative study"](https://journals.aps.org/prb/abstract/10.1103/gbbx-xkqh), *Phys. Rev. B* **114**, 134310 (2026).
 * Z. Zeng, M. Simoncelli, D. E. Manolopoulos, ["Lattice thermal transport from phonon spectra beyond perturbation theory"](https://journals.aps.org/prb/abstract/10.1103/bjh1-xb7z), *Phys. Rev. B* **114**, 204303 (2026).
-* A. Ghafarollahi, M. J. Buehler, ["Autonomous in-silico inorganic materials discovery via multi-agent physics-aware scientific reasoning"](https://www.nature.com/articles/s41524-026-02205-8), *npj Comput. Mater.* (2026).
-* Y. Zhang et al., ["Microstructural evolution and thermal conductivity degradation of TRISO particle coatings under ion irradiation"](https://www.sciencedirect.com/science/article/pii/S0008622326008754), *Carbon*, 122101 (2026).
-* G. Santamaría et al., ["Anharmonic Effects Revealed by Temperature-Dependent Phonon Lifetimes and Thermal Conductivities in a π-Conjugated Molecular Crystal"](https://pubs.acs.org/doi/10.1021/acs.jctc.2026), *J. Chem. Theory Comput.* **22**, 5742–5751 (2026).
-* H. Zhang et al., ["Vibrational and diffusional thermal transport in amorphous and deeply supercooled liquid alumina"](https://doi.org/10.1103/PhysRevB.113.224318), *Phys. Rev. B* **113**, 224318 (2026).
-* A. Jain et al., ["Four-phonon thermal conductivity: Numerical sensitivities, convergence, and machine-learning acceleration"](https://doi.org/10.1063/2026), *J. Appl. Phys.* **140**, 085101 (2026).
-* E. Akirmak et al., ["Structural Origin of Thermal Transport in Industrial Borosilicate Glasses"](https://doi.org/10.1111/jace.70856), *J. Am. Ceram. Soc.* **109**, e70856 (2026).
-* R. Wang et al., ["Experimental evidence of diffuson-dominated thermal transport in amorphous diamond-like carbon nanowires"](https://doi.org/10.1063/2026), *Appl. Phys. Lett.* **128**, 113101 (2026).
-* Y. Han et al., ["Broad-spectrum phonon suppression by ferroelectric domain walls for tunable thermal conductivity in BiFeO3"](https://doi.org/10.1088/1402-4896/2026), *Phys. Scr.* **101**, 216004 (2026).
-* J. Sena et al., ["Configurational Contribution to the Thermodynamic Driving Force for Crystallization"](https://doi.org/10.1111/ijag.70054), *Int. J. Appl. Glass Sci.* **17**, e70054 (2026).
+* A. Ghafarollahi, M. J. Buehler, ["Autonomous in-silico inorganic materials discovery via multi-agent physics-aware scientific reasoning"](https://www.nature.com/articles/s41524-026-02205-8), *npj Comput. Mater.* **12**, 357 (2026).
+* Y. Zhang, Y. Zhu, Z. He, Q. Liao, J. Lin, C. Xu, Z. Yan, Y. Wang, ["Microstructural evolution and thermal conductivity degradation of TRISO particle coatings under ion irradiation"](https://www.sciencedirect.com/science/article/pii/S0008622326008754), *Carbon* **261**, 122101 (2026).
+* G. Santamaría, F. Siddi, A. Carreras, R. Dettori, M. Simoncelli, C. Melis, D. Casanova, D. Beljonne, ["Anharmonic Effects Revealed by Temperature-Dependent Phonon Lifetimes and Thermal Conductivities in a π-Conjugated Molecular Crystal"](https://pubs.acs.org/doi/10.1021/acs.jctc.6c00412), *J. Chem. Theory Comput.* **22**, 5742–5751 (2026).
+* H. Zhang, X. Chen, Y. Lan, C. Ding, D. Zhang, Y. Ni, H. Bao, ["Vibrational and diffusional thermal transport in amorphous and deeply supercooled liquid alumina"](https://doi.org/10.1103/kfp9-rdth), *Phys. Rev. B* **113**, 224318 (2026).
+* A. Jain, R. Kumar, J. Thoudam, N. Virakante, ["Four-phonon thermal conductivity: Numerical sensitivities, convergence, and machine-learning acceleration"](https://pubs.aip.org/aip/jap/article/140/8/081101/3402983/Four-phonon-thermal-conductivity-Numerical), *J. Appl. Phys.* **140**, 081101 (2026).
+* E. Akirmak, D. Edson, J. Hoffman, C. J. Wilkinson, ["Structural Origin of Thermal Transport in Industrial Borosilicate Glasses"](https://doi.org/10.1111/jace.70856), *J. Am. Ceram. Soc.* **109**, e70856 (2026).
+* R. Wang, X. Zhu, Y. Li, D. Xiong, J. Ma, P. Gu, S. Li, G. Chen, N.-C. Lai, J. Yang, X. Liu, Y. Xiong, ["Experimental evidence of diffuson-dominated thermal transport in amorphous diamond-like carbon nanowires"](https://doi.org/10.1063/5.0313943), *Appl. Phys. Lett.* **128**, 111906 (2026).
+* Y. Han, S. Li, X. Wang, L. Wei, H. Zhang, X. Liu, S. Wang, Y. Zhang, X. Lv, B. Liu, ["Broad-spectrum phonon suppression by ferroelectric domain walls for tunable thermal conductivity in BiFeO3"](https://doi.org/10.1088/1402-4896/ae6d49), *Phys. Scr.* **101**, 216004 (2026).
+* J. Sena, R. Pao, E. Akirmak, A. Fry, M. Montazerian, J. C. Mauro, C. J. Wilkinson, ["Configurational Contribution to the Thermodynamic Driving Force for Crystallization"](https://doi.org/10.1111/ijag.70054), *Int. J. Appl. Glass Sci.* **17**, e70054 (2026).
+* Z. Qian, G. Zhang, Z. Lai, A. Hanai, Y. Xu, G. Wang, Y. Lu, J. Gu, Y. Zhou, T. Yanagitani, J. Jia, Q. Zheng, ["Tailoring thermal transport in (Sc,Yb)AlN thin films to the glassy limit"](https://doi.org/10.1016/j.actamat.2025.121767), *Acta Mater.* **304**, 121767 (2026).
 
-## 2025 (28)
+## 2025 (27)
 
-* S. Mu, J. T. Heron, M. E. Manley, B. Liao, ["Tailoring thermal transport in (Sc, Yb) AlN thin films to the glassy limit"](https://www.sciencedirect.com/science/article/pii/S1359645425010547?casa_token=DW2BSmRE6okAAAAA:hkRy3zzivpiULq5Oub5I_rWJjm1O51NeRWag6VxYkCA_xGZDv3mo8peN8MPApJjLo3eKopTIVqQ), *Appl. Phys. Lett.* **126**, 042201 (2025).
 * M. Grumet, ["Computational Raman Spectroscopy for Solid-State Ion Conductors"](https://mediatum.ub.tum.de/doc/1781889/1781889.pdf), Ph.D. thesis, Technical University of Munich (2025).
 * M. Jakhar, P. Chauhan, A. Kumar, R. Pandey, ["Theoretical advances in predicting the thermoelectric performance of materials"](https://iopscience.iop.org/article/10.1088/2053-1583/ad8011), *2D Mater.* **12**, 013001 (2025).
 * S. Nayeb Sadeghi, S. Lee, K. Esfarjani, ["THERMACOND, a code to compute lattice thermal conductivity from harmonic and anharmonic force constants"](https://www.nature.com/articles/s41524-025-01673-8), *npj Comput. Mater.* **11**, 303 (2025).
@@ -89,7 +91,7 @@
 * V. Kuryliuk, O. Tyvonovych, S. Semchuk, ["Impact of Ge clustering on the thermal conductivity of SiGe nanowires: atomistic simulation study"](https://pubs.rsc.org/en/content/articlehtml/2023/cp/d2cp05185k), *Phys. Chem. Chem. Phys.* **25**, 6263–6269 (2023).
 * P. Pegolo, ["Charge and heat transport in ionic conductors"](https://iris.sissa.it/handle/20.500.11767/130672), Ph.D. thesis, SISSA (2023).
 
-## 2022 (12)
+## 2022 (11)
 
 * L. Yang, B.-Y. Cao, ["Significant Anharmonicity of Thermal Transport in Amorphous Silica at High Temperature"](https://onlinelibrary.wiley.com/doi/full/10.1002/pssr.202200217), *Phys. Status Solidi RRL* **16**, 2200217 (2022).
 * A. Cepellotti, J. Coulter, A. Johansson, N. S. Fedorova, B. Kozinsky, ["Phoebe: a high-performance framework for solving phonon and electron Boltzmann transport equations"](https://iopscience.iop.org/article/10.1088/2515-7639/ac86f6/meta), *JPhys Mater.* **5**, 035003 (2022).
