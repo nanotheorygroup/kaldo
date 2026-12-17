@@ -158,7 +158,7 @@ If you use κALDo, please cite:
 | [3] | QHGK method for disordered materials |
 | [4] | Participation ratio analysis |
 | [5] | Finite-size thermal conductivity with BTE |
-| [6] | TDEP + path-integral MD workflows and elasticity based on Born-Huang long wave length method |
+| [6] | TDEP + path-integral MD workflows and elasticity based on harmonic force constants |
 | [7] | Isotopic scattering and hydrodynamic extrapolation |
 
 ### References
