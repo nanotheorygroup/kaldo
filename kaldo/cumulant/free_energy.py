@@ -152,47 +152,44 @@ def build_psi4_realspace_v(QD, q1_cart, q2_cart):
     return A
 
 
-def _sum_psi4_q2(QD, cov, cart, batch, term_tile):
-    """Sum the full q2 leg of each quartet once, including T derivatives.
+def _pair_sums(a, b, separation, cov, cart, batch, weights=None, indices=None):
+    """Fourier sum each distinct atom pair and separation once per tile."""
+    pairs = np.column_stack((a, b, separation))
+    unique, inverse = np.unique(pairs, axis=0, return_inverse=True)
+    i = 3 * unique[:, 0, None].astype(int) + np.arange(3)
+    j = 3 * unique[:, 1, None].astype(int) + np.arange(3)
+    sums = np.zeros((len(unique), cov.shape[1], 3, 3), dtype=complex)
+    for q in _term_slices(len(cart), batch):
+        phase = np.exp(1j * (cart[q] @ unique[:, 2:].T))
+        if weights is not None:
+            phase *= weights[q, None]
+        points = q if indices is None else indices[q]
+        blocks = cov[points][:, :, i[:, :, None], j[:, None, :]]
+        sums += np.einsum("qn,qdnij->ndij", phase, blocks)
+        del blocks, phase
+    return sums[inverse.ravel()]
 
-    The phase factors into independent q1 and q2 factors. The right leg
-    therefore depends only on atoms 3 and 4 and their lattice separation.
-    Keep the sum complex until it has been paired with the left leg.
-    """
+
+def _sum_psi4_q2(QD, cov, cart, batch, term_tile):
+    """Contract the full-grid q2 sum into the quartic force constants."""
     n_terms = len(QD["a1"])
     out = np.empty((n_terms, cov.shape[1], 3, 3), dtype=complex)
-    xyz = np.arange(3)
     for tile in _term_slices(n_terms, term_tile):
-        # Many quartets share the same right leg. Gather just those 3x3
-        # blocks, never a dense fourth-order tensor.
-        pairs = np.column_stack((QD["a3"][tile], QD["a4"][tile],
-                                 QD["lv3c"][tile] - QD["lv4c"][tile]))
-        unique, inverse = np.unique(pairs, axis=0, return_inverse=True)
-        i = 3 * unique[:, 0, None].astype(int) + xyz
-        j = 3 * unique[:, 1, None].astype(int) + xyz
-        right = np.zeros((len(unique), cov.shape[1], 3, 3), dtype=complex)
-        for q in _term_slices(len(cart), batch):
-            phase = np.exp(1j * (cart[q] @ unique[:, 2:].T))
-            blocks = cov[q][:, :, i[:, :, None], j[:, None, :]]
-            right += np.einsum("qn,qdnij->ndij", phase, blocks)
-            del blocks, phase
-        out[tile] = np.einsum("nabij,ndij->ndab", QD["ifc"][tile],
-                              right[inverse.ravel()])
+        right = _pair_sums(QD["a3"][tile], QD["a4"][tile],
+                           QD["lv3c"][tile] - QD["lv4c"][tile], cov, cart, batch)
+        out[tile] = np.einsum("nabij,ndij->ndab", QD["ifc"][tile], right)
     return out
 
 
-def _contract_psi4(a1, a2, lv2c, right, cov, q1, term_tile):
-    """Pair the left leg with the q2 sum, keeping both derivative indices."""
-    result = np.zeros((cov.shape[0], right.shape[1]), dtype=complex)
-    xyz = np.arange(3)
+def _contract_psi4(a1, a2, lv2c, right, cov, q1, term_tile, batch=1, weights=None,
+                   indices=None):
+    """Sum the weighted q1 leg before combining the two derivative tables."""
+    if cov.ndim == 3:
+        cov, q1 = cov[None], q1[None]
+    result = np.zeros((cov.shape[1], right.shape[1]), dtype=complex)
     for tile in _term_slices(len(a1), term_tile):
-        i = 3 * a1[tile, None] + xyz
-        j = 3 * a2[tile, None] + xyz
-        left = cov[:, i[:, :, None], j[:, None, :]]
-        phase = np.exp(-1j * (lv2c[tile] @ q1))
-        # Finish each quartet before summing so opposite terms cancel exactly.
-        terms = np.einsum("dnij,neij->nde", left, right[tile])
-        result += np.einsum("n,nde->de", phase, terms)
+        left = _pair_sums(a1[tile], a2[tile], -lv2c[tile], cov, q1, batch, weights, indices)
+        result += np.einsum("ndij,neij->nde", left, right[tile]).sum(axis=0)
     return result
 
 
@@ -370,7 +367,7 @@ def _q1_chunk_worker(iq1_list):
 
 
 def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
-    """Map individual q1 points onto processes; reduce (F, S, Cv) with +."""
+    """Assign ordered q1 chunks so each worker can reuse its IFC tables."""
     from kaldo.parallel import get_executor, is_parallel
     from ._pool import run_scoped_pool
 
@@ -383,7 +380,8 @@ def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
     payload = dict(scalars)
     payload['_accumulate'] = accumulate_key
     store = _SharedArrayStore(arrays)
-    n_q1 = len(iq1s)
+    chunks = np.array_split(iq1s, n_processes)
+    n_q1 = len(chunks)
     report_every = max(1, n_q1 // 20)
     t0 = time.time()
     partials = [None] * n_q1
@@ -397,8 +395,8 @@ def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
         )
 
     def _submit(executor):
-        return {executor.submit(_q1_chunk_worker, [iq1]): idx
-                for idx, iq1 in enumerate(iq1s)}
+        return {executor.submit(_q1_chunk_worker, chunk): idx
+                for idx, chunk in enumerate(chunks)}
 
     def _collect(executor, futures):
         # run_scoped_pool cancels the queue and shuts down once if this
@@ -408,7 +406,7 @@ def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
             if i == 1 or i == n_q1 or i % report_every == 0:
                 elapsed = time.time() - t0
                 logging.info(
-                    f"  q1={i}/{n_q1} ({100.0*i/n_q1:.0f}%)  "
+                    f"  q1 chunks={i}/{n_q1} ({100.0*i/n_q1:.0f}%)  "
                     f"elapsed={elapsed:.1f}s"
                 )
         return partials
@@ -427,30 +425,17 @@ def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
 
 
 def _accumulate_f1_q1s(iq1_list, arrays, scalars):
-    cart = arrays['cart']
-    cov = arrays['cov']
-    right = arrays['right']
-    q1_weights = scalars['q1_weights']
-    T_K = scalars['T_K']
-    log_every = scalars.get('log_every')
-    n_q1 = len(iq1_list)
-    t0 = time.time()
-    F1_acc = 0.0
-    S1_acc = 0.0
-    Cv1_acc = 0.0
-    for _i, iq1 in enumerate(iq1_list):
-        pair = _contract_psi4(
-            arrays['a1'], arrays['a2'], arrays['lv2c'], right,
-            cov[iq1], cart[iq1], scalars['term_tile'],
-        ).real
-        # Product rule on the two covariance legs: S = -F', Cv = -T F''.
-        w1 = q1_weights[iq1]
-        F1_acc += w1 * pair[0, 0]
-        S1_acc -= w1 * (pair[1, 0] + pair[0, 1])
-        Cv1_acc -= w1 * T_K * (pair[2, 0] + 2 * pair[1, 1] + pair[0, 2])
-        if log_every and (_i + 1) % log_every == 0:
-            logging.info(f"  q1={_i+1}/{n_q1}  elapsed={time.time()-t0:.1f}s")
-    return F1_acc, S1_acc, Cv1_acc
+    weights = np.array([scalars['q1_weights'][i] for i in iq1_list])
+    pair = _contract_psi4(
+        arrays['a1'], arrays['a2'], arrays['lv2c'], arrays['right'],
+        arrays['cov'], arrays['cart'][iq1_list], scalars['term_tile'],
+        scalars['batch'], weights, iq1_list,
+    ).real
+    # Product rule on the two covariance legs: S = -F', Cv = -T F''.
+    f = pair[0, 0]
+    s = -(pair[1, 0] + pair[0, 1])
+    cv = -scalars['T_K'] * (pair[2, 0] + 2 * pair[1, 1] + pair[0, 2])
+    return f, s, cv
 
 
 def _accumulate_f2_q1s(iq1_list, arrays, scalars):
@@ -459,7 +444,7 @@ def _accumulate_f2_q1s(iq1_list, arrays, scalars):
     omegas = arrays['omegas']
     frac_rounded = arrays['frac_rounded']
     lookup = arrays['lookup']
-    ok_tab = arrays['ok_tab']
+    phases = arrays.get('phases')
     TD = _unprefix_table('td', arrays, _TD_ARRAY_KEYS, scalars['td_nb'])
     nb_td = int(scalars['td_nb'])
     n_terms_td = TD['a1'].shape[0]
@@ -472,6 +457,8 @@ def _accumulate_f2_q1s(iq1_list, arrays, scalars):
         per_b_term_bytes=_IFC3_PHASE_BYTES,
         per_b_free_bytes=169 * nb_td ** 3,
     )
+    # As in LDT, keep at most 8 MiB of Fourier tensors (or one q2 point).
+    q2_batch = min(q2_batch, max(1, (8 * 1024 ** 2) // (16 * nb_td ** 3)))
     projection = _prepare_psi3(TD) if term_tile >= n_terms_td else None
     q1_weights = scalars['q1_weights']
     nq = scalars['nq']
@@ -480,8 +467,7 @@ def _accumulate_f2_q1s(iq1_list, arrays, scalars):
     nz = scalars['nz']
     T_K = scalars['T_K']
     is_classic = scalars['is_classic']
-    kT = scalars['kT']
-    sigma_table = arrays.get('sigma_table')
+    sigma_sq = arrays.get('sigma_sq')
     n_tab = arrays.get('n_tab')
     dn_tab = arrays.get('dn_tab')
     ddn_tab = arrays.get('ddn_tab')
@@ -495,7 +481,6 @@ def _accumulate_f2_q1s(iq1_list, arrays, scalars):
         i1, j1, k1 = frac_rounded[iq1]
         e1 = egvs[iq1]
         w1 = omegas[iq1]
-        ok1 = ok_tab[iq1]
         w_q1 = q1_weights[iq1]
         for iq2_start in range(0, nq, q2_batch):
             iq2_stop = min(iq2_start + q2_batch, nq)
@@ -508,37 +493,32 @@ def _accumulate_f2_q1s(iq1_list, arrays, scalars):
 
             Psi3 = _psi3_batch_tiled(
                 TD, projection, e1, egvs[q2_slice], egvs[iq3],
-                cart[q2_slice], cart[iq3], term_tile,
+                cart[q2_slice], cart[iq3], term_tile, conjugated=True,
+                phase_cache=None if phases is None else (
+                    phases, arrays['shift2'], arrays['shift3'], q2_slice, iq3),
             )
             psisq = np.abs(Psi3) ** 2
-
-            w1_ = w1[None, :, None, None]
-            w2_ = omegas[q2_slice][:, None, :, None]
-            w3_ = omegas[iq3][:, None, None, :]
-            mask = (ok1[None, :, None, None]
-                    & ok_tab[q2_slice][:, None, :, None]
-                    & ok_tab[iq3][:, None, None, :])
-
-            inv_w_prod = np.zeros_like(psisq)
-            inv_w_prod[mask] = 1.0 / (w1_ * w2_ * w3_)[mask]
-
+            del Psi3
             if is_classic:
-                w_prod = w1_ * w2_ * w3_
-                common_F = np.zeros_like(psisq)
-                common_S = np.zeros_like(psisq)
-                common_F[mask] = 4.0 * (kT ** 2) / ((HBAR ** 2) * w_prod[mask])
-                common_S[mask] = 8.0 * (KB ** 2) * T_K / ((HBAR ** 2) * w_prod[mask])
-                common_Cv = common_S
-                del w_prod
+                # Both inverse frequency factors are already in the eigenvectors.
+                value = w_q1 * psisq.sum() * (KB / HBAR) ** 2 / 12.0
+                F2 += value * T_K ** 2
+                S2 += 2.0 * value * T_K
+                Cv2 += 2.0 * value * T_K
+                del psisq
+                continue
             else:
-                s1 = sigma_table[iq1][None, :, None, None]
-                s2 = sigma_table[q2_slice][:, None, :, None]
-                s3 = sigma_table[iq3][:, None, None, :]
-                sigma_combo = np.sqrt(s1 ** 2 + s2 ** 2 + s3 ** 2)
+                w1_ = w1[None, :, None, None]
+                w2_ = omegas[q2_slice][:, None, :, None]
+                w3_ = omegas[iq3][:, None, None, :]
+                sigma2 = (sigma_sq[iq1][None, :, None, None]
+                          + sigma_sq[q2_slice][:, None, :, None]
+                          + sigma_sq[iq3][:, None, None, :])
                 denom1 = w1_ + w2_ + w3_
-                Re1 = denom1 / (denom1 ** 2 + sigma_combo ** 2)
+                Re1 = denom1 / (denom1 ** 2 + sigma2)
                 denom2 = w1_ + w2_ - w3_
-                Re2 = denom2 / (denom2 ** 2 + sigma_combo ** 2)
+                Re2 = 3.0 * denom2 / (denom2 ** 2 + sigma2)
+                del sigma2, denom1, denom2
 
                 n1_ = n_tab[iq1][None, :, None, None]
                 n2_ = n_tab[q2_slice][:, None, :, None]
@@ -550,35 +530,25 @@ def _accumulate_f2_q1s(iq1_list, arrays, scalars):
                 ddn2_ = ddn_tab[q2_slice][:, None, :, None]
                 ddn3_ = ddn_tab[iq3][:, None, None, :]
 
-                f1 = (n1_ + 1.0) * (n2_ + n3_ + 1.0) + n2_ * n3_
-                f2 = n3_ * (n1_ + n2_ + 1.0) - n1_ * n2_
-
-                df1 = (dn1_ * (n2_ + n3_ + 1.0) + (n1_ + 1.0) * (dn2_ + dn3_)
-                       + dn2_ * n3_ + n2_ * dn3_)
-                df2 = (dn3_ * (n1_ + n2_ + 1.0) + dn1_ * (n3_ - n2_) + dn2_ * (n3_ - n1_))
-
-                ddf1 = (ddn1_ * (n2_ + n3_ + 1.0) + 2.0 * dn1_ * (dn2_ + dn3_)
-                        + (n1_ + 1.0) * (ddn2_ + ddn3_) + ddn2_ * n3_ + n2_ * ddn3_
-                        + 2.0 * dn2_ * dn3_)
-                ddf2 = (ddn3_ * (n1_ + n2_ + 1.0) + dn3_ * (dn1_ + dn2_)
-                        + ddn1_ * (n3_ - n2_) + dn1_ * (dn3_ - dn2_)
-                        + ddn2_ * (n3_ - n1_) + dn2_ * (dn3_ - dn1_))
-
-                common_F = (f1 * Re1 + 3.0 * f2 * Re2)
-                common_S = (df1 * Re1 + 3.0 * df2 * Re2)
-                common_Cv = (ddf1 * Re1 + 3.0 * ddf2 * Re2) * T_K
-                del s1, s2, s3, sigma_combo, denom1, denom2, Re1, Re2
+                # Bose numerators A*(1+n3)+B and A*n3-B share the same
+                # two-band factors and their temperature derivatives.
+                A, dA, ddA = 1.0 + n1_ + n2_, dn1_ + dn2_, ddn1_ + ddn2_
+                B = n1_ * n2_
+                dB = dn1_ * n2_ + n1_ * dn2_
+                ddB = ddn1_ * n2_ + 2.0 * dn1_ * dn2_ + n1_ * ddn2_
+                value = A * n3_
+                common_F = (A + value + B) * Re1 + (value - B) * Re2
+                value = dA * n3_ + A * dn3_
+                common_S = (dA + value + dB) * Re1 + (value - dB) * Re2
+                value = ddA * n3_ + 2.0 * dA * dn3_ + A * ddn3_
+                common_Cv = ((ddA + value + ddB) * Re1 + (value - ddB) * Re2) * T_K
+                del A, B, dA, dB, ddA, ddB, value, Re1, Re2
                 del n1_, n2_, n3_, dn1_, dn2_, dn3_, ddn1_, ddn2_, ddn3_
-                del f1, f2, df1, df2, ddf1, ddf2
 
-            integrand_F = psisq * inv_w_prod * common_F / 48.0
-            integrand_S = psisq * inv_w_prod * common_S / 48.0
-            integrand_Cv = psisq * inv_w_prod * common_Cv / 48.0
-            F2 += w_q1 * integrand_F[mask].sum()
-            S2 += w_q1 * integrand_S[mask].sum()
-            Cv2 += w_q1 * integrand_Cv[mask].sum()
-            del Psi3, psisq, mask, inv_w_prod, common_F, common_S, common_Cv
-            del integrand_F, integrand_S, integrand_Cv, w1_, w2_, w3_
+            F2 += w_q1 * np.sum(psisq * common_F) / 48.0
+            S2 += w_q1 * np.sum(psisq * common_S) / 48.0
+            Cv2 += w_q1 * np.sum(psisq * common_Cv) / 48.0
+            del psisq, common_F, common_S, common_Cv, w1_, w2_, w3_
         if log_every and (_i + 1) % log_every == 0:
             logging.info(f"  q1={_i+1}/{n_q1}  elapsed={time.time()-t0:.1f}s")
     return F2, S2, Cv2
@@ -709,10 +679,9 @@ def F1_vectorized(neighbors_pair, quartets, masses_kg, uc_positions, uc_cell,
         'a1': QD['a1'], 'a2': QD['a2'], 'lv2c': QD['lv2c'],
     }
     scalars = {
-        'term_tile': term_tile,
+        'term_tile': term_tile, 'batch': batch,
         'T_K': float(T_K),
         'q1_weights': q1_weights,
-        'log_every': max(1, n_q1 // 20) if n_workers == 1 else None,
     }
     F1_acc, S1_acc, Cv1_acc = _run_parallel_q1(
         'f1', q1_indices, n_workers, arrays, scalars,
@@ -804,7 +773,8 @@ def _prepare_psi3(TD):
                       shape=(nb ** 3, n), dtype=complex)
 
 
-def _psi3_batch_tiled(TD, projection, e1, e2, e3, q2_cart, q3_cart, term_tile):
+def _psi3_batch_tiled(TD, projection, e1, e2, e3, q2_cart, q3_cart, term_tile,
+                      *, conjugated=False, phase_cache=None):
     """Fourier sum first, then rotate the three Cartesian axes to modes."""
     nb = TD["nb"]
     batch = len(q2_cart)
@@ -813,8 +783,12 @@ def _psi3_batch_tiled(TD, projection, e1, e2, e3, q2_cart, q3_cart, term_tile):
         matrix = projection
         if matrix is None:
             matrix = _prepare_psi3(_slice_terms(TD, _TD_ARRAY_KEYS, tile))
-        phase = np.exp(-1j * (TD["lv2c"][tile] @ q2_cart.T
-                              + TD["lv3c"][tile] @ q3_cart.T))
+        if phase_cache is None:
+            phase = np.exp(-1j * (TD["lv2c"][tile] @ q2_cart.T
+                                  + TD["lv3c"][tile] @ q3_cart.T))
+        else:
+            phases, shift2, shift3, q2, q3 = phase_cache
+            phase = phases[shift2[tile], q2] * phases[shift3[tile, None], q3]
         fourier += matrix @ phase
         del matrix, phase
 
@@ -822,7 +796,7 @@ def _psi3_batch_tiled(TD, projection, e1, e2, e3, q2_cart, q3_cart, term_tile):
     # -> klm. No intermediate carries both the term and mode indices.
     psi = fourier.T.reshape(batch, nb, nb, nb)
     for e in (e3, e2, e1):
-        rotated = psi.reshape(batch, nb * nb, nb) @ e.conj()
+        rotated = psi.reshape(batch, nb * nb, nb) @ (e if conjugated else e.conj())
         psi = rotated.swapaxes(1, 2).reshape(batch, nb, nb, nb)
     return psi
 
@@ -1008,7 +982,8 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
 
     ``q2_batch_size`` (default 64) sets the q2 points per batched kernel
     call; the effective batch and, if needed, the IFC term tiling are
-    derived from the per-worker workspace budget.
+    derived from the per-worker workspace budget. Fourier tensors use at
+    most 8 MiB per batch unless one q2 point alone exceeds that size.
 
     ``is_classic=True`` uses the LDT classical closed form
     ``(kT)^2 / (ω1 ω2 ω3) / 12`` (no resonant principal-value denominators);
@@ -1085,6 +1060,14 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
     else:
         n_tab, dn_tab, ddn_tab, ok_tab = planck_and_derivs(omegas, T_K, is_classic=False)
 
+    # Move the inverse frequencies into the eigenvectors once. Excluded
+    # modes have zero columns. The classical integrand has two such factors.
+    scale = np.zeros_like(omegas)
+    scale[ok_tab] = 1.0 / omegas[ok_tab]
+    if not is_classic:
+        np.sqrt(scale, out=scale)
+    egvs = egvs.conj() * scale[:, None, :]
+
     # q3 lookup table from q1+q2+q3 = 0 mod G
     frac_rounded = np.round(frac * np.array([nx, ny, nz])[None, :]).astype(int) \
                    % np.array([nx, ny, nz])[None, :]
@@ -1100,18 +1083,23 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
           + (" [q1 in IBZ]" if use_q_symmetry else "")
           + (f" n_workers={n_workers}" if n_workers != 1 else ""))
     t2 = time.time()
-    kT = KB * T_K
     arrays = {
         'cart': cart,
         'egvs': egvs,
         'omegas': omegas,
         'frac_rounded': frac_rounded,
         'lookup': lookup,
-        'ok_tab': ok_tab,
         **_prefix_table('td', TD, _TD_ARRAY_KEYS),
     }
+    # Cache translation phases for reuse across q1 workers. For large
+    # shift tables keep the workspace-bounded, tiled phase calculation.
+    shifts, ids = np.unique(np.vstack((TD['lv2c'], TD['lv3c'])), axis=0, return_inverse=True)
+    if 16 * len(shifts) * nq <= min(_Q2_WORKSPACE_BYTES // 4, 128 * 1024 ** 2):
+        arrays['phases'] = np.exp(-1j * (shifts @ cart.T))
+        arrays['shift2'], arrays['shift3'] = np.split(ids.ravel(), 2)
     if sigma_table is not None:
-        arrays['sigma_table'] = sigma_table
+        # Excluded modes must contribute zero even at zero broadening.
+        arrays['sigma_sq'] = np.where(ok_tab, sigma_table ** 2, np.inf)
     if n_tab is not None:
         arrays['n_tab'] = n_tab
         arrays['dn_tab'] = dn_tab
@@ -1124,7 +1112,6 @@ def F2_vectorized(neighbors_pair, triplets, masses_kg, uc_positions, uc_cell,
         'nz': int(nz),
         'T_K': float(T_K),
         'is_classic': bool(is_classic),
-        'kT': float(kT),
         'q1_weights': q1_weights,
         'q2_batch': q2_batch_size,
         'log_every': max(1, n_q1 // 10) if n_workers == 1 else None,
