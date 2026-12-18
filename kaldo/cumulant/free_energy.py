@@ -163,8 +163,14 @@ def _pair_sums(a, b, separation, cov, cart, batch, weights=None, indices=None):
         phase = np.exp(1j * (cart[q] @ unique[:, 2:].T))
         if weights is not None:
             phase *= weights[q, None]
-        points = q if indices is None else indices[q]
-        blocks = cov[points][:, :, i[:, :, None], j[:, None, :]]
+        if indices is None:
+            blocks = cov[q, :, i[:, :, None], j[:, None, :]]
+        else:
+            # Gather q1 and Cartesian indices together to avoid copying
+            # full covariance matrices. The derivative axis comes out last.
+            points = np.asarray(indices[q])[:, None, None, None]
+            blocks = cov[points, :, i[:, :, None], j[:, None, :]]
+            blocks = np.moveaxis(blocks, -1, 1)
         sums += np.einsum("qn,qdnij->ndij", phase, blocks)
         del blocks, phase
     return sums[inverse.ravel()]
@@ -379,7 +385,6 @@ def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
     n_processes = max(1, min(int(n_cpu), len(iq1s)))
     payload = dict(scalars)
     payload['_accumulate'] = accumulate_key
-    store = _SharedArrayStore(arrays)
     chunks = np.array_split(iq1s, n_processes)
     n_q1 = len(chunks)
     report_every = max(1, n_q1 // 20)
@@ -413,6 +418,7 @@ def _run_parallel_q1(accumulate_key, q1_indices, n_workers, arrays, scalars):
 
     # The shared store outlives failed runs until the reaper has waited
     # out running siblings; run_scoped_pool unlinks it via on_cleanup.
+    store = _SharedArrayStore(arrays)
     run_scoped_pool(_make, _submit, _collect, on_cleanup=store.close_and_unlink)
     # Reduce in mesh order, not completion order, so the float sum is
     # deterministic run to run.
