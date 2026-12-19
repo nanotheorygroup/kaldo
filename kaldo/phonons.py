@@ -530,6 +530,10 @@ class Phonons(Storable):
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
+        Checkpoints are separated into clean subdirectories by reciprocal mesh,
+        grid order, NAC-off / explicit interpolation mode, frequency filter
+        bounds, and broadening settings. Use a separate directory whenever
+        force constants, structure, or atomic masses change.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.
@@ -838,6 +842,10 @@ class Phonons(Storable):
             parts.append("periodic")
         elif self.ifc_interpolation == "wigner-seitz":
             parts.append("wigner_seitz")
+        if self.min_frequency != 0.0:
+            parts.append("fmin_" + repr(float(self.min_frequency)))
+        if self.max_frequency is not None:
+            parts.append("fmax_" + repr(float(self.max_frequency)))
         if self.broadening_shape != "gauss":
             parts.append("br_" + str(self.broadening_shape))
         if self._has_fixed_third_bandwidth():

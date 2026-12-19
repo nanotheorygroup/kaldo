@@ -334,6 +334,8 @@ def test_tdep_cache_paths_isolate_kernels_cleanly(si_forceconstants, tmp_path):
     r_lorentz = ph_lorentz._projection_resume_dir()
     r_ws = make_ph(ifc_interpolation="wigner-seitz")._projection_resume_dir()
     r_grid_f = make_ph(grid_type="F")._projection_resume_dir()
+    r_fmin = make_ph(min_frequency=0.5)._projection_resume_dir()
+    r_fmax = make_ph(max_frequency=12.0)._projection_resume_dir()
     r_mesh_a = Phonons(
         forceconstants=si_forceconstants,
         kpts=(2, 3, 4),
@@ -357,6 +359,8 @@ def test_tdep_cache_paths_isolate_kernels_cleanly(si_forceconstants, tmp_path):
     assert r_lorentz == f"{proj}/3_3_3/br_lorentz"
     assert r_ws == f"{proj}/3_3_3/wigner_seitz"
     assert r_grid_f == f"{proj}/3_3_3/grid_F"
+    assert r_fmin == f"{proj}/3_3_3/fmin_0.5"
+    assert r_fmax == f"{proj}/3_3_3/fmax_12.0"
     assert r_mesh_a == f"{proj}/2_3_4"
     assert r_mesh_b == f"{proj}/4_3_2"
 

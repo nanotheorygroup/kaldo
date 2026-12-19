@@ -2,6 +2,9 @@
 kaldo
 Anharmonic Lattice Dynamics
 """
+import os
+import tempfile
+import h5py
 from opt_einsum import contract
 import numpy as np
 from kaldo.phonons import Phonons
@@ -500,6 +503,57 @@ class Conductivity(Storable):
 
         return lambd
 
+    def _load_lambda_tuple(self, folder, cache_tag, alpha):
+        """Load the coherent ``(lambd, psi, psi_inv)`` decomposition unit from disk."""
+        unit_name = f'lambda_tensor_{cache_tag}_{alpha}'
+        if self.storage == 'hdf5':
+            hdf5_file, group_key = self._get_hdf5_location(unit_name, folder)
+            with h5py.File(hdf5_file, 'r') as storage:
+                if group_key not in storage:
+                    raise KeyError(group_key)
+                group = storage[group_key]
+                if not all(k in group for k in ('lambd', 'psi', 'psi_inv')):
+                    raise KeyError(f'Incomplete lambda decomposition group {group_key}')
+                return group['lambd'][()], group['psi'][()], group['psi_inv'][()]
+        target = os.path.join(folder, unit_name + '.npz')
+        with np.load(target, allow_pickle=False) as archive:
+            if not all(k in archive for k in ('lambd', 'psi', 'psi_inv')):
+                raise KeyError(f'Incomplete lambda decomposition archive {target}')
+            return archive['lambd'], archive['psi'], archive['psi_inv']
+
+    def _save_lambda_tuple(self, folder, cache_tag, alpha, lambd, psi, psi_inv):
+        """Atomically persist ``(lambd, psi, psi_inv)`` as a single coherent unit."""
+        unit_name = f'lambda_tensor_{cache_tag}_{alpha}'
+        if self.storage == 'hdf5':
+            hdf5_file, group_key = self._get_hdf5_location(unit_name, folder)
+            parent_dir = os.path.dirname(hdf5_file)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            with h5py.File(hdf5_file, 'a') as storage:
+                if group_key in storage:
+                    del storage[group_key]
+                group = storage.create_group(group_key)
+                try:
+                    group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
+                    group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
+                    group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
+                except Exception:
+                    if group_key in storage:
+                        del storage[group_key]
+                    raise
+            return
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, unit_name + '.npz')
+        fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=unit_name + '.', suffix='.npz')
+        try:
+            with os.fdopen(fd, 'wb') as handle:
+                np.savez(handle, lambd=lambd, psi=psi, psi_inv=psi_inv)
+            os.replace(tmp_path, target)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
+
     def calculate_lambda_tensor(self, alpha, scattering_inverse, cache_tag=None):
         """Compute (and optionally cache) eigenpairs of the lambda tensor for axis ``alpha``.
 
@@ -516,15 +570,11 @@ class Conductivity(Storable):
                 '<broadening_shape>/<broadening_kernel>/<is_balanced>/'
                 '<include_isotopes>/<use_q_symmetry>'
             )
-            storage_format = 'hdf5' if self.storage == 'hdf5' else 'numpy'
-            lambd_name = f'lambd_{cache_tag}_{alpha}'
-            psi_name = f'psi_{cache_tag}_{alpha}'
-            psi_inv_name = f'psi_inv_{cache_tag}_{alpha}'
             folder = self.get_folder_from_label(label)
             try:
-                self._lambd = self._load_property(lambd_name, folder, format=storage_format)
-                self._psi = self._load_property(psi_name, folder, format=storage_format)
-                self._psi_inv = self._load_property(psi_inv_name, folder, format=storage_format)
+                self._lambd, self._psi, self._psi_inv = self._load_lambda_tuple(
+                    folder, cache_tag, alpha
+                )
                 return
             except (FileNotFoundError, KeyError) as err:
                 logging.info(err)
@@ -551,9 +601,9 @@ class Conductivity(Storable):
         self._psi_inv = np.linalg.inv(self._psi)
 
         if use_disk_cache:
-            self._save_property(lambd_name, folder, self._lambd, format=storage_format)
-            self._save_property(psi_name, folder, self._psi, format=storage_format)
-            self._save_property(psi_inv_name, folder, self._psi_inv, format=storage_format)
+            self._save_lambda_tuple(
+                folder, cache_tag, alpha, self._lambd, self._psi, self._psi_inv
+            )
 
     def calculate_conductivity_full(self, is_using_gamma_tensor_evects=False):
         """

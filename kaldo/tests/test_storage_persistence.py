@@ -55,11 +55,18 @@ def test_hdf5_storage_resolves_absolute_and_nested_folders_without_cwd_leak(tmp_
     assert (cwd_dir / "nested" / "sub" / "run.hdf5").exists()
     assert not (cwd_dir / "nested.hdf5").exists()
 
-    # 3. Current-directory folder='.' writes data.hdf5 instead of '..hdf5'
+    # 3. Current-directory folder='.' writes _kaldo.hdf5 and never collides with folder='data'
     obj_dot = _DummyStorable(folder=".", storage="hdf5")
     _ = obj_dot.sample_array
-    assert (cwd_dir / "data.hdf5").exists()
+    assert (cwd_dir / "_kaldo.hdf5").exists()
     assert not (cwd_dir / "..hdf5").exists()
+    assert not (cwd_dir / "data.hdf5").exists()
+
+    obj_data = _DummyStorable(folder="data", storage="hdf5")
+    obj_data._lazy_override = True
+    h5_dot, _ = obj_dot._get_hdf5_location("sample_array", obj_dot.get_folder_from_label(""))
+    h5_data, _ = obj_data._get_hdf5_location("sample_array", obj_data.get_folder_from_label(""))
+    assert h5_dot != h5_data
 
     # 4. folder='.' does not hijack unrelated custom destinations
     h5_custom, key_custom = obj_dot._get_hdf5_location("prop", "other/2_2_2")
@@ -73,11 +80,11 @@ def test_hdf5_storage_resolves_absolute_and_nested_folders_without_cwd_leak(tmp_
     obj_parent = _DummyStorable(folder="../", storage="hdf5")
     _ = obj_parent.sample_array
     assert not (child_cwd / "...hdf5").exists()
-    assert (tmp_path / "parent_case" / "data.hdf5").exists()
+    assert (tmp_path / "parent_case" / "_kaldo.hdf5").exists()
 
     # 6. Root paths preserve single-file containment
     h5_root, key_root = resolve_hdf5_location("frequency", "/2_2_2/300", base_folder="/")
-    assert h5_root == "/data.hdf5"
+    assert h5_root == "/_kaldo.hdf5"
     assert key_root == "2_2_2/300/frequency"
 
 
@@ -199,6 +206,28 @@ def test_calculate_lambda_tensor_respects_storage_and_avoids_cwd(tmp_path, monke
             np.testing.assert_allclose(cond_reload._psi_inv, expected_psi_inv_1, rtol=1e-12, atol=1e-12)
             cond_reload.calculate_lambda_tensor(0, scat_inv_2, cache_tag="gamma_evects")
             np.testing.assert_allclose(cond_reload._lambd, expected_lambd_2, rtol=1e-12, atol=1e-12)
+
+        # Partial HDF5 group (simulating crash mid-write) must miss and replace atomically on retry.
+        if storage_mode == "hdf5":
+            label = (
+                "<temperature>/<statistics>/<third_bandwidth>/"
+                "<broadening_shape>/<broadening_kernel>/<is_balanced>/"
+                "<include_isotopes>/<use_q_symmetry>"
+            )
+            h5_path, grp_key = cond_disk._get_hdf5_location(
+                "lambda_tensor_partial_0", cond_disk.get_folder_from_label(label)
+            )
+            with h5py.File(h5_path, "a") as handle:
+                grp = handle.create_group(grp_key)
+                grp.create_dataset("lambd", data=np.full_like(expected_lambd_1, -999.0))
+            cond_retry = Conductivity(phonons=ph_disk, method="inverse", storage="hdf5")
+            cond_retry.calculate_lambda_tensor(0, scat_inv_2, cache_tag="partial")
+            np.testing.assert_allclose(cond_retry._lambd, expected_lambd_2, rtol=1e-12, atol=1e-12)
+            cond_verify = Conductivity(phonons=ph_disk, method="inverse", storage="hdf5")
+            with monkeypatch.context() as mp:
+                mp.setattr(np.linalg, "eig", fail_eig)
+                cond_verify.calculate_lambda_tensor(0, scat_inv_2, cache_tag="partial")
+                np.testing.assert_allclose(cond_verify._lambd, expected_lambd_2, rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("storage_mode", ["numpy", "formatted", "hdf5"])

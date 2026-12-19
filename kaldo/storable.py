@@ -8,13 +8,14 @@ logging = get_logger()
 
 LAZY_PREFIX = '_lazy__'
 FOLDER_NAME = 'data'
+_DIR_HDF5_NAME = '_kaldo.hdf5'
 
 
 def _hdf5_file_for_base(base_path):
     """Return the ``.hdf5`` file path corresponding to a normalized base path."""
     norm_base = os.path.normpath(base_path)
     if os.path.basename(norm_base) in ('', '.', '..'):
-        return os.path.normpath(os.path.join(norm_base, FOLDER_NAME + '.hdf5'))
+        return os.path.normpath(os.path.join(norm_base, _DIR_HDF5_NAME))
     return norm_base + '.hdf5'
 
 
