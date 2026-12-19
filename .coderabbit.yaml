@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 # CodeRabbit configuration for nanotheorygroup/kaldo
 # Docs: https://docs.coderabbit.ai/reference/yaml-template
 
@@ -5,8 +6,8 @@ language: en-US
 early_access: false
 tone_instructions: >
   Concise and technical. Scientific Python library for thermal transport.
-  Prioritize numerical correctness, dtype, GPU/CPU dispatch. Avoid cosmetic
-  nitpicks; respect flake8/yapf line length of 119.
+  Prioritize numerical correctness, storage-layout simplicity, dtype, and
+  GPU/CPU dispatch. Avoid cosmetic nitpicks; respect 119-char line length.
 
 reviews:
   profile: chill
@@ -50,27 +51,44 @@ reviews:
         this project does not record AI co-authorship in git history.
     - path: "kaldo/**/*.py"
       instructions: >
-        Flag float comparisons with `==` (use `np.isclose` / `np.allclose`),
-        silent dtype downgrades from float64 to float32, and chained
-        np.dot/np.tensordot where np.einsum / opt_einsum.contract would be
-        clearer. TensorFlow is a hard dependency in kaldo — top-level
-        `import tensorflow as tf` is the project convention; do not flag
-        it or suggest deferred imports.
-    - path: "kaldo/**/*.py"
+        Numerical & TensorFlow conventions: flag float comparisons with `==`
+        (use `np.isclose` / `np.allclose`), silent dtype downgrades from
+        float64 to float32, and chained np.dot/np.tensordot where np.einsum /
+        opt_einsum.contract would be clearer. TensorFlow is a hard dependency
+        in kaldo — top-level `import tensorflow as tf` is the project
+        convention; do not flag it or suggest deferred imports.
+        Design & hygiene: apply DRY (extract duplicated logic) and YAGNI (flag
+        speculative abstractions, unused parameters, and premature knobs).
+        Flag single-letter or cryptic variable names outside tight numerical
+        loops (math symbols like `q`, `omega`, `gamma` are fine) and ALL_CAPS
+        names that aren't module-level constants.
+        API & error-handling blockers: flag silent `**kwargs` sinks in public
+        constructors that discard unknown arguments without warning or error,
+        state mutations inside `@property` getters, bare `except:` or blanket
+        `except Exception:` blocks that silently swallow errors, and new uses
+        of `allow_pickle=True` for numeric arrays.
+    - path: "kaldo/{storable,phonons,conductivity,forceconstants,quasiharmonic}.py"
       instructions: >
-        Apply DRY: flag duplicated logic across functions/modules that
-        should be extracted into a shared helper. Apply YAGNI: flag
-        speculative abstractions, unused parameters, premature config
-        knobs, and code paths added for hypothetical future needs rather
-        than current requirements.
-    - path: "kaldo/**/*.py"
+        BLOCKER — Storage & persistence contract: kALDo's `Storable` tree is a
+        human-inspectable scientific output hierarchy keyed ONLY on clean,
+        user-facing physical parameters (kpts, temperature, statistics, method,
+        and short non-default physical tags like `nac_off`, `periodic`, `qsym`,
+        `br_<shape>`, `kern_tdep`, `balanced`). Block any change that adds
+        version prefixes (`v2_`, `v3_`, `v4_`, etc.), SHA/content hashes, or
+        bug-fix invalidation suffixes (e.g. `_sigma_thz`) to directory or HDF5
+        group paths, or suggests adding storage-path versioning to invalidate
+        stale caches. Block any lazy-load path mutation (where loading an
+        attribute mid-session changes a storage path), any raw disk I/O that
+        writes to CWD or ignores `folder` / `storage='memory'`, and any HDF5
+        path derivation using `name.split('/')[0]`. Flag any change to
+        `_add_grid_components`, `_get_folder_path_components`, or
+        `@lazy_property(label=...)` for explicit maintainer sign-off.
+    - path: "kaldo/observables/**/*.py"
       instructions: >
-        Flag single-letter or cryptic variable names outside tight
-        numerical loops (e.g. `tmp`, `data1`, `x`, `arr`) and ALL_CAPS
-        names that aren't module-level constants. Prefer descriptive
-        snake_case (e.g. `phonon_frequencies` over `pf` or `PhononFreq`).
-        Math symbols (`q`, `omega`, `gamma`) are fine when they match
-        the physics paper notation.
+        BLOCKER — Do not add version prefixes (`v2_`, `v4_`, etc.) or content
+        hashes to `Storable` directory or HDF5 paths, and do not add silent
+        `*args`/`**kwargs` sinks in observable constructors. In-memory caches
+        must not leak hashes into on-disk folder names.
     - path: "kaldo/tests/**/*.py"
       instructions: >
         Tests should use np.testing.assert_allclose with explicit rtol/atol
@@ -87,6 +105,23 @@ reviews:
     docstrings:
       mode: warning
       threshold: 60
+    custom_checks:
+      - name: "No Storage-Path Versioning or Disk-Layout Regressions"
+        mode: "error"
+        instructions: |
+          Fail if the PR introduces version prefixes (such as `v2_`, `v3_`, `v4_`),
+          SHA/content hashes, or bug-fix invalidation suffixes into `Storable`
+          directory paths or HDF5 group paths; introduces mid-session path mutation
+          from lazy attribute loading; or writes cache files directly to CWD or
+          while `storage='memory'`. Removing existing path versioning/hashes to
+          restore clean physical paths is allowed and expected.
+      - name: "No Silent API or Error Swallowing"
+        mode: "warning"
+        instructions: |
+          Warn if the PR introduces silent `**kwargs` sinks that discard unknown
+          arguments without warning/error, mutates object state inside a `@property`
+          getter, adds `allow_pickle=True` for numeric `.npy` loads, or adds bare
+          `except:` / silent `except Exception:` blocks.
   tools:
     ruff:
       enabled: false
