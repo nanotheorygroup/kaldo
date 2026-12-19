@@ -364,14 +364,14 @@ class _SharedArrayStore:
         for shm in self._shms:
             try:
                 shm.close()
-            except Exception:
-                pass
+            except (OSError, BufferError) as exc:
+                logging.debug("Ignoring shared-memory close error during cleanup: %s", exc)
             try:
                 shm.unlink()
             except FileNotFoundError:
                 pass
-            except Exception:
-                pass
+            except OSError as exc:
+                logging.debug("Ignoring shared-memory unlink error during cleanup: %s", exc)
         self._shms.clear()
 
 

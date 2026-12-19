@@ -102,10 +102,9 @@ def import_sparse_third(atoms, supercell=(1, 1, 1), filename="THIRD", third_ener
         try:
             lines = np.loadtxt(filename)
             logging.info("Loaded third order file for threshold processing.")
-        except Exception as e:
-            logging.warning(f"Failed to load file with np.loadtxt: {e}")
-            return COO(np.empty((6, 0), dtype=np.int32), np.empty(0, dtype=np.float64),
-                      shape=(n_atoms, 3, n_replicated_atoms, 3, n_replicated_atoms, 3))
+        except (OSError, ValueError) as err:
+            logging.error(f"Failed to load third-order file {filename}: {err}")
+            raise
         
         n_rows = len(lines)
         array_size = min(n_rows * 3, n_atoms * 3 * (n_replicated_atoms * 3) ** 2)
@@ -328,16 +327,10 @@ def import_sparse_third(atoms, supercell=(1, 1, 1), filename="THIRD", third_ener
     try:
         sparse_third = _import_with_array_chunked()
         logging.info("Hybrid import successful with array method")
-    except Exception as e:
-        logging.warning(f"Array method failed ({e}), falling back to numpy chunked method")
-        try:
-            sparse_third = _import_with_chunked_numpy_fallback()
-            logging.info("Hybrid import successful with fallback method")
-        except Exception as e2:
-            logging.error(f"Both methods failed. Array error: {e}, Fallback error: {e2}")
-            sparse_third = COO(np.empty((6, 0), dtype=np.int32), np.empty(0, dtype=np.float64),
-                              shape=(n_atoms, 3, n_replicated_atoms, 3, n_replicated_atoms, 3))
-            logging.error("Returning empty sparse matrix due to import failures")
+    except (MemoryError, OverflowError, ValueError) as err:
+        logging.warning(f"Array method failed ({err}), falling back to numpy chunked method")
+        sparse_third = _import_with_chunked_numpy_fallback()
+        logging.info("Hybrid import successful with fallback method")
     
     return sparse_third
 
