@@ -788,36 +788,33 @@ class Phonons(Storable):
 
     @property
     def use_q_symmetry(self):
-        """Whether symmetry replication is active for the anharmonic projection.
-
-        The reduction is not yet validated when the IFC3 translation support
-        leaves the |det(M)| periodic classes, so the flag downgrades to the
-        full q-point grid as soon as that support is known. Resolving it here
-        keeps stored-artifact labels consistent with what is computed.
-        """
-        if self._use_q_symmetry:
-            third = getattr(self.forceconstants, "_third", None)
-            if third is None or getattr(third, "value", None) is None:
-                # Nothing to assess yet; anharmonic labels resolve the IFC3
-                # object before reading this flag.
-                return self._use_q_symmetry
-            interpolation = third.get_interpolation(self.ifc_interpolation)
-            if interpolation.support.size != third.n_replicas:
-                logging.warning(
-                    "use_q_symmetry is not yet validated for an IFC3 "
-                    "translation support expanded beyond the physical "
-                    "supercell classes (%d translations, %d classes): "
-                    "falling back to the full q-point grid for the "
-                    "anharmonic projection.",
-                    interpolation.support.size,
-                    third.n_replicas,
-                )
-                self._use_q_symmetry = False
+        """Whether symmetry replication is active for the anharmonic projection."""
         return self._use_q_symmetry
 
     @use_q_symmetry.setter
     def use_q_symmetry(self, value):
         self._use_q_symmetry = bool(value)
+
+    def _resolve_use_q_symmetry(self):
+        """Validate ``use_q_symmetry`` against loaded IFC3 support, downgrading if unsupported."""
+        if not self._use_q_symmetry:
+            return False
+        third = getattr(self.forceconstants, "_third", None)
+        if third is None or getattr(third, "value", None) is None:
+            return self._use_q_symmetry
+        interpolation = third.get_interpolation(self.ifc_interpolation)
+        if interpolation.support.size != third.n_replicas:
+            logging.warning(
+                "use_q_symmetry is not yet validated for an IFC3 "
+                "translation support expanded beyond the physical "
+                "supercell classes (%d translations, %d classes): "
+                "falling back to the full q-point grid for the "
+                "anharmonic projection.",
+                interpolation.support.size,
+                third.n_replicas,
+            )
+            self._use_q_symmetry = False
+        return self._use_q_symmetry
 
     @property
     def ifc_cache_key(self):
@@ -963,8 +960,8 @@ class Phonons(Storable):
             # lets the supported-topology downgrade settle before the storage
             # path is fixed.
             self.forceconstants.third
-        if '<use_q_symmetry>' in label and self.use_q_symmetry:
-            components.append('qsym')
+            if self._resolve_use_q_symmetry():
+                components.append('qsym')
 
         # broadening_shape and is_balanced both affect the anharmonic
         # scattering integrand. Only emit a path component when the value
@@ -1939,7 +1936,7 @@ class Phonons(Storable):
             ps_and_gamma[:, 0] /= self.n_k_points
 
         # Replicate IBZ results to symmetry-equivalent k-points.
-        if self.use_q_symmetry and not self._is_amorphous:
+        if not self._is_amorphous and self._resolve_use_q_symmetry():
             ir_mapping, krot_perm, _, _ = self._ir_kgrid_data
             n_k = self.n_k_points
             n_m = self.n_modes
@@ -2131,7 +2128,7 @@ class Phonons(Storable):
         # Determine which k-points to compute.  When q-symmetry is enabled
         # only IBZ representatives need full projection; equivalents are
         # skipped here and replicated in _select_algorithm_for_phase_space_and_gamma.
-        if self.use_q_symmetry:
+        if self._resolve_use_q_symmetry():
             _, _, ibz_compute, _ = self._ir_kgrid_data
         else:
             ibz_compute = list(range(n_k_points))

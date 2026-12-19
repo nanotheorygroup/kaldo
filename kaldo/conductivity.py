@@ -58,6 +58,21 @@ def mfp_matthiessen(gamma, velocity, length, physical_mode):
     return lambd_0
 
 
+def _delegate_to_phonons(attr_name):
+    """Delegate attribute reads to ``self.phonons`` unless overridden on ``self``."""
+    override_name = f'_override_{attr_name}'
+
+    def getter(self):
+        if override_name in self.__dict__:
+            return self.__dict__[override_name]
+        return getattr(self.phonons, attr_name)
+
+    def setter(self, value):
+        self.__dict__[override_name] = value
+
+    return property(getter, setter)
+
+
 class Conductivity(Storable):
     """ The conductivity object is responsible for mean free path and
     conductivity calculations. It takes a phonons object as a required argument.
@@ -117,7 +132,17 @@ class Conductivity(Storable):
         'mean_free_path': 'formatted',
         '_generalized_diffusivity': 'numpy'
     }
-    
+
+    folder = _delegate_to_phonons('folder')
+    kpts = _delegate_to_phonons('kpts')
+    n_k_points = _delegate_to_phonons('n_k_points')
+    n_modes = _delegate_to_phonons('n_modes')
+    n_phonons = _delegate_to_phonons('n_phonons')
+    temperature = _delegate_to_phonons('temperature')
+    is_classic = _delegate_to_phonons('is_classic')
+    third_bandwidth = _delegate_to_phonons('third_bandwidth')
+    include_isotopes = _delegate_to_phonons('include_isotopes')
+
     def __init__(self,
                  phonons: Phonons,
                  *,
@@ -137,25 +162,16 @@ class Conductivity(Storable):
         self.storage = storage
 
         # force n_iterations to 0 if method is `rta`
-        if n_iterations != 0 and self.method == 'rta':
-            logging.warning("rta method is specified, but n_iterations is not specified to be 0. Please check your setup. Now, n_iterations is reset to 0.")
+        if n_iterations is not None and n_iterations != 0 and self.method == 'rta':
+            logging.warning(
+                "rta method is specified, but n_iterations is not 0. "
+                "Please check your setup. Now, n_iterations is reset to 0."
+            )
         self.n_iterations = 0 if self.method == 'rta' else n_iterations
 
         self.length = length
         self.finite_length_method = finite_length_method
         self.tolerance = tolerance
-
-        # initalize info from phonons object
-        self.folder = self.phonons.folder
-        self.kpts = self.phonons.kpts
-        self.n_k_points = self.phonons.n_k_points
-        self.n_modes = self.phonons.n_modes
-        self.n_phonons = self.phonons.n_phonons
-        self.temperature = self.phonons.temperature
-        self.is_classic = self.phonons.is_classic
-        self.third_bandwidth = self.phonons.third_bandwidth
-        self.include_isotopes = self.phonons.include_isotopes
-        self.ifc_cache_key = self.phonons.ifc_cache_key
 
         # initalize QHGK method
         self.diffusivity_bandwidth = diffusivity_bandwidth
