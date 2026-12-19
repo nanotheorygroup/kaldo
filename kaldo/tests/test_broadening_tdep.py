@@ -332,13 +332,33 @@ def test_tdep_cache_paths_isolate_kernels_cleanly(si_forceconstants, tmp_path):
     r_tdep_fixed = ph_tdep_fixed._projection_resume_dir()
     r_sheng_fixed = ph_sheng_fixed._projection_resume_dir()
     r_lorentz = ph_lorentz._projection_resume_dir()
+    r_ws = make_ph(ifc_interpolation="wigner-seitz")._projection_resume_dir()
+    r_grid_f = make_ph(grid_type="F")._projection_resume_dir()
+    r_mesh_a = Phonons(
+        forceconstants=si_forceconstants,
+        kpts=(2, 3, 4),
+        temperature=300,
+        storage="memory",
+        projection_output_dir=proj,
+    )._projection_resume_dir()
+    r_mesh_b = Phonons(
+        forceconstants=si_forceconstants,
+        kpts=(4, 3, 2),
+        temperature=300,
+        storage="memory",
+        projection_output_dir=proj,
+    )._projection_resume_dir()
 
-    assert r_sheng == proj
-    assert r_tdep == f"{proj}/kern_tdep"
-    assert r_sp05 == f"{proj}/kern_tdep_sp0.5"
+    assert r_sheng == f"{proj}/3_3_3"
+    assert r_tdep == f"{proj}/3_3_3/kern_tdep"
+    assert r_sp05 == f"{proj}/3_3_3/kern_tdep_sp0.5"
     assert r_sp_a != r_sp_b
-    assert r_tdep_fixed == r_sheng_fixed == f"{proj}/tb_0.5"
-    assert r_lorentz == f"{proj}/br_lorentz"
+    assert r_tdep_fixed == r_sheng_fixed == f"{proj}/3_3_3/tb_0.5"
+    assert r_lorentz == f"{proj}/3_3_3/br_lorentz"
+    assert r_ws == f"{proj}/3_3_3/wigner_seitz"
+    assert r_grid_f == f"{proj}/3_3_3/grid_F"
+    assert r_mesh_a == f"{proj}/2_3_4"
+    assert r_mesh_b == f"{proj}/4_3_2"
 
 
 def test_tdep_disk_cache_isolates_from_shengbte_phonons(si_forceconstants, tmp_path, monkeypatch):

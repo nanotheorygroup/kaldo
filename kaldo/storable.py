@@ -10,6 +10,46 @@ LAZY_PREFIX = '_lazy__'
 FOLDER_NAME = 'data'
 
 
+def _hdf5_file_for_base(base_path):
+    """Return the ``.hdf5`` file path corresponding to a normalized base path."""
+    norm_base = os.path.normpath(base_path)
+    if os.path.basename(norm_base) in ('', '.', '..'):
+        return os.path.normpath(os.path.join(norm_base, FOLDER_NAME + '.hdf5'))
+    return norm_base + '.hdf5'
+
+
+def resolve_hdf5_location(property_name, folder, base_folder=None):
+    """Resolve ``(hdf5_filename, dataset_key)`` from a target and optional base folder."""
+    raw_folder = str(folder)
+    norm_folder = os.path.normpath(raw_folder)
+    if base_folder:
+        raw_base = str(base_folder)
+        norm_base = os.path.normpath(raw_base)
+        contained = False
+        if norm_base == '.':
+            # Only treat paths explicitly anchored at '.' (e.g. '.' or './2_2_2')
+            # as belonging to a dot base folder so custom relative destinations
+            # such as 'other/2_2_2' keep their own HDF5 file.
+            contained = (
+                raw_folder == '.'
+                or raw_folder.startswith('./')
+                or raw_folder.startswith('.' + os.sep)
+            )
+        else:
+            try:
+                abs_base = os.path.abspath(norm_base)
+                abs_folder = os.path.abspath(norm_folder)
+                contained = os.path.commonpath([abs_base, abs_folder]) == abs_base
+            except ValueError:
+                contained = False
+        if contained:
+            hdf5_file = _hdf5_file_for_base(norm_base)
+            rel = os.path.relpath(os.path.abspath(norm_folder), os.path.abspath(norm_base))
+            dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
+            return hdf5_file, dataset_key
+    return _hdf5_file_for_base(norm_folder), property_name
+
+
 class Storable:
     """
     Mixin class that provides storage functionality to classes using lazy_property.
@@ -201,25 +241,7 @@ class Storable:
     
     def _get_hdf5_location(self, property_name, folder):
         """Resolve ``(hdf5_filename, dataset_key)`` from the configured base folder."""
-        norm_folder = os.path.normpath(folder)
-        base_attr = getattr(self, 'folder', None)
-        base_folder = os.path.normpath(base_attr) if base_attr else None
-        if base_folder == '.':
-            hdf5_file = FOLDER_NAME + '.hdf5'
-            rel = os.path.relpath(norm_folder, '.')
-            dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
-            return hdf5_file, dataset_key
-        if base_folder and base_folder != os.sep and (
-            norm_folder == base_folder
-            or norm_folder.startswith(base_folder + os.sep)
-        ):
-            hdf5_file = base_folder + '.hdf5'
-            rel = os.path.relpath(norm_folder, base_folder)
-            dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
-            return hdf5_file, dataset_key
-        if norm_folder == '.':
-            return FOLDER_NAME + '.hdf5', property_name
-        return norm_folder + '.hdf5', property_name
+        return resolve_hdf5_location(property_name, folder, getattr(self, 'folder', None))
 
     def _add_grid_components(self, base_folder):
         """Add reciprocal-grid and non-default physical model path components."""
@@ -238,8 +260,11 @@ class Storable:
             cache_owner = self
         if getattr(cache_owner, "_nac_requested", None) is False:
             base_folder += "/nac_off"
-        if getattr(cache_owner, "ifc_interpolation", "auto") == "periodic":
+        ifc_interp = getattr(cache_owner, "ifc_interpolation", "auto")
+        if ifc_interp == "periodic":
             base_folder += "/periodic"
+        elif ifc_interp == "wigner-seitz":
+            base_folder += "/wigner_seitz"
         return base_folder
     
     def _get_folder_path_components(self, label):

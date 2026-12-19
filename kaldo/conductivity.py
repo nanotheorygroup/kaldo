@@ -500,17 +500,26 @@ class Conductivity(Storable):
 
         return lambd
 
-    def calculate_lambda_tensor(self, alpha, scattering_inverse):
-        label = (
-            '<temperature>/<statistics>/<third_bandwidth>/'
-            '<broadening_shape>/<broadening_kernel>/<is_balanced>/<include_isotopes>'
-        )
-        storage_format = 'hdf5' if self.storage == 'hdf5' else 'numpy'
-        lambd_name = f'lambd_{alpha}'
-        psi_name = f'psi_{alpha}'
-        psi_inv_name = f'psi_inv_{alpha}'
+    def calculate_lambda_tensor(self, alpha, scattering_inverse, cache_tag=None):
+        """Compute (and optionally cache) eigenpairs of the lambda tensor for axis ``alpha``.
 
-        if self.storage != 'memory':
+        Persistent disk reuse is enabled only when ``cache_tag`` identifies the
+        scattering-inverse construction (for example from
+        :meth:`calculate_conductivity_full`) and ``self.storage != 'memory'``.
+        Direct calls supplying an arbitrary ``scattering_inverse`` always
+        evaluate from the passed matrix without reusing stale disk files.
+        """
+        use_disk_cache = cache_tag is not None and self.storage != 'memory'
+        if use_disk_cache:
+            label = (
+                '<temperature>/<statistics>/<third_bandwidth>/'
+                '<broadening_shape>/<broadening_kernel>/<is_balanced>/'
+                '<include_isotopes>/<use_q_symmetry>'
+            )
+            storage_format = 'hdf5' if self.storage == 'hdf5' else 'numpy'
+            lambd_name = f'lambd_{cache_tag}_{alpha}'
+            psi_name = f'psi_{cache_tag}_{alpha}'
+            psi_inv_name = f'psi_inv_{cache_tag}_{alpha}'
             folder = self.get_folder_from_label(label)
             try:
                 self._lambd = self._load_property(lambd_name, folder, format=storage_format)
@@ -541,7 +550,7 @@ class Conductivity(Storable):
         self._lambd, self._psi = np.linalg.eig(lambd_tensor)
         self._psi_inv = np.linalg.inv(self._psi)
 
-        if self.storage != 'memory':
+        if use_disk_cache:
             self._save_property(lambd_name, folder, self._lambd, format=storage_format)
             self._save_property(psi_name, folder, self._psi, format=storage_format)
             self._save_property(psi_inv_name, folder, self._psi_inv, format=storage_format)
@@ -580,9 +589,10 @@ class Conductivity(Storable):
                 np.diag(1 / reduced_evals)).dot((reduced_evects.T))
         else:
             scattering_inverse = np.linalg.inv(gamma_tensor)
+        cache_tag = 'gamma_evects' if is_using_gamma_tensor_evects else 'inv'
         full_cond = np.zeros((n_phonons, 3, 3))
         for alpha in range(3):
-            self.calculate_lambda_tensor(alpha, scattering_inverse)
+            self.calculate_lambda_tensor(alpha, scattering_inverse, cache_tag=cache_tag)
             forward_states = self._lambd > 0
             lambd_p = self._lambd[forward_states]
             only_lambd_plus = self._lambd.copy()

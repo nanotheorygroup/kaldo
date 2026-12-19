@@ -69,6 +69,14 @@ def test_clean_physical_paths_and_no_ifc_cache_key(tmp_path):
         folder=str(tmp_path / "run"),
         ifc_interpolation="periodic",
     )
+    ph_ws = Phonons(
+        forceconstants=fc_default,
+        kpts=(1, 1, 1),
+        temperature=300,
+        storage="memory",
+        folder=str(tmp_path / "run"),
+        ifc_interpolation="wigner-seitz",
+    )
     ph_nac_on = Phonons(
         forceconstants=_polar_forceconstants(),
         kpts=(2, 2, 2),
@@ -88,11 +96,13 @@ def test_clean_physical_paths_and_no_ifc_cache_key(tmp_path):
     assert not hasattr(ph_default, "ifc_cache_key")
     assert ph_default.get_folder_from_label("") == str(tmp_path / "run")
     assert ph_periodic.get_folder_from_label("") == str(tmp_path / "run") + "/periodic"
+    assert ph_ws.get_folder_from_label("") == str(tmp_path / "run") + "/wigner_seitz"
     assert ph_nac_on.get_folder_from_label("") == str(tmp_path / "polar") + "/2_2_2"
     assert ph_nac_off.get_folder_from_label("") == str(tmp_path / "polar") + "/2_2_2/nac_off"
     for path in (
         ph_default.get_folder_from_label("<temperature>/<statistics>"),
         ph_periodic.get_folder_from_label("<temperature>/<statistics>"),
+        ph_ws.get_folder_from_label("<temperature>/<statistics>"),
         ph_nac_on.get_folder_from_label("<temperature>/<statistics>"),
         ph_nac_off.get_folder_from_label("<temperature>/<statistics>"),
     ):

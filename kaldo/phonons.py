@@ -826,11 +826,18 @@ class Phonons(Storable):
         """Return the physical-parameter resume directory under ``projection_output_dir``."""
         if self.projection_output_dir is None:
             return None
-        parts = [self.projection_output_dir]
+        parts = [
+            self.projection_output_dir,
+            f"{int(self.kpts[0])}_{int(self.kpts[1])}_{int(self.kpts[2])}",
+        ]
+        if self._grid_type != "C":
+            parts.append("grid_" + str(self._grid_type))
         if self._nac_requested is False:
             parts.append("nac_off")
         if self.ifc_interpolation == "periodic":
             parts.append("periodic")
+        elif self.ifc_interpolation == "wigner-seitz":
+            parts.append("wigner_seitz")
         if self.broadening_shape != "gauss":
             parts.append("br_" + str(self.broadening_shape))
         if self._has_fixed_third_bandwidth():

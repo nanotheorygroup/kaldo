@@ -10,7 +10,7 @@ from kaldo.conductivity import Conductivity
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables.observable import Observable
 from kaldo.phonons import Phonons
-from kaldo.storable import Storable, lazy_property
+from kaldo.storable import Storable, lazy_property, resolve_hdf5_location
 
 
 class _DummyStorable(Storable):
@@ -61,6 +61,25 @@ def test_hdf5_storage_resolves_absolute_and_nested_folders_without_cwd_leak(tmp_
     assert (cwd_dir / "data.hdf5").exists()
     assert not (cwd_dir / "..hdf5").exists()
 
+    # 4. folder='.' does not hijack unrelated custom destinations
+    h5_custom, key_custom = obj_dot._get_hdf5_location("prop", "other/2_2_2")
+    assert h5_custom == os.path.normpath("other/2_2_2.hdf5")
+    assert key_custom == "prop"
+
+    # 5. Parent-directory paths ('..', '../') write inside parent, never '...hdf5' in CWD
+    child_cwd = tmp_path / "parent_case" / "child"
+    child_cwd.mkdir(parents=True)
+    monkeypatch.chdir(child_cwd)
+    obj_parent = _DummyStorable(folder="../", storage="hdf5")
+    _ = obj_parent.sample_array
+    assert not (child_cwd / "...hdf5").exists()
+    assert (tmp_path / "parent_case" / "data.hdf5").exists()
+
+    # 6. Root paths preserve single-file containment
+    h5_root, key_root = resolve_hdf5_location("frequency", "/2_2_2/300", base_folder="/")
+    assert h5_root == "/data.hdf5"
+    assert key_root == "2_2_2/300/frequency"
+
 
 def test_observable_save_hdf5_creates_parent_and_avoids_cwd_leak(tmp_path, monkeypatch):
     cwd_dir = tmp_path / "cwd"
@@ -107,7 +126,7 @@ def test_numpy_load_disallows_pickled_objects(tmp_path):
 
 
 def test_calculate_lambda_tensor_respects_storage_and_avoids_cwd(tmp_path, monkeypatch):
-    """calculate_lambda_tensor never writes lamdb__*.npy in CWD and respects storage='memory'."""
+    """calculate_lambda_tensor never writes lamdb__*.npy in CWD and validates cache identity."""
     si_folder = os.path.abspath("kaldo/tests/si-crystal")
     cwd_dir = tmp_path / "cwd"
     cwd_dir.mkdir()
@@ -117,7 +136,6 @@ def test_calculate_lambda_tensor_respects_storage_and_avoids_cwd(tmp_path, monke
         folder=si_folder,
         supercell=[3, 3, 3],
         format="eskm",
-        only_second=True,
     )
     ph_mem = Phonons(
         forceconstants=fc,
@@ -129,14 +147,19 @@ def test_calculate_lambda_tensor_respects_storage_and_avoids_cwd(tmp_path, monke
     )
     cond_mem = Conductivity(phonons=ph_mem, method="inverse", storage="memory")
     n_phys = int(ph_mem.physical_mode.sum())
-    scat_inv = np.eye(n_phys, dtype=np.float64) * 2.0
+    scat_inv_1 = np.eye(n_phys, dtype=np.float64)
+    scat_inv_2 = np.eye(n_phys, dtype=np.float64) * 2.0
 
-    cond_mem.calculate_lambda_tensor(0, scat_inv)
+    cond_mem.calculate_lambda_tensor(0, scat_inv_1, cache_tag="inv")
     assert list(cwd_dir.iterdir()) == []
     assert not (tmp_path / "mem_run").exists()
-    expected_lambd = cond_mem._lambd.copy()
-    expected_psi = cond_mem._psi.copy()
-    expected_psi_inv = cond_mem._psi_inv.copy()
+    expected_lambd_1 = cond_mem._lambd.copy()
+    expected_psi_1 = cond_mem._psi.copy()
+    expected_psi_inv_1 = cond_mem._psi_inv.copy()
+
+    cond_mem.calculate_lambda_tensor(0, scat_inv_2)
+    expected_lambd_2 = cond_mem._lambd.copy()
+    np.testing.assert_allclose(expected_lambd_2, 2.0 * expected_lambd_1, rtol=1e-12, atol=1e-12)
 
     for storage_mode in ("numpy", "hdf5"):
         run_dir = str(tmp_path / f"disk_{storage_mode}")
@@ -149,9 +172,18 @@ def test_calculate_lambda_tensor_respects_storage_and_avoids_cwd(tmp_path, monke
             folder=run_dir,
         )
         cond_disk = Conductivity(phonons=ph_disk, method="inverse", storage=storage_mode)
-        cond_disk.calculate_lambda_tensor(0, scat_inv)
+
+        # Direct calls without cache_tag always evaluate the supplied matrix (never stale cache).
+        cond_disk.calculate_lambda_tensor(0, scat_inv_1)
+        np.testing.assert_allclose(cond_disk._lambd, expected_lambd_1, rtol=1e-12, atol=1e-12)
+        cond_disk.calculate_lambda_tensor(0, scat_inv_2)
+        np.testing.assert_allclose(cond_disk._lambd, expected_lambd_2, rtol=1e-12, atol=1e-12)
         assert list(cwd_dir.iterdir()) == []
-        np.testing.assert_allclose(cond_disk._lambd, expected_lambd, rtol=1e-12, atol=1e-12)
+
+        # Tagged calls persist under folder and isolate distinct tags ('inv' vs 'gamma_evects').
+        cond_disk.calculate_lambda_tensor(0, scat_inv_1, cache_tag="inv")
+        cond_disk.calculate_lambda_tensor(0, scat_inv_2, cache_tag="gamma_evects")
+        assert list(cwd_dir.iterdir()) == []
 
         # Reload on a fresh Conductivity instance without calling eig again.
         cond_reload = Conductivity(phonons=ph_disk, method="inverse", storage=storage_mode)
@@ -159,13 +191,14 @@ def test_calculate_lambda_tensor_respects_storage_and_avoids_cwd(tmp_path, monke
         def fail_eig(*args, **kwargs):
             raise AssertionError("expected cached lambda tensor hit")
 
-        monkeypatch.setattr(np.linalg, "eig", fail_eig)
-        cond_reload.calculate_lambda_tensor(0, scat_inv)
-        np.testing.assert_allclose(cond_reload._lambd, expected_lambd, rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(cond_reload._psi, expected_psi, rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(cond_reload._psi_inv, expected_psi_inv, rtol=1e-12, atol=1e-12)
-        monkeypatch.undo()
-        monkeypatch.chdir(cwd_dir)
+        with monkeypatch.context() as mp:
+            mp.setattr(np.linalg, "eig", fail_eig)
+            cond_reload.calculate_lambda_tensor(0, scat_inv_1, cache_tag="inv")
+            np.testing.assert_allclose(cond_reload._lambd, expected_lambd_1, rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(cond_reload._psi, expected_psi_1, rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(cond_reload._psi_inv, expected_psi_inv_1, rtol=1e-12, atol=1e-12)
+            cond_reload.calculate_lambda_tensor(0, scat_inv_2, cache_tag="gamma_evects")
+            np.testing.assert_allclose(cond_reload._lambd, expected_lambd_2, rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("storage_mode", ["numpy", "formatted", "hdf5"])

@@ -264,9 +264,17 @@ def test_harmonic_storage_paths_are_clean_and_unversioned(cu_second, tmp_path):
         folder=base,
         ifc_interpolation="periodic",
     )
+    explicit_ws = HarmonicWithQ(
+        np.zeros(3),
+        cu_second,
+        storage="memory",
+        folder=base,
+        ifc_interpolation="wigner-seitz",
+    )
     assert not hasattr(full, "ifc_cache_key")
     assert full.get_folder_from_label("") == f"{base}/single_q/0.0_0.0_0.0"
     assert periodic.get_folder_from_label("") == f"{base}/single_q/0.0_0.0_0.0/periodic"
+    assert explicit_ws.get_folder_from_label("") == f"{base}/single_q/0.0_0.0_0.0/wigner_seitz"
 
 
 def test_default_third_order_falls_back_to_periodic_for_a_wire(tmp_path, caplog):
