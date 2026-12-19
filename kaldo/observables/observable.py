@@ -1,7 +1,7 @@
 import numpy as np
 import os
 import h5py
-from kaldo.storable import FOLDER_NAME
+from kaldo.storable import FOLDER_NAME, resolve_hdf5_location
 from kaldo.helpers.logger import get_logger
 logging = get_logger()
 
@@ -23,22 +23,24 @@ class Observable:
 
         match format:
             case 'numpy':
-                if not os.path.exists(folder):
-                    os.makedirs(folder)
+                os.makedirs(folder, exist_ok=True)
                 np.save(name + '.npy', loaded_attr)
                 logging.info(name + ' stored')
 
             case 'hdf5':
-                with h5py.File(folder + '.hdf5', 'a') as storage:
-                    if name not in storage:
-                        storage.create_dataset(name, data=loaded_attr, chunks=True, compression='gzip',
+                hdf5_file, dataset_key = resolve_hdf5_location(property_name, folder)
+                parent_dir = os.path.dirname(hdf5_file)
+                if parent_dir:
+                    os.makedirs(parent_dir, exist_ok=True)
+                with h5py.File(hdf5_file, 'a') as storage:
+                    if dataset_key not in storage:
+                        storage.create_dataset(dataset_key, data=loaded_attr, chunks=True, compression='gzip',
                                                compression_opts=9)
-                logging.info(name + ' stored')
+                logging.info(hdf5_file + ':' + dataset_key + ' stored')
 
             case 'formatted':
                 # loaded_attr = np.nan_to_num(loaded_attr)
-                if not os.path.exists(folder):
-                    os.makedirs(folder)
+                os.makedirs(folder, exist_ok=True)
                 np.savetxt(name + '.dat', loaded_attr, fmt="%.18e", header=str(loaded_attr.shape))
 
             case 'memory':

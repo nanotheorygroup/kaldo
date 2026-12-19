@@ -5,9 +5,7 @@ Anharmonic Lattice Dynamics
 """
 
 import functools
-from hashlib import sha256
 import os
-from types import SimpleNamespace
 import warnings
 
 from kaldo.storable import is_calculated
@@ -348,32 +346,32 @@ def _save_kpoint_projection(output_dir, index_k, results):
 def _load_kpoint_projection(output_dir, index_k, n_modes):
     """Load per-k-point projection results from disk."""
     path = os.path.join(output_dir, f'kpt_{index_k:05d}.npz')
-    data = np.load(path, allow_pickle=False)
-    results = []
-    for mu in range(n_modes):
-        phase_list = []
-        pot_list = []
-        for ip in range(2):
-            prefix = f'mu{mu}_ip{ip}'
-            phase_key = f'{prefix}_phase_indices'
-            if phase_key in data:
-                phase_list.append((
-                    data[f'{prefix}_phase_indices'],
-                    data[f'{prefix}_phase_values'],
-                    tuple(data[f'{prefix}_phase_shape']),
-                ))
-            else:
-                phase_list.append(None)
-            pot_key = f'{prefix}_pot_indices'
-            if pot_key in data:
-                pot_list.append((
-                    data[f'{prefix}_pot_indices'],
-                    data[f'{prefix}_pot_values'],
-                    tuple(data[f'{prefix}_pot_shape']),
-                ))
-            else:
-                pot_list.append(None)
-        results.append((phase_list, pot_list))
+    with np.load(path, allow_pickle=False) as data:
+        results = []
+        for mu in range(n_modes):
+            phase_list = []
+            pot_list = []
+            for ip in range(2):
+                prefix = f'mu{mu}_ip{ip}'
+                phase_key = f'{prefix}_phase_indices'
+                if phase_key in data:
+                    phase_list.append((
+                        data[f'{prefix}_phase_indices'],
+                        data[f'{prefix}_phase_values'],
+                        tuple(data[f'{prefix}_phase_shape']),
+                    ))
+                else:
+                    phase_list.append(None)
+                pot_key = f'{prefix}_pot_indices'
+                if pot_key in data:
+                    pot_list.append((
+                        data[f'{prefix}_pot_indices'],
+                        data[f'{prefix}_pot_values'],
+                        tuple(data[f'{prefix}_pot_shape']),
+                    ))
+                else:
+                    pot_list.append(None)
+            results.append((phase_list, pot_list))
     return results
 
 
@@ -532,6 +530,10 @@ class Phonons(Storable):
     projection_output_dir : str, optional
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
+        Checkpoints are separated into clean subdirectories by reciprocal mesh,
+        grid order, NAC-off / explicit interpolation mode, frequency filter
+        bounds, and broadening settings. Use a separate directory whenever
+        force constants, structure, or atomic masses change.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.
@@ -736,27 +738,6 @@ class Phonons(Storable):
             )
         else:
             self.ifc_interpolation_resolved = self.ifc_interpolation
-        self._second_support_digest = (
-            self.forceconstants.second.translation_support.digest
-        )
-        # Third-order IFCs are commonly constructed lazily.  Include their
-        # declared lattice topology without forcing that construction, so two
-        # calculations with different IFC3 supercells cannot share a cache
-        # namespace merely because ``forceconstants._third`` is still None.
-        third_supercell = np.asarray(
-            getattr(
-                self.forceconstants,
-                "third_supercell",
-                self.forceconstants.supercell,
-            ),
-            dtype=np.int64,
-        )
-        if third_supercell.shape == (3,):
-            third_supercell = np.diag(third_supercell)
-        third_topology_digest = sha256(
-            np.asarray(third_supercell, dtype="<i8").tobytes()
-        ).hexdigest()
-        self._third_topology_digest = third_topology_digest
         self.supercell = np.array(self.forceconstants.supercell)
         self.n_k_points = int(np.prod(self.kpts))
         self.n_atoms = self.forceconstants.n_atoms
@@ -819,81 +800,6 @@ class Phonons(Storable):
     def use_q_symmetry(self, value):
         self._use_q_symmetry = bool(value)
 
-    @property
-    def ifc_cache_key(self):
-        """Return the current IFC topology/interpolation cache identity.
-
-        The third-order object may be loaded after ``Phonons`` construction.
-        Reading this property at storage time incorporates that object's
-        literal translation support without eagerly constructing it.
-        """
-        digests = [self._second_support_digest, self._third_topology_digest]
-        loaded_third = getattr(self.forceconstants, "_third", None)
-        if loaded_third is not None:
-            digests.append(loaded_third.translation_support.digest)
-        third_hint = getattr(loaded_third, "ifc_interpolation_hint", None)
-        second = self.forceconstants.second
-        second_pbc = tuple(bool(p) for p in second.atoms.pbc)
-        if self.ifc_interpolation == "auto":
-            harmonic_live = (
-                "wigner-seitz"
-                if self.is_nac is not False and self._has_polar_data
-                else resolve_ifc_interpolation(second, "auto")
-            )
-        else:
-            harmonic_live = self.ifc_interpolation
-        key = (
-            "v4_req-"
-            + self.ifc_interpolation
-            + "_harm-"
-            + harmonic_live
-            + "_third-"
-            + str(third_hint or "source")
-            + "_"
-            + "_".join(digest[:16] for digest in digests)
-        )
-        third_atoms = getattr(loaded_third, "atoms", None)
-        # A lazily declared or minimally stubbed IFC3 object shares the
-        # harmonic boundary conditions until it carries its own atoms.
-        third_pbc = (
-            tuple(bool(p) for p in third_atoms.pbc)
-            if third_atoms is not None
-            else second_pbc
-        )
-        if all(second_pbc) and (loaded_third is None or all(third_pbc)):
-            # Fully periodic keys keep the exact historical format.
-            return key
-        # Partial periodicity changes how ``auto`` resolves on a live object,
-        # so append the live boundary conditions and effective modes.
-        if loaded_third is None:
-            third_live = "lazy"
-        else:
-            third_target = (
-                loaded_third
-                if third_atoms is not None
-                else SimpleNamespace(
-                    ifc_interpolation_hint=third_hint,
-                    translation_support=loaded_third.translation_support,
-                    atoms=self.forceconstants.second.atoms,
-                )
-            )
-            third_live = resolve_ifc_interpolation(
-                third_target, self.ifc_interpolation
-            )
-        second_mask = "".join("1" if periodic else "0" for periodic in second_pbc)
-        third_mask = "".join("1" if periodic else "0" for periodic in third_pbc)
-        return (
-            key
-            + "_pbc-"
-            + second_mask
-            + "-"
-            + third_mask
-            + "_live-"
-            + harmonic_live
-            + "-"
-            + third_live
-        )
-
     def _has_fixed_third_bandwidth(self):
         """Return whether an explicit fixed third_bandwidth overrides adaptive sigma."""
         tb = self.third_bandwidth
@@ -904,40 +810,51 @@ class Phonons(Storable):
         return bool(tb)
 
     def _broadening_kernel_cache_component(self):
-        """Return the cache path component for adaptive non-default kernels.
+        """Return the path component for adaptive non-default broadening kernels.
 
         Returns ``None`` for default ShengBTE or when an explicit
         ``third_bandwidth`` overrides adaptive broadening, matching the worker
         branch in :func:`_compute_kpoint_projection`. For adaptive TDEP, emits
-        ``kern_tdep_sigma_thz`` (plus a round-trip prefactor suffix when
-        ``smearing_prefactor != 1.0``) so cyclic-THz caches stay isolated from
-        released ``kern_tdep`` caches.
+        ``kern_tdep`` (plus a prefactor suffix when ``smearing_prefactor != 1.0``).
         """
         if self._has_fixed_third_bandwidth() or self.broadening_kernel == "shengbte":
             return None
         if self.broadening_kernel == "tdep":
-            component = "kern_tdep_sigma_thz"
+            component = "kern_tdep"
             if self.smearing_prefactor != 1.0:
                 component += "_sp" + repr(float(self.smearing_prefactor))
             return component
         return "kern_" + str(self.broadening_kernel)
 
-    def _projection_resume_dir(self, support_digest):
-        """Return the namespaced resume directory for ``projection_output_dir``."""
+    def _projection_resume_dir(self):
+        """Return the physical-parameter resume directory under ``projection_output_dir``."""
         if self.projection_output_dir is None:
             return None
-        # Resume files are numerical results, not generic work markers.
-        # Put each interpolation/support topology and adaptive non-default
-        # broadening kernel in its own namespace so stale or other-kernel
-        # checkpoints cannot satisfy a run.
-        output_dir = os.path.join(
+        parts = [
             self.projection_output_dir,
-            "ifc_" + self.ifc_cache_key + "_" + support_digest[:16],
-        )
-        kernel_component = self._broadening_kernel_cache_component()
-        if kernel_component is not None:
-            output_dir = os.path.join(output_dir, kernel_component)
-        return output_dir
+            f"{int(self.kpts[0])}_{int(self.kpts[1])}_{int(self.kpts[2])}",
+        ]
+        if self._grid_type != "C":
+            parts.append("grid_" + str(self._grid_type))
+        if self._nac_requested is False:
+            parts.append("nac_off")
+        if self.ifc_interpolation == "periodic":
+            parts.append("periodic")
+        elif self.ifc_interpolation == "wigner-seitz":
+            parts.append("wigner_seitz")
+        if self.min_frequency != 0.0:
+            parts.append("fmin_" + repr(float(self.min_frequency)))
+        if self.max_frequency is not None:
+            parts.append("fmax_" + repr(float(self.max_frequency)))
+        if self.broadening_shape != "gauss":
+            parts.append("br_" + str(self.broadening_shape))
+        if self._has_fixed_third_bandwidth():
+            parts.append("tb_" + str(float(np.mean(self.third_bandwidth))))
+        else:
+            kernel_component = self._broadening_kernel_cache_component()
+            if kernel_component is not None:
+                parts.append(kernel_component)
+        return os.path.join(*parts)
 
     def _get_folder_path_components(self, label):
         """Get folder path components for Phonons-specific attributes."""
@@ -1679,25 +1596,31 @@ class Phonons(Storable):
                     "Partial-periodic nanowires and slabs need an "
                     "axis-restricted image search, which is not implemented."
                 )
-        if property_name == '_sparse_phase_and_potential' and format == 'numpy':
-            # Custom loading for sparse tensors from per-mu numpy arrays
-            base_name = folder + '/' + property_name
-            
-            # Load list of which mus exist
-            saved_mus = np.load(f'{base_name}_mu_list.npy')
-            
-            # Determine total number of mus needed
+        if property_name == '_sparse_phase_and_potential' and format != 'memory':
+            # Custom loading for sparse tensors from per-mu numeric .npz archives
+            base_name = os.path.join(folder, property_name)
+            saved_mus = np.load(f'{base_name}_mu_list.npy', allow_pickle=False)
             n_phonons = self.n_phonons
-            
-            # Initialize per_mu_data with correct size
             per_mu_data = [{'exists': False, 'tensors': []} for _ in range(n_phonons)]
-            
-            # Load existing mu data
+
             for nu_single in saved_mus:
-                mu_filename = f'{base_name}_mu_{nu_single}.npy'
-                mu_data = np.load(mu_filename, allow_pickle=True).item()
-                per_mu_data[nu_single] = mu_data
-            
+                nu_idx = int(nu_single)
+                mu_filename = f'{base_name}_mu_{nu_idx}.npz'
+                with np.load(mu_filename, allow_pickle=False) as archive:
+                    tensors = []
+                    for is_plus in archive['is_plus']:
+                        ip_idx = int(is_plus)
+                        tensors.append(
+                            {
+                                'is_plus': ip_idx,
+                                'indices': archive[f'ip{ip_idx}_indices'],
+                                'phase_values': archive[f'ip{ip_idx}_phase_values'],
+                                'potential_values': archive[f'ip{ip_idx}_potential_values'],
+                                'dense_shape': tuple(archive[f'ip{ip_idx}_dense_shape'].tolist()),
+                            }
+                        )
+                    per_mu_data[nu_idx] = {'exists': bool(tensors), 'tensors': tensors}
+
             return self._convert_per_mu_arrays_to_sparse_tensors(per_mu_data)
         else:
             # Use parent method for other properties
@@ -1708,35 +1631,35 @@ class Phonons(Storable):
         Override to handle custom storage for sparse tensors.
         """
         if property_name == '_sparse_phase_and_potential':
-            if format == 'numpy':
-                # Custom storage for sparse tensors as per-mu numpy arrays
-                sparse_phase, sparse_potential = data
-                per_mu_data = self._convert_sparse_tensors_to_per_mu_arrays(sparse_phase, sparse_potential)
-                
-                # Save each mu separately
-                import os
-                if not os.path.exists(folder):
-                    os.makedirs(folder)
-                    
-                base_name = folder + '/' + property_name
-                
-                # Save only mus that have data
-                saved_mus = []
-                for nu_single, mu_data in enumerate(per_mu_data):
-                    if mu_data['exists']:
-                        mu_filename = f'{base_name}_mu_{nu_single}.npy'
-                        np.save(mu_filename, mu_data, allow_pickle=True)
-                        saved_mus.append(nu_single)
-                
-                # Save list of which mus exist
-                np.save(f'{base_name}_mu_list.npy', np.array(saved_mus, dtype=np.int32))
-                
-                logging.info(f'{base_name} stored as {len(saved_mus)} per-mu arrays')
-            else:
-                # Sparse tensors cannot be saved in formatted text format
-                # Force numpy format for this property type
-                logging.warning(f'Sparse tensors cannot be saved in {format} format. Using numpy format instead.')
-                self._save_property(property_name, folder, data, format='numpy')
+            if format == 'memory':
+                return
+            if format != 'numpy':
+                logging.warning(
+                    f'Sparse tensors cannot be saved in {format} format. Using numeric npz storage instead.'
+                )
+            sparse_phase, sparse_potential = data
+            per_mu_data = self._convert_sparse_tensors_to_per_mu_arrays(sparse_phase, sparse_potential)
+            os.makedirs(folder, exist_ok=True)
+            base_name = os.path.join(folder, property_name)
+
+            saved_mus = []
+            for nu_single, mu_data in enumerate(per_mu_data):
+                if mu_data['exists']:
+                    arrays = {}
+                    present_is_plus = []
+                    for tensor_data in mu_data['tensors']:
+                        ip_idx = int(tensor_data['is_plus'])
+                        present_is_plus.append(ip_idx)
+                        arrays[f'ip{ip_idx}_indices'] = np.asarray(tensor_data['indices'])
+                        arrays[f'ip{ip_idx}_phase_values'] = np.asarray(tensor_data['phase_values'])
+                        arrays[f'ip{ip_idx}_potential_values'] = np.asarray(tensor_data['potential_values'])
+                        arrays[f'ip{ip_idx}_dense_shape'] = np.asarray(tensor_data['dense_shape'], dtype=np.int64)
+                    arrays['is_plus'] = np.asarray(present_is_plus, dtype=np.int32)
+                    np.savez(f'{base_name}_mu_{nu_single}.npz', **arrays)
+                    saved_mus.append(nu_single)
+
+            np.save(f'{base_name}_mu_list.npy', np.array(saved_mus, dtype=np.int32))
+            logging.info(f'{base_name} stored as {len(saved_mus)} per-mu archives')
         else:
             # Use parent method for other properties
             super()._save_property(property_name, folder, data, format)
@@ -2170,7 +2093,7 @@ class Phonons(Storable):
         )
 
         worker_fn = functools.partial(_compute_kpoint_projection, **shared)
-        output_dir = self._projection_resume_dir(interpolation.support.digest)
+        output_dir = self._projection_resume_dir()
 
         # Memory handling:
         # - output_dir set: write to disk inside the loop and DROP the

@@ -283,7 +283,7 @@ class SecondOrder(ForceConstant, Storable):
             logging.info("Loading " + folder + "/" + property_name)
             self._nac_short_range_force_constants_cache[key] = loaded
             return loaded
-        except (FileNotFoundError, OSError, KeyError):
+        except (FileNotFoundError, KeyError):
             logging.info(
                 folder
                 + "/"
@@ -503,7 +503,7 @@ class SecondOrder(ForceConstant, Storable):
 
                 atoms = Atoms(unit_symbols, positions=unit_positions, cell=unit_cell, pbc=[1, 1, 1])
 
-                _second_order = np.load(os.path.join(folder, "second.npy"), allow_pickle=True)
+                _second_order = np.load(os.path.join(folder, "second.npy"), allow_pickle=False)
                 second_order = SecondOrder(
                     atoms=atoms,
                     replicated_positions=replicated_atoms.positions,

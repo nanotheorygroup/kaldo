@@ -285,7 +285,7 @@ def test_explicit_nac_control_supports_auto_required_and_off_modes(mgo_second):
     assert automatic.is_nac is True
     assert required.is_nac is True
     assert disabled.is_nac is False
-    assert "/nac_off/" in disabled.get_folder_from_label("")
+    assert disabled.get_folder_from_label("").endswith("/nac_off")
     assert disabled.get_folder_from_label("") != automatic.get_folder_from_label("")
     np.testing.assert_allclose(
         required.frequency,
@@ -572,9 +572,9 @@ def test_conductivity_inherits_nac_off_cache_namespace(tmp_path, monkeypatch):
     cond_off = Conductivity(phonons=ph_off, method="rta", storage="numpy")
     cond_off_np = Conductivity(phonons=ph_off_np, method="rta", storage="memory")
 
-    assert "/nac_off/" not in cond_on.get_folder_from_label("")
-    assert "/nac_off/" in cond_off.get_folder_from_label("")
-    assert "/nac_off/" in cond_off_np.get_folder_from_label("")
+    assert not cond_on.get_folder_from_label("").endswith("/nac_off")
+    assert cond_off.get_folder_from_label("").endswith("/nac_off")
+    assert cond_off_np.get_folder_from_label("").endswith("/nac_off")
     assert cond_off.get_folder_from_label("") != cond_on.get_folder_from_label("")
 
     # Supply uniform finite linewidths so RTA transport runs without IFC3.
