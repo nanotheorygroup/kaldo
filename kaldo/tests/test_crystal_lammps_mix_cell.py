@@ -54,7 +54,7 @@ def test_mixed_supercells_are_loaded(forceconstants):
 def test_sc_conductivity(phonons):
     cond = np.abs(
         np.mean(
-            Conductivity(phonons=phonons, method="sc", max_n_iterations=71, storage="memory")
+            Conductivity(phonons=phonons, method="sc", n_iterations=71, storage="memory")
             .conductivity.sum(axis=0)
             .diagonal()
         )

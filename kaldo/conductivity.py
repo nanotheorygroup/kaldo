@@ -2,6 +2,7 @@
 kaldo
 Anharmonic Lattice Dynamics
 """
+import warnings
 from opt_einsum import contract
 import numpy as np
 from kaldo.phonons import Phonons
@@ -132,6 +133,13 @@ class Conductivity(Storable):
                  finite_length_method: str = 'ms',
                  storage: str = 'formatted',
                  **kwargs):
+        if kwargs:
+            warnings.warn(
+                f"Conductivity ignores unknown keyword arguments {sorted(kwargs)}; "
+                "passing them will raise TypeError in a future release.",
+                FutureWarning,
+                stacklevel=2,
+            )
         self.phonons = phonons
         self.method = method
         self.storage = storage
