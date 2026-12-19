@@ -106,7 +106,7 @@ reviews:
       mode: warning
       threshold: 60
     custom_checks:
-      - name: "No Storage-Path Versioning or Disk-Layout Regressions"
+      - name: "No Storage-Path Versioning"
         mode: "error"
         instructions: |
           Fail if the PR introduces version prefixes (such as `v2_`, `v3_`, `v4_`),
