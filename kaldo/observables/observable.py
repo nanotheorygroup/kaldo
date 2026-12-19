@@ -23,22 +23,25 @@ class Observable:
 
         match format:
             case 'numpy':
-                if not os.path.exists(folder):
-                    os.makedirs(folder)
+                os.makedirs(folder, exist_ok=True)
                 np.save(name + '.npy', loaded_attr)
                 logging.info(name + ' stored')
 
             case 'hdf5':
-                with h5py.File(folder + '.hdf5', 'a') as storage:
-                    if name not in storage:
-                        storage.create_dataset(name, data=loaded_attr, chunks=True, compression='gzip',
+                norm_folder = os.path.normpath(folder)
+                hdf5_file = (FOLDER_NAME if norm_folder == '.' else norm_folder) + '.hdf5'
+                parent_dir = os.path.dirname(hdf5_file)
+                if parent_dir:
+                    os.makedirs(parent_dir, exist_ok=True)
+                with h5py.File(hdf5_file, 'a') as storage:
+                    if property_name not in storage:
+                        storage.create_dataset(property_name, data=loaded_attr, chunks=True, compression='gzip',
                                                compression_opts=9)
-                logging.info(name + ' stored')
+                logging.info(hdf5_file + ':' + property_name + ' stored')
 
             case 'formatted':
                 # loaded_attr = np.nan_to_num(loaded_attr)
-                if not os.path.exists(folder):
-                    os.makedirs(folder)
+                os.makedirs(folder, exist_ok=True)
                 np.savetxt(name + '.dat', loaded_attr, fmt="%.18e", header=str(loaded_attr.shape))
 
             case 'memory':

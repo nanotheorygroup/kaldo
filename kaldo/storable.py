@@ -38,11 +38,12 @@ class Storable:
         name = folder + '/' + property_name
         
         if format == 'numpy':
-            return np.load(name + '.npy', allow_pickle=True)
+            return np.load(name + '.npy', allow_pickle=False)
             
         elif format == 'hdf5':
-            with h5py.File(name.split('/')[0] + '.hdf5', 'r') as storage:
-                loaded = storage[name]
+            hdf5_file, dataset_key = self._get_hdf5_location(property_name, folder)
+            with h5py.File(hdf5_file, 'r') as storage:
+                loaded = storage[dataset_key]
                 return loaded[()]
                 
         elif format == 'formatted':
@@ -115,20 +116,22 @@ class Storable:
         name = folder + '/' + property_name
         
         if format == 'numpy':
-            if not os.path.exists(folder):
-                os.makedirs(folder)
+            os.makedirs(folder, exist_ok=True)
             np.save(name + '.npy', data)
             logging.info(name + ' stored')
             
         elif format == 'hdf5':
-            with h5py.File(name.split('/')[0] + '.hdf5', 'a') as storage:
-                if not name in storage:
-                    storage.create_dataset(name, data=data, chunks=True, compression='gzip', compression_opts=9)
-            logging.info(name + ' stored')
+            hdf5_file, dataset_key = self._get_hdf5_location(property_name, folder)
+            parent_dir = os.path.dirname(hdf5_file)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            with h5py.File(hdf5_file, 'a') as storage:
+                if dataset_key not in storage:
+                    storage.create_dataset(dataset_key, data=data, chunks=True, compression='gzip', compression_opts=9)
+            logging.info(hdf5_file + ':' + dataset_key + ' stored')
             
         elif format == 'formatted':
-            if not os.path.exists(folder):
-                os.makedirs(folder)
+            os.makedirs(folder, exist_ok=True)
             self._save_formatted_property(property_name, name, data)
             
         elif format == 'memory':
@@ -196,8 +199,30 @@ class Storable:
         
         return base_folder
     
+    def _get_hdf5_location(self, property_name, folder):
+        """Resolve ``(hdf5_filename, dataset_key)`` from the configured base folder."""
+        norm_folder = os.path.normpath(folder)
+        base_attr = getattr(self, 'folder', None)
+        base_folder = os.path.normpath(base_attr) if base_attr else None
+        if base_folder == '.':
+            hdf5_file = FOLDER_NAME + '.hdf5'
+            rel = os.path.relpath(norm_folder, '.')
+            dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
+            return hdf5_file, dataset_key
+        if base_folder and base_folder != os.sep and (
+            norm_folder == base_folder
+            or norm_folder.startswith(base_folder + os.sep)
+        ):
+            hdf5_file = base_folder + '.hdf5'
+            rel = os.path.relpath(norm_folder, base_folder)
+            dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
+            return hdf5_file, dataset_key
+        if norm_folder == '.':
+            return FOLDER_NAME + '.hdf5', property_name
+        return norm_folder + '.hdf5', property_name
+
     def _add_grid_components(self, base_folder):
-        """Add reciprocal-grid, NAC-model, and IFC-model cache components."""
+        """Add reciprocal-grid and non-default physical model path components."""
         # Check if this is a multi-kpoint system
         if hasattr(self, 'kpts') and np.prod(self.kpts) > 1:
             kpts = self.kpts
@@ -206,25 +231,15 @@ class Storable:
         elif hasattr(self, 'q_point'):
             q_point = self.q_point
             base_folder += '/single_q/' + str(q_point[0]) + '_' + str(q_point[1]) + '_' + str(q_point[2])
-        # An explicit NAC-off calculation is a distinct harmonic model. Keep
-        # it out of the automatic/NAC-on namespace so a diagnostic comparison
-        # cannot silently reuse polar frequencies, velocities, or flux data.
-        # Resolve both NAC-off state and IFC cache identity through the owning
-        # Phonons instance so Conductivity and other wrappers share the same
-        # cache namespace as their underlying phonons.
+        # Resolve non-default physical model flags through the owning Phonons
+        # instance so Conductivity and other wrappers share one clean hierarchy.
         cache_owner = getattr(self, "phonons", None)
         if cache_owner is None:
             cache_owner = self
         if getattr(cache_owner, "_nac_requested", None) is False:
             base_folder += "/nac_off"
-        # IFC interpolation changes every downstream harmonic and anharmonic
-        # observable. Always use a versioned, support-specific namespace so
-        # pre-refactor periodic caches cannot be read as Wigner--Seitz data.
-        # Conductivity and other wrappers may have copied the key before a
-        # lazy IFC3 object was loaded. Resolve it from their Phonons owner at
-        # path-construction time so literal third-order support is included.
-        if hasattr(cache_owner, "ifc_cache_key"):
-            base_folder += "/ifc_" + str(cache_owner.ifc_cache_key)
+        if getattr(cache_owner, "ifc_interpolation", "auto") == "periodic":
+            base_folder += "/periodic"
         return base_folder
     
     def _get_folder_path_components(self, label):
@@ -274,7 +289,7 @@ def lazy_property(label: str = '', format: Optional[str] = None) -> Callable[[Ca
                 try:
                     loaded_attr = self._load_property(property_name, folder, format=storage_format)
                     logging.info('Loading ' + folder + '/' + str(property_name))
-                except (FileNotFoundError, OSError, KeyError):
+                except (FileNotFoundError, KeyError):
                     logging.info(folder + '/' + str(property_name) + ' not found in ' + storage_format + ' format, calculating ' + str(fn.__name__))
                     loaded_attr = fn(self)
                     self._save_property(property_name, folder, loaded_attr, format=storage_format)
@@ -370,7 +385,7 @@ def is_calculated(property_name, instance, label='', format='formatted'):
             loaded_attr = instance._load_property(property_name, folder, format=format)
             setattr(instance, attr, loaded_attr)
             return loaded_attr is not None
-        except (FileNotFoundError, OSError, KeyError):
+        except (FileNotFoundError, KeyError):
             return False
     
     return False

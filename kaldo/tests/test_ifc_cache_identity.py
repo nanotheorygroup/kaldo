@@ -51,72 +51,63 @@ def _phonons(forceconstants, tmp_path, **kwargs):
     )
 
 
-def test_lazy_ifc3_supercells_have_distinct_cache_namespaces(tmp_path):
-    """A lazy IFC3 object must not hide its declared translation topology."""
-    first = _phonons(_forceconstants(third_supercell=(2, 1, 1)), tmp_path / "first")
-    second = _phonons(_forceconstants(third_supercell=(1, 2, 1)), tmp_path / "second")
-
-    assert first.forceconstants._third is None
-    assert second.forceconstants._third is None
-    assert first.ifc_cache_key != second.ifc_cache_key
-    assert first._add_grid_components("") != second._add_grid_components("")
-
-
-def test_loaded_ifc3_supports_have_distinct_cache_namespaces(tmp_path):
-    """Literal IFC3 supports remain part of the persistent cache identity."""
-    grid = SupercellGrid(np.diag([2, 1, 1]))
-    compact = TranslationSupport.periodic(grid)
-    literal = TranslationSupport([[0, 0, 0], [2, 0, 0]], grid, provenance="file")
-    first = _phonons(
-        _forceconstants(third_supercell=(2, 1, 1), third_support=compact),
-        tmp_path / "compact",
+def test_clean_physical_paths_and_no_ifc_cache_key(tmp_path):
+    """Storable paths use only clean physical parameters with no version prefixes or hashes."""
+    fc_default = _forceconstants(third_supercell=(2, 1, 1))
+    ph_default = Phonons(
+        forceconstants=fc_default,
+        kpts=(1, 1, 1),
+        temperature=300,
+        storage="memory",
+        folder=str(tmp_path / "run"),
     )
-    second = _phonons(
-        _forceconstants(third_supercell=(2, 1, 1), third_support=literal),
-        tmp_path / "literal",
+    ph_periodic = Phonons(
+        forceconstants=fc_default,
+        kpts=(1, 1, 1),
+        temperature=300,
+        storage="memory",
+        folder=str(tmp_path / "run"),
+        ifc_interpolation="periodic",
     )
-
-    assert first.ifc_cache_key != second.ifc_cache_key
-    assert first._add_grid_components("") != second._add_grid_components("")
-
-
-def test_loaded_ifc3_native_gauges_have_distinct_cache_namespaces(tmp_path):
-    """The d3q periodic route must not reuse a WS-compiled IFC3 cache."""
-    grid = SupercellGrid(np.diag([2, 1, 1]))
-    support = TranslationSupport.periodic(grid)
-    wigner = _phonons(
-        _forceconstants(third_support=support),
-        tmp_path / "wigner",
+    ph_nac_on = Phonons(
+        forceconstants=_polar_forceconstants(),
+        kpts=(2, 2, 2),
+        temperature=300,
+        storage="memory",
+        folder=str(tmp_path / "polar"),
     )
-    periodic = _phonons(
-        _forceconstants(third_support=support, third_hint="periodic"),
-        tmp_path / "periodic",
+    ph_nac_off = Phonons(
+        forceconstants=_polar_forceconstants(),
+        kpts=(2, 2, 2),
+        temperature=300,
+        storage="memory",
+        folder=str(tmp_path / "polar"),
+        is_nac=False,
     )
 
-    assert wigner.ifc_cache_key != periodic.ifc_cache_key
+    assert not hasattr(ph_default, "ifc_cache_key")
+    assert ph_default.get_folder_from_label("") == str(tmp_path / "run")
+    assert ph_periodic.get_folder_from_label("") == str(tmp_path / "run") + "/periodic"
+    assert ph_nac_on.get_folder_from_label("") == str(tmp_path / "polar") + "/2_2_2"
+    assert ph_nac_off.get_folder_from_label("") == str(tmp_path / "polar") + "/2_2_2/nac_off"
+    for path in (
+        ph_default.get_folder_from_label("<temperature>/<statistics>"),
+        ph_periodic.get_folder_from_label("<temperature>/<statistics>"),
+        ph_nac_on.get_folder_from_label("<temperature>/<statistics>"),
+        ph_nac_off.get_folder_from_label("<temperature>/<statistics>"),
+    ):
+        assert "/ifc_" not in path
+        assert "v4_" not in path
+        assert "v2_" not in path
 
 
-def test_source_aware_auto_does_not_share_explicit_periodic_ifc3_cache(tmp_path):
-    """Equal harmonic routes can still request different IFC3 interpolation."""
+def test_storage_path_is_stable_across_lazy_ifc3_loading(tmp_path):
+    """Loading forceconstants._third mid-session must not mutate harmonic or anharmonic paths."""
     forceconstants = _forceconstants(third_supercell=(2, 1, 1))
-    forceconstants.second.ifc_interpolation_hint = "periodic"
-    automatic = _phonons(forceconstants, tmp_path / "auto")
-    explicit = _phonons(
-        forceconstants,
-        tmp_path / "explicit",
-        _ifc_interpolation="periodic",
-    )
+    phonons = _phonons(forceconstants, tmp_path / "stable")
+    before_harmonic = phonons.get_folder_from_label("")
+    before_temp = phonons.get_folder_from_label("<temperature>/<statistics>")
 
-    assert automatic.ifc_interpolation_resolved == "periodic"
-    assert explicit.ifc_interpolation_resolved == "periodic"
-    assert automatic.ifc_cache_key != explicit.ifc_cache_key
-
-
-def test_cache_identity_refreshes_when_lazy_ifc3_support_is_loaded(tmp_path):
-    """Loading literal IFC3 support invalidates the earlier lazy namespace."""
-    forceconstants = _forceconstants(third_supercell=(2, 1, 1))
-    phonons = _phonons(forceconstants, tmp_path)
-    lazy_key = phonons.ifc_cache_key
     grid = SupercellGrid(np.diag([2, 1, 1]))
     forceconstants._third = SimpleNamespace(
         translation_support=TranslationSupport(
@@ -124,31 +115,8 @@ def test_cache_identity_refreshes_when_lazy_ifc3_support_is_loaded(tmp_path):
         )
     )
 
-    assert phonons.ifc_cache_key != lazy_key
-    assert phonons.ifc_cache_key in phonons._add_grid_components("")
-
-
-def test_periodic_ifc3_lazy_load_adds_exact_support_identity(tmp_path):
-    """Even compact support order is part of persistent numerical identity."""
-    forceconstants = _forceconstants(third_supercell=(2, 2, 1))
-    phonons = _phonons(forceconstants, tmp_path)
-    lazy_key = phonons.ifc_cache_key
-    forceconstants._third = SimpleNamespace(
-        translation_support=TranslationSupport.periodic(
-            SupercellGrid(np.diag([2, 2, 1]), order="C")
-        )
-    )
-
-    assert phonons.ifc_cache_key != lazy_key
-
-    other_forceconstants = _forceconstants(third_supercell=(2, 2, 1))
-    other_forceconstants._third = SimpleNamespace(
-        translation_support=TranslationSupport.periodic(
-            SupercellGrid(np.diag([2, 2, 1]), order="F")
-        )
-    )
-    other = _phonons(other_forceconstants, tmp_path / "other")
-    assert other.ifc_cache_key != phonons.ifc_cache_key
+    assert phonons.get_folder_from_label("") == before_harmonic
+    assert phonons.get_folder_from_label("<temperature>/<statistics>") == before_temp
 
 
 def test_is_unfolding_maps_to_wigner_seitz_plan(tmp_path):
@@ -328,50 +296,6 @@ def test_periodic_is_rejected_with_active_nac(tmp_path):
     )
     assert nac_off.is_nac is False
     assert nac_off.ifc_interpolation == "periodic"
-
-
-def test_full_3d_cache_key_keeps_exact_historical_format(tmp_path):
-    phonons = _phonons(_forceconstants(), tmp_path)
-    expected = (
-        "v4_req-auto_harm-wigner-seitz_third-source_"
-        + phonons._second_support_digest[:16]
-        + "_"
-        + phonons._third_topology_digest[:16]
-    )
-    assert phonons.ifc_cache_key == expected
-
-
-def test_partial_pbc_cache_key_tracks_live_pbc_and_modes(tmp_path):
-    """Partial periodicity appends the live pbc masks and effective modes."""
-    forceconstants = _forceconstants(pbc=(True, True, False))
-    phonons = _phonons(forceconstants, tmp_path)
-    assert phonons.ifc_cache_key.endswith("_pbc-110-110_live-periodic-lazy")
-
-    forceconstants.atoms.pbc = (True, True, True)
-    fresh_3d = _phonons(_forceconstants(pbc=(True, True, True)), tmp_path / "fresh")
-    assert phonons.ifc_cache_key == fresh_3d.ifc_cache_key
-    assert "_pbc-" not in phonons.ifc_cache_key
-
-    forceconstants.atoms.pbc = (True, False, False)
-    assert phonons.ifc_cache_key.endswith("_pbc-100-100_live-periodic-lazy")
-
-    # A loaded IFC3 stub without atoms shares the harmonic boundary conditions.
-    forceconstants._third = SimpleNamespace(
-        translation_support=TranslationSupport.periodic(
-            SupercellGrid(np.diag([2, 1, 1]))
-        )
-    )
-    assert phonons.ifc_cache_key.endswith("_pbc-100-100_live-periodic-periodic")
-
-    # Literal IFC3 translations stay literal on a partially periodic system.
-    forceconstants._third = SimpleNamespace(
-        translation_support=TranslationSupport(
-            [[0, 0, 0], [2, 0, 0]],
-            SupercellGrid(np.diag([2, 1, 1])),
-            provenance="file",
-        )
-    )
-    assert phonons.ifc_cache_key.endswith("_pbc-100-100_live-periodic-file")
 
 
 def test_phonons_rejects_stored_nac_and_ws_caches_on_partial_pbc(tmp_path):

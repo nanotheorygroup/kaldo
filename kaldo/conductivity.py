@@ -155,7 +155,6 @@ class Conductivity(Storable):
         self.is_classic = self.phonons.is_classic
         self.third_bandwidth = self.phonons.third_bandwidth
         self.include_isotopes = self.phonons.include_isotopes
-        self.ifc_cache_key = self.phonons.ifc_cache_key
 
         # initalize QHGK method
         self.diffusivity_bandwidth = diffusivity_bandwidth
@@ -502,53 +501,50 @@ class Conductivity(Storable):
         return lambd
 
     def calculate_lambda_tensor(self, alpha, scattering_inverse):
-        # TODO: replace with same caching strategy as rest of code
-        n_k_points = self.n_k_points
-        third_bandwidth = self.phonons.third_bandwidth
-        if self.phonons.is_classic:
-            stat_label = 'c'
-        else:
-            stat_label = 'q'
-        str_to_add = str(n_k_points) + '_' + str(alpha) + '_' + str(int(self.phonons.temperature)) + '_' + stat_label
-        lamdb_filename = 'lamdb_' + '_' + str_to_add
-        psi_filename = 'psi_' + str_to_add
-        psi_inv_filename = 'psi_inv_' + str_to_add
-        if third_bandwidth is not None:
-            lamdb_filename = lamdb_filename + '_' + str(third_bandwidth)
-            psi_filename = psi_filename + '_' + str(third_bandwidth)
-            psi_inv_filename = psi_inv_filename + '_' + str(third_bandwidth)
+        label = (
+            '<temperature>/<statistics>/<third_bandwidth>/'
+            '<broadening_shape>/<broadening_kernel>/<is_balanced>/<include_isotopes>'
+        )
+        storage_format = 'hdf5' if self.storage == 'hdf5' else 'numpy'
+        lambd_name = f'lambd_{alpha}'
+        psi_name = f'psi_{alpha}'
+        psi_inv_name = f'psi_inv_{alpha}'
 
-        lamdb_filename = lamdb_filename + '.npy'
-        psi_filename = psi_filename + '.npy'
-        psi_inv_filename = psi_inv_filename + '.npy'
+        if self.storage != 'memory':
+            folder = self.get_folder_from_label(label)
+            try:
+                self._lambd = self._load_property(lambd_name, folder, format=storage_format)
+                self._psi = self._load_property(psi_name, folder, format=storage_format)
+                self._psi_inv = self._load_property(psi_inv_name, folder, format=storage_format)
+                return
+            except (FileNotFoundError, KeyError) as err:
+                logging.info(err)
 
-        try:
-            self._lambd = np.load(lamdb_filename, allow_pickle=True)
-            self._psi = np.load(psi_filename, allow_pickle=True)
-            self._psi_inv = np.load(psi_inv_filename, allow_pickle=True)
-        except FileNotFoundError as err:
-            logging.info(err)
-            n_phonons = self.n_phonons
-            physical_mode = self.phonons.physical_mode.reshape(n_phonons)
-            velocity = self.phonons.velocity.real.reshape((n_phonons, 3))[physical_mode, :]
-            heat_capacity = self.phonons.heat_capacity.flatten()[physical_mode]
-            sqr_heat_capacity = heat_capacity ** 0.5
+        n_phonons = self.n_phonons
+        physical_mode = self.phonons.physical_mode.reshape(n_phonons)
+        velocity = self.phonons.velocity.real.reshape((n_phonons, 3))[physical_mode, :]
+        heat_capacity = self.phonons.heat_capacity.flatten()[physical_mode]
+        sqr_heat_capacity = heat_capacity ** 0.5
 
-            v_new = velocity[:, alpha]
-            lambd_tensor = contract('m,m,mn,n->mn', sqr_heat_capacity,
-                                    v_new,
-                                    scattering_inverse,
-                                    1 / sqr_heat_capacity)
+        v_new = velocity[:, alpha]
+        lambd_tensor = contract(
+            'm,m,mn,n->mn',
+            sqr_heat_capacity,
+            v_new,
+            scattering_inverse,
+            1 / sqr_heat_capacity,
+        )
 
-            # evals and evect equations
-            # lambd_tensor = psi.dot(np.diag(lambd)).dot(psi_inv)
-            # lambd_tensor.dot(psi) = psi.dot(np.diag(lambd))
+        # evals and evect equations:
+        # lambd_tensor = psi.dot(np.diag(lambd)).dot(psi_inv)
+        # lambd_tensor.dot(psi) = psi.dot(np.diag(lambd))
+        self._lambd, self._psi = np.linalg.eig(lambd_tensor)
+        self._psi_inv = np.linalg.inv(self._psi)
 
-            self._lambd, self._psi = np.linalg.eig(lambd_tensor)
-            self._psi_inv = np.linalg.inv(self._psi)
-            np.save(lamdb_filename, self._lambd)
-            np.save(psi_filename, self._psi)
-            np.save(psi_inv_filename, self._psi_inv)
+        if self.storage != 'memory':
+            self._save_property(lambd_name, folder, self._lambd, format=storage_format)
+            self._save_property(psi_name, folder, self._psi, format=storage_format)
+            self._save_property(psi_inv_name, folder, self._psi_inv, format=storage_format)
 
     def calculate_conductivity_full(self, is_using_gamma_tensor_evects=False):
         """
