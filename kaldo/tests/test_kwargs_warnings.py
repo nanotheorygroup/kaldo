@@ -52,19 +52,39 @@ def test_conductivity_n_iterations_sets_cap_without_warning(si_phonons):
 
 
 def test_observable_and_subclasses_warn_on_unknown_arguments(si_phonons):
-    with pytest.warns(FutureWarning, match="bogus_kwarg"):
+    import os
+    from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp
+
+    this_file = os.path.abspath(__file__)
+
+    with pytest.warns(FutureWarning, match="bogus_kwarg") as direct_kw:
         Observable(folder="data", bogus_kwarg=123)
+    assert os.path.abspath(direct_kw[0].filename) == this_file
 
-    with pytest.warns(FutureWarning, match="positional arguments"):
-        Observable("data", "unexpected_extra")
+    with pytest.warns(FutureWarning, match="1 positional argument") as direct_pos:
+        Observable("data", "secret_positional_value")
+    assert "secret_positional_value" not in str(direct_pos[0].message)
+    assert os.path.abspath(direct_pos[0].filename) == this_file
 
-    with pytest.warns(FutureWarning, match="typo_opt"):
+    with pytest.warns(FutureWarning, match="typo_opt") as sub_rec:
         HarmonicWithQ(
             np.array([0.0, 0.0, 0.0]),
             si_phonons.forceconstants.second,
             storage="memory",
             typo_opt=True,
         )
+    assert os.path.abspath(sub_rec[0].filename) == this_file
+
+    with pytest.warns(FutureWarning, match="deep_typo") as deep_rec:
+        HarmonicWithQTemp(
+            300.0,
+            False,
+            np.array([0.0, 0.0, 0.0]),
+            si_phonons.forceconstants.second,
+            storage="memory",
+            deep_typo=True,
+        )
+    assert os.path.abspath(deep_rec[0].filename) == this_file
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)

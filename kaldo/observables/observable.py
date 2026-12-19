@@ -1,10 +1,30 @@
 import numpy as np
 import os
+import sys
 import warnings
 import h5py
 from kaldo.storable import FOLDER_NAME
 from kaldo.helpers.logger import get_logger
 logging = get_logger()
+
+_OBSERVABLES_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _constructor_caller_stacklevel() -> int:
+    """Return the ``warnings.warn`` stacklevel of the first caller outside observable ``__init__``."""
+    frame = sys._getframe(1)
+    level = 1
+    while frame is not None:
+        filename = os.path.abspath(frame.f_code.co_filename)
+        in_observable_init = (
+            frame.f_code.co_name == "__init__"
+            and os.path.dirname(filename) == _OBSERVABLES_DIR
+        )
+        if not in_observable_init:
+            return level
+        frame = frame.f_back
+        level += 1
+    return 2
 
 
 class Observable:
@@ -12,14 +32,15 @@ class Observable:
         if args or kwargs:
             unknown = []
             if args:
-                unknown.append(f"positional arguments {args!r}")
+                noun = "argument" if len(args) == 1 else "arguments"
+                unknown.append(f"{len(args)} positional {noun}")
             if kwargs:
                 unknown.append(f"keyword arguments {sorted(kwargs)}")
             warnings.warn(
                 f"{type(self).__name__} ignores unknown {' and '.join(unknown)}; "
                 "passing them will raise TypeError in a future release.",
                 FutureWarning,
-                stacklevel=2,
+                stacklevel=_constructor_caller_stacklevel(),
             )
         self.folder = folder
 
