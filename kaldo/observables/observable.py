@@ -1,5 +1,6 @@
 import numpy as np
 import os
+import warnings
 import h5py
 from kaldo.storable import FOLDER_NAME
 from kaldo.helpers.logger import get_logger
@@ -7,7 +8,19 @@ logging = get_logger()
 
 
 class Observable:
-    def __init__(self, folder: str = FOLDER_NAME, *kargs, **kwargs):
+    def __init__(self, folder: str = FOLDER_NAME, *args, **kwargs):
+        if args or kwargs:
+            unknown = []
+            if args:
+                unknown.append(f"positional arguments {args!r}")
+            if kwargs:
+                unknown.append(f"keyword arguments {sorted(kwargs)}")
+            warnings.warn(
+                f"{type(self).__name__} ignores unknown {' and '.join(unknown)}; "
+                "passing them will raise TypeError in a future release.",
+                FutureWarning,
+                stacklevel=2,
+            )
         self.folder = folder
 
     @classmethod
