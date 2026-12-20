@@ -10,6 +10,95 @@ LAZY_PREFIX = '_lazy__'
 FOLDER_NAME = 'data'
 
 
+def frequency_filter_components(owner):
+    """Return clean path segments for non-default ``min_frequency`` / ``max_frequency`` bounds."""
+    parts = []
+    if hasattr(owner, "min_frequency"):
+        min_freq = owner.min_frequency
+        if min_freq is None:
+            parts.append("fmin_none")
+        elif float(min_freq) != 0.0:
+            parts.append("fmin_" + repr(float(min_freq)))
+    if hasattr(owner, "max_frequency") and owner.max_frequency is not None:
+        parts.append("fmax_" + repr(float(owner.max_frequency)))
+    return parts
+
+
+def pbc_components(owner):
+    """Return a clean path segment when periodic boundary conditions are non-default (not all True)."""
+    second = getattr(getattr(owner, "forceconstants", None), "second", None)
+    if second is None:
+        second = getattr(owner, "second", None)
+    atoms = getattr(second, "atoms", None)
+    if atoms is None:
+        atoms = getattr(owner, "atoms", None)
+    pbc = getattr(atoms, "pbc", None)
+    if pbc is None:
+        return []
+    pbc_flags = tuple(bool(p) for p in pbc)
+    if len(pbc_flags) == 3 and not all(pbc_flags):
+        return ["pbc_" + "".join("1" if p else "0" for p in pbc_flags)]
+    return []
+
+
+def _hdf5_file_for_base(base_path):
+    """Return a bijective ``.hdf5`` file path corresponding to ``base_path``.
+
+    Relative or absolute directory names map to ``<base_path>.hdf5``.
+    Dot and parent references (``.``, ``..``, ``../..``) resolve to their
+    canonical absolute directory path plus ``.hdf5`` so distinct folders never
+    collide. Filesystem roots (such as ``/`` or ``C:\\``) have no sibling path
+    and raise :class:`ValueError`.
+    """
+    norm_base = os.path.normpath(base_path)
+    if os.path.basename(norm_base) in ('', '.', '..'):
+        abs_base = os.path.abspath(norm_base)
+        if os.path.dirname(abs_base) == abs_base:
+            raise ValueError(
+                f"Cannot resolve an HDF5 file path for filesystem root folder {base_path!r}; "
+                "specify a subdirectory."
+            )
+        return abs_base + '.hdf5'
+    return norm_base + '.hdf5'
+
+
+def resolve_hdf5_location(property_name, folder, base_folder=None):
+    """Resolve ``(hdf5_filename, dataset_key)`` from a target and optional base folder."""
+    raw_folder = str(folder)
+    norm_folder = os.path.normpath(raw_folder)
+    if base_folder:
+        raw_base = str(base_folder)
+        norm_base = os.path.normpath(raw_base)
+        contained = False
+        if norm_base == '.':
+            # Treat paths anchored at base_folder (including equivalent CWD
+            # spellings like '.' or 'kaldo/..') as belonging to this base folder,
+            # while keeping unrelated relative destinations like 'other/2_2_2'
+            # in their own HDF5 file.
+            raw_base_stripped = raw_base.rstrip('/' + os.sep) or '.'
+            contained = (
+                norm_folder == '.'
+                or raw_folder == raw_base_stripped
+                or raw_folder.startswith(raw_base_stripped + '/')
+                or raw_folder.startswith(raw_base_stripped + os.sep)
+                or raw_folder.startswith('./')
+                or raw_folder.startswith('.' + os.sep)
+            )
+        else:
+            try:
+                abs_base = os.path.abspath(norm_base)
+                abs_folder = os.path.abspath(norm_folder)
+                contained = os.path.commonpath([abs_base, abs_folder]) == abs_base
+            except ValueError:
+                contained = False
+        if contained:
+            hdf5_file = _hdf5_file_for_base(norm_base)
+            rel = os.path.relpath(os.path.abspath(norm_folder), os.path.abspath(norm_base))
+            dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
+            return hdf5_file, dataset_key
+    return _hdf5_file_for_base(norm_folder), property_name
+
+
 class Storable:
     """
     Mixin class that provides storage functionality to classes using lazy_property.
@@ -38,11 +127,12 @@ class Storable:
         name = folder + '/' + property_name
         
         if format == 'numpy':
-            return np.load(name + '.npy', allow_pickle=True)
+            return np.load(name + '.npy', allow_pickle=False)
             
         elif format == 'hdf5':
-            with h5py.File(name.split('/')[0] + '.hdf5', 'r') as storage:
-                loaded = storage[name]
+            hdf5_file, dataset_key = self._get_hdf5_location(property_name, folder)
+            with h5py.File(hdf5_file, 'r') as storage:
+                loaded = storage[dataset_key]
                 return loaded[()]
                 
         elif format == 'formatted':
@@ -115,20 +205,22 @@ class Storable:
         name = folder + '/' + property_name
         
         if format == 'numpy':
-            if not os.path.exists(folder):
-                os.makedirs(folder)
+            os.makedirs(folder, exist_ok=True)
             np.save(name + '.npy', data)
             logging.info(name + ' stored')
             
         elif format == 'hdf5':
-            with h5py.File(name.split('/')[0] + '.hdf5', 'a') as storage:
-                if not name in storage:
-                    storage.create_dataset(name, data=data, chunks=True, compression='gzip', compression_opts=9)
-            logging.info(name + ' stored')
+            hdf5_file, dataset_key = self._get_hdf5_location(property_name, folder)
+            parent_dir = os.path.dirname(hdf5_file)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            with h5py.File(hdf5_file, 'a') as storage:
+                if dataset_key not in storage:
+                    storage.create_dataset(dataset_key, data=data, chunks=True, compression='gzip', compression_opts=9)
+            logging.info(hdf5_file + ':' + dataset_key + ' stored')
             
         elif format == 'formatted':
-            if not os.path.exists(folder):
-                os.makedirs(folder)
+            os.makedirs(folder, exist_ok=True)
             self._save_formatted_property(property_name, name, data)
             
         elif format == 'memory':
@@ -196,8 +288,12 @@ class Storable:
         
         return base_folder
     
+    def _get_hdf5_location(self, property_name, folder):
+        """Resolve ``(hdf5_filename, dataset_key)`` from the configured base folder."""
+        return resolve_hdf5_location(property_name, folder, getattr(self, 'folder', None))
+
     def _add_grid_components(self, base_folder):
-        """Add reciprocal-grid, NAC-model, and IFC-model cache components."""
+        """Add reciprocal-grid and non-default physical model path components."""
         # Check if this is a multi-kpoint system
         if hasattr(self, 'kpts') and np.prod(self.kpts) > 1:
             kpts = self.kpts
@@ -206,25 +302,24 @@ class Storable:
         elif hasattr(self, 'q_point'):
             q_point = self.q_point
             base_folder += '/single_q/' + str(q_point[0]) + '_' + str(q_point[1]) + '_' + str(q_point[2])
-        # An explicit NAC-off calculation is a distinct harmonic model. Keep
-        # it out of the automatic/NAC-on namespace so a diagnostic comparison
-        # cannot silently reuse polar frequencies, velocities, or flux data.
-        # Resolve both NAC-off state and IFC cache identity through the owning
-        # Phonons instance so Conductivity and other wrappers share the same
-        # cache namespace as their underlying phonons.
+        # Resolve non-default physical model flags through the owning Phonons
+        # instance so Conductivity and other wrappers share one clean hierarchy.
         cache_owner = getattr(self, "phonons", None)
         if cache_owner is None:
             cache_owner = self
+        if getattr(cache_owner, "_grid_type", "C") != "C":
+            base_folder += "/grid_" + str(cache_owner._grid_type)
         if getattr(cache_owner, "_nac_requested", None) is False:
             base_folder += "/nac_off"
-        # IFC interpolation changes every downstream harmonic and anharmonic
-        # observable. Always use a versioned, support-specific namespace so
-        # pre-refactor periodic caches cannot be read as Wigner--Seitz data.
-        # Conductivity and other wrappers may have copied the key before a
-        # lazy IFC3 object was loaded. Resolve it from their Phonons owner at
-        # path-construction time so literal third-order support is included.
-        if hasattr(cache_owner, "ifc_cache_key"):
-            base_folder += "/ifc_" + str(cache_owner.ifc_cache_key)
+        for pbc_part in pbc_components(cache_owner):
+            base_folder += "/" + pbc_part
+        ifc_interp = getattr(cache_owner, "ifc_interpolation", "auto")
+        if ifc_interp == "periodic":
+            base_folder += "/periodic"
+        elif ifc_interp == "wigner-seitz":
+            base_folder += "/wigner_seitz"
+        for freq_part in frequency_filter_components(cache_owner):
+            base_folder += "/" + freq_part
         return base_folder
     
     def _get_folder_path_components(self, label):
@@ -274,7 +369,7 @@ def lazy_property(label: str = '', format: Optional[str] = None) -> Callable[[Ca
                 try:
                     loaded_attr = self._load_property(property_name, folder, format=storage_format)
                     logging.info('Loading ' + folder + '/' + str(property_name))
-                except (FileNotFoundError, OSError, KeyError):
+                except (FileNotFoundError, KeyError):
                     logging.info(folder + '/' + str(property_name) + ' not found in ' + storage_format + ' format, calculating ' + str(fn.__name__))
                     loaded_attr = fn(self)
                     self._save_property(property_name, folder, loaded_attr, format=storage_format)
@@ -370,7 +465,7 @@ def is_calculated(property_name, instance, label='', format='formatted'):
             loaded_attr = instance._load_property(property_name, folder, format=format)
             setattr(instance, attr, loaded_attr)
             return loaded_attr is not None
-        except (FileNotFoundError, OSError, KeyError):
+        except (FileNotFoundError, KeyError):
             return False
     
     return False
