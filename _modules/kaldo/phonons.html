@@ -1681,36 +1681,33 @@
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">use_q_symmetry</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">&quot;&quot;&quot;Whether symmetry replication is active for the anharmonic projection.</span>
-
-<span class="sd">        The reduction is not yet validated when the IFC3 translation support</span>
-<span class="sd">        leaves the |det(M)| periodic classes, so the flag downgrades to the</span>
-<span class="sd">        full q-point grid as soon as that support is known. Resolving it here</span>
-<span class="sd">        keeps stored-artifact labels consistent with what is computed.</span>
-<span class="sd">        &quot;&quot;&quot;</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span><span class="p">:</span>
-            <span class="n">third</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="p">,</span> <span class="s2">&quot;_third&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">third</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">third</span><span class="p">,</span> <span class="s2">&quot;value&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="c1"># Nothing to assess yet; anharmonic labels resolve the IFC3</span>
-                <span class="c1"># object before reading this flag.</span>
-                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span>
-            <span class="n">interpolation</span> <span class="o">=</span> <span class="n">third</span><span class="o">.</span><span class="n">get_interpolation</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">size</span> <span class="o">!=</span> <span class="n">third</span><span class="o">.</span><span class="n">n_replicas</span><span class="p">:</span>
-                <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-                    <span class="s2">&quot;use_q_symmetry is not yet validated for an IFC3 &quot;</span>
-                    <span class="s2">&quot;translation support expanded beyond the physical &quot;</span>
-                    <span class="s2">&quot;supercell classes (</span><span class="si">%d</span><span class="s2"> translations, </span><span class="si">%d</span><span class="s2"> classes): &quot;</span>
-                    <span class="s2">&quot;falling back to the full q-point grid for the &quot;</span>
-                    <span class="s2">&quot;anharmonic projection.&quot;</span><span class="p">,</span>
-                    <span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
-                    <span class="n">third</span><span class="o">.</span><span class="n">n_replicas</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span> <span class="o">=</span> <span class="kc">False</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Whether symmetry replication is active for the anharmonic projection.&quot;&quot;&quot;</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span>
 
     <span class="nd">@use_q_symmetry</span><span class="o">.</span><span class="n">setter</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">use_q_symmetry</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_use_q_symmetry</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Validate ``use_q_symmetry`` against loaded IFC3 support, downgrading if unsupported.&quot;&quot;&quot;</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">third</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="p">,</span> <span class="s2">&quot;_third&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">third</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">third</span><span class="p">,</span> <span class="s2">&quot;value&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span>
+        <span class="n">interpolation</span> <span class="o">=</span> <span class="n">third</span><span class="o">.</span><span class="n">get_interpolation</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">size</span> <span class="o">!=</span> <span class="n">third</span><span class="o">.</span><span class="n">n_replicas</span><span class="p">:</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                <span class="s2">&quot;use_q_symmetry is not yet validated for an IFC3 &quot;</span>
+                <span class="s2">&quot;translation support expanded beyond the physical &quot;</span>
+                <span class="s2">&quot;supercell classes (</span><span class="si">%d</span><span class="s2"> translations, </span><span class="si">%d</span><span class="s2"> classes): &quot;</span>
+                <span class="s2">&quot;falling back to the full q-point grid for the &quot;</span>
+                <span class="s2">&quot;anharmonic projection.&quot;</span><span class="p">,</span>
+                <span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
+                <span class="n">third</span><span class="o">.</span><span class="n">n_replicas</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_has_fixed_third_bandwidth</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Return whether an explicit fixed third_bandwidth overrides adaptive sigma.&quot;&quot;&quot;</span>
@@ -1792,8 +1789,8 @@
             <span class="c1"># lets the supported-topology downgrade settle before the storage</span>
             <span class="c1"># path is fixed.</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">third</span>
-        <span class="k">if</span> <span class="s1">&#39;&lt;use_q_symmetry&gt;&#39;</span> <span class="ow">in</span> <span class="n">label</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">use_q_symmetry</span><span class="p">:</span>
-            <span class="n">components</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s1">&#39;qsym&#39;</span><span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve_use_q_symmetry</span><span class="p">():</span>
+                <span class="n">components</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s1">&#39;qsym&#39;</span><span class="p">)</span>
 
         <span class="c1"># broadening_shape and is_balanced both affect the anharmonic</span>
         <span class="c1"># scattering integrand. Only emit a path component when the value</span>
@@ -2779,7 +2776,7 @@
             <span class="n">ps_and_gamma</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">/=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span>
 
         <span class="c1"># Replicate IBZ results to symmetry-equivalent k-points.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">use_q_symmetry</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_amorphous</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_amorphous</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve_use_q_symmetry</span><span class="p">():</span>
             <span class="n">ir_mapping</span><span class="p">,</span> <span class="n">krot_perm</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ir_kgrid_data</span>
             <span class="n">n_k</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span>
             <span class="n">n_m</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_modes</span>
@@ -2972,7 +2969,7 @@
         <span class="c1"># Determine which k-points to compute.  When q-symmetry is enabled</span>
         <span class="c1"># only IBZ representatives need full projection; equivalents are</span>
         <span class="c1"># skipped here and replicated in _select_algorithm_for_phase_space_and_gamma.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">use_q_symmetry</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve_use_q_symmetry</span><span class="p">():</span>
             <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">ibz_compute</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ir_kgrid_data</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">ibz_compute</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="n">n_k_points</span><span class="p">))</span>
