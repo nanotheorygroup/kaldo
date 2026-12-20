@@ -674,6 +674,28 @@ def test_hdf5_lambda_tuple_interrupted_replacement_preserves_previous_valid_grou
     h5_path, grp_key = cond._get_hdf5_location("lambda_tensor_replace_test_0", folder)
     with h5py.File(h5_path, "r") as handle:
         assert grp_key + ".__tmp__" not in handle
+        assert grp_key + ".__bak__" not in handle
+
+    # Interrupting during promotion move() rolls back the backup so the prior valid tuple remains intact.
+    orig_move = h5py.Group.move
+
+    def interrupt_on_promote(self_grp, source, dest):
+        if source.endswith(".__tmp__") and dest == grp_key:
+            raise KeyboardInterrupt("simulated interrupt during promotion")
+        return orig_move(self_grp, source, dest)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(h5py.Group, "move", interrupt_on_promote)
+        with pytest.raises(KeyboardInterrupt):
+            cond._save_lambda_tuple(folder, "replace_test", 0, l2, p1 * 2.0, pi1 * 0.5)
+
+    loaded_l, loaded_p, loaded_pi = cond._load_lambda_tuple(folder, "replace_test", 0)
+    np.testing.assert_allclose(loaded_l, l1)
+    np.testing.assert_allclose(loaded_p, p1)
+    np.testing.assert_allclose(loaded_pi, pi1)
+    with h5py.File(h5_path, "r") as handle:
+        assert grp_key + ".__tmp__" not in handle
+        assert grp_key + ".__bak__" not in handle
 
 
 def test_second_order_nac_short_range_respects_memory_storage(tmp_path, monkeypatch):
