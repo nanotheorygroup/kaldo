@@ -387,15 +387,21 @@ class _Plotter:
 
         # Calculate DOS for each atom set
         dos_data = []
-        for p_atoms in p_atoms_list:
+        valid_labels = []
+        for idx, p_atoms in enumerate(p_atoms_list):
+            if len(p_atoms) == 0:
+                logging.warning("Skipping empty atom group in DOS calculation")
+                continue
+            label = p_atoms_labels[idx] if idx < len(p_atoms_labels) else None
             try:
                 fgrid, pdos = self.phonons.pdos(p_atoms, direction=direction, 
                                                 bandwidth=bandwidth, n_points=n_points)
                 dos_data.append((fgrid, pdos))
-            except Exception as e:
-                logging.warning(f"Failed to calculate DOS for atoms {p_atoms}: {e}")
+                valid_labels.append(label)
+            except (ValueError, RuntimeError, AttributeError, KeyError, IndexError, OSError) as err:
+                logging.warning(f"Failed to calculate DOS for atoms {p_atoms}: {err}")
 
-        return dos_data, p_atoms_labels
+        return dos_data, valid_labels
 
     def plot_vs_frequency(self, observable, observable_name, is_showing=True):
         """Create scatter plot of observable vs phonon frequency.
@@ -719,8 +725,8 @@ class _Plotter:
         try:
             q, Q, point_names, freqs_plot, vel_norm_plot, _ = self._calculate_dispersion_data(
                 n_k_points=n_k_points, symprec=symprec)
-        except Exception as e:
-            logging.error(f"Failed to create k-space: {e}")
+        except (ValueError, RuntimeError, AttributeError, KeyError, OSError) as err:
+            logging.error(f"Failed to create k-space: {err}")
             return
 
         # Calculate DOS using unified method
@@ -1117,8 +1123,8 @@ class _Plotter:
                 plt.show()
             else:
                 plt.close()
-        except Exception as e:
-            logging.warning(f"Failed to plot participation ratio: {e}")
+        except (ValueError, RuntimeError, AttributeError, KeyError, OSError) as err:
+            logging.warning(f"Failed to plot participation ratio: {err}")
 
         # Lifetime
         scattering_rate = self.phonons.bandwidth.flatten()
@@ -1171,7 +1177,8 @@ class _Plotter:
                 plt.show()
             else:
                 plt.close()
-        except:
+        except (AttributeError, ValueError, KeyError, NotImplementedError, FileNotFoundError) as err:
+            logging.warning(f"Mean free path not available for plotting: {err}")
             has_mfp = False
 
         # Per-mode Conductivity

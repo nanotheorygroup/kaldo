@@ -102,10 +102,9 @@ def import_sparse_third(atoms, supercell=(1, 1, 1), filename="THIRD", third_ener
         try:
             lines = np.loadtxt(filename)
             logging.info("Loaded third order file for threshold processing.")
-        except Exception as e:
-            logging.warning(f"Failed to load file with np.loadtxt: {e}")
-            return COO(np.empty((6, 0), dtype=np.int32), np.empty(0, dtype=np.float64),
-                      shape=(n_atoms, 3, n_replicated_atoms, 3, n_replicated_atoms, 3))
+        except (OSError, ValueError) as err:
+            logging.error(f"Failed to load third-order file {filename}: {err}")
+            raise
         
         n_rows = len(lines)
         array_size = min(n_rows * 3, n_atoms * 3 * (n_replicated_atoms * 3) ** 2)
@@ -197,35 +196,41 @@ def import_sparse_third(atoms, supercell=(1, 1, 1), filename="THIRD", third_ener
                     
                     parts = line.split()
                     if len(parts) < 8:
-                        continue
-                    
+                        raise ValueError(
+                            f"Malformed third-order entry at {filename}:{line_num}: "
+                            f"expected at least 8 columns, got {len(parts)}"
+                        )
+
                     try:
                         atom1_idx = int(parts[0]) - 1
-                        if not (0 <= atom1_idx < n_atoms):
-                            continue
-                        
                         coords = [atom1_idx] + [int(parts[i]) - 1 for i in range(1, 5)]
                         values = [float(parts[i]) * tenjovermoltoev for i in range(5, 8)]
-                        n_interactions += 1
-                        
-                        for alpha, value in enumerate(values):
-                            if value != 0.0:
-                                if chunk_pos >= adaptive_chunk_size:
-                                    flush_chunk()
-                                
-                                try:
-                                    base_idx = 6 * chunk_pos
-                                    for i, coord in enumerate(coords):
-                                        coords_chunk[base_idx + i] = coord
-                                    coords_chunk[base_idx + 5] = alpha
-                                    values_chunk[chunk_pos] = value
-                                    chunk_pos += 1
-                                except (IndexError, OverflowError) as e:
-                                    logging.warning(f"Chunk overflow at line {line_num}: {e}")
-                                    flush_chunk()
-                                    break
-                    except (ValueError, IndexError, OverflowError):
+                    except (ValueError, IndexError, OverflowError) as e:
+                        raise ValueError(
+                            f"Malformed third-order entry at {filename}:{line_num}: {e}"
+                        ) from e
+
+                    if not (0 <= atom1_idx < n_atoms):
                         continue
+
+                    n_interactions += 1
+
+                    for alpha, value in enumerate(values):
+                        if value != 0.0:
+                            if chunk_pos >= adaptive_chunk_size:
+                                flush_chunk()
+
+                            try:
+                                base_idx = 6 * chunk_pos
+                                for i, coord in enumerate(coords):
+                                    coords_chunk[base_idx + i] = coord
+                                coords_chunk[base_idx + 5] = alpha
+                                values_chunk[chunk_pos] = value
+                                chunk_pos += 1
+                            except (IndexError, OverflowError) as e:
+                                logging.warning(f"Chunk overflow at line {line_num}: {e}")
+                                flush_chunk()
+                                break
         
         except Exception as e:
             logging.error(f"Error in array processing: {e}")
@@ -284,32 +289,40 @@ def import_sparse_third(atoms, supercell=(1, 1, 1), filename="THIRD", third_ener
         
 
         with open(filename, 'r', buffering=65536) as f:
-            for line in f:
+            for line_num, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue
                 parts = line.split()
                 if len(parts) < 8:
-                    continue
-                    
+                    raise ValueError(
+                        f"Malformed third-order entry at {filename}:{line_num}: "
+                        f"expected at least 8 columns, got {len(parts)}"
+                    )
+
                 try:
                     atom1_idx = int(parts[0]) - 1
-                    if atom1_idx >= n_atoms:
-                        continue
-                    
                     base_coords = [atom1_idx] + [int(parts[i]) - 1 for i in range(1, 5)]
                     values = [float(parts[i]) * tenjovermoltoev for i in range(5, 8)]
-                    
-                    for alpha, value in enumerate(values):
-                        if value != 0.0 and chunk_idx < fallback_chunk_size:
-                            coords_chunk[chunk_idx] = base_coords + [alpha]
-                            values_chunk[chunk_idx] = value
-                            chunk_idx += 1
-                            
-                            if chunk_idx >= fallback_chunk_size:
-                                chunk_sparse = process_chunk()
-                                if chunk_sparse is not None:
-                                    all_sparse_chunks.append(chunk_sparse)
-                                break
-                except (ValueError, IndexError):
+                except (ValueError, IndexError) as e:
+                    raise ValueError(
+                        f"Malformed third-order entry at {filename}:{line_num}: {e}"
+                    ) from e
+
+                if not (0 <= atom1_idx < n_atoms):
                     continue
+
+                for alpha, value in enumerate(values):
+                    if value != 0.0 and chunk_idx < fallback_chunk_size:
+                        coords_chunk[chunk_idx] = base_coords + [alpha]
+                        values_chunk[chunk_idx] = value
+                        chunk_idx += 1
+
+                        if chunk_idx >= fallback_chunk_size:
+                            chunk_sparse = process_chunk()
+                            if chunk_sparse is not None:
+                                all_sparse_chunks.append(chunk_sparse)
+                            break
         
 
         final_chunk = process_chunk()
@@ -328,16 +341,10 @@ def import_sparse_third(atoms, supercell=(1, 1, 1), filename="THIRD", third_ener
     try:
         sparse_third = _import_with_array_chunked()
         logging.info("Hybrid import successful with array method")
-    except Exception as e:
-        logging.warning(f"Array method failed ({e}), falling back to numpy chunked method")
-        try:
-            sparse_third = _import_with_chunked_numpy_fallback()
-            logging.info("Hybrid import successful with fallback method")
-        except Exception as e2:
-            logging.error(f"Both methods failed. Array error: {e}, Fallback error: {e2}")
-            sparse_third = COO(np.empty((6, 0), dtype=np.int32), np.empty(0, dtype=np.float64),
-                              shape=(n_atoms, 3, n_replicated_atoms, 3, n_replicated_atoms, 3))
-            logging.error("Returning empty sparse matrix due to import failures")
+    except (MemoryError, OverflowError) as err:
+        logging.warning(f"Array method failed ({err}), falling back to numpy chunked method")
+        sparse_third = _import_with_chunked_numpy_fallback()
+        logging.info("Hybrid import successful with fallback method")
     
     return sparse_third
 
