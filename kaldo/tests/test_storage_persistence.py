@@ -697,6 +697,26 @@ def test_hdf5_lambda_tuple_interrupted_replacement_preserves_previous_valid_grou
         assert grp_key + ".__tmp__" not in handle
         assert grp_key + ".__bak__" not in handle
 
+    # Interrupting immediately AFTER the backup move succeeds (before returning) still rolls back.
+    def interrupt_after_backup_move(self_grp, source, dest):
+        result = orig_move(self_grp, source, dest)
+        if source == grp_key and dest.endswith(".__bak__"):
+            raise KeyboardInterrupt("simulated SIGINT right after backup move")
+        return result
+
+    with monkeypatch.context() as mp:
+        mp.setattr(h5py.Group, "move", interrupt_after_backup_move)
+        with pytest.raises(KeyboardInterrupt):
+            cond._save_lambda_tuple(folder, "replace_test", 0, l2, p1 * 2.0, pi1 * 0.5)
+
+    loaded_l, loaded_p, loaded_pi = cond._load_lambda_tuple(folder, "replace_test", 0)
+    np.testing.assert_allclose(loaded_l, l1)
+    np.testing.assert_allclose(loaded_p, p1)
+    np.testing.assert_allclose(loaded_pi, pi1)
+    with h5py.File(h5_path, "r") as handle:
+        assert grp_key + ".__tmp__" not in handle
+        assert grp_key + ".__bak__" not in handle
+
 
 def test_second_order_nac_short_range_respects_memory_storage(tmp_path, monkeypatch):
     """SecondOrder with storage='memory' never reads or writes NAC short-range .npy files."""

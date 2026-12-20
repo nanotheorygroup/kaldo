@@ -4,6 +4,7 @@ Anharmonic Lattice Dynamics
 """
 import os
 import tempfile
+import warnings
 import h5py
 from opt_einsum import contract
 import numpy as np
@@ -135,6 +136,13 @@ class Conductivity(Storable):
                  finite_length_method: str = 'ms',
                  storage: str = 'formatted',
                  **kwargs):
+        if kwargs:
+            warnings.warn(
+                f"Conductivity ignores unknown keyword arguments {sorted(kwargs)}; "
+                "passing them will raise TypeError in a future release.",
+                FutureWarning,
+                stacklevel=2,
+            )
         self.phonons = phonons
         self.method = method
         self.storage = storage
@@ -539,27 +547,25 @@ class Conductivity(Storable):
                 bak_key = group_key + '.__bak__'
                 if tmp_key in storage:
                     del storage[tmp_key]
+                if group_key in storage and bak_key in storage:
+                    del storage[bak_key]
                 group = storage.create_group(tmp_key)
-                moved_old = False
                 try:
                     group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
                     group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
                     group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
                     group.attrs['complete'] = True
                     if group_key in storage:
-                        if bak_key in storage:
-                            del storage[bak_key]
                         storage.move(group_key, bak_key)
-                        moved_old = True
                     storage.move(tmp_key, group_key)
                 except BaseException:
-                    if moved_old and group_key not in storage and bak_key in storage:
+                    if group_key not in storage and bak_key in storage:
                         storage.move(bak_key, group_key)
                     if tmp_key in storage:
                         del storage[tmp_key]
                     raise
                 else:
-                    if moved_old and bak_key in storage:
+                    if bak_key in storage:
                         del storage[bak_key]
             return
         os.makedirs(folder, exist_ok=True)
