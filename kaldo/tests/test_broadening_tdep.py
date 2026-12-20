@@ -243,13 +243,12 @@ def test_broadening_tdep_dirac_delta_crystal_seam():
     np.testing.assert_allclose(sparse_phase.values.numpy(), expected_delta, rtol=1e-13, atol=0.0)
 
 
-def test_tdep_cache_paths_isolate_legacy_and_default(si_forceconstants, tmp_path):
-    """Adaptive TDEP uses kern_tdep_sigma_thz across Phonons, Conductivity, and resume paths."""
+def test_tdep_cache_paths_isolate_kernels_cleanly(si_forceconstants, tmp_path):
+    """Adaptive TDEP uses clean kern_tdep paths across Phonons, Conductivity, and resume paths."""
     from kaldo.conductivity import Conductivity
 
     base = str(tmp_path / "cache")
     proj = str(tmp_path / "proj")
-    digest = "0123456789abcdef0123456789abcdef"
 
     def make_ph(**kwargs):
         return Phonons(
@@ -271,6 +270,7 @@ def test_tdep_cache_paths_isolate_legacy_and_default(si_forceconstants, tmp_path
     ph_tdep_fixed = make_ph(broadening_kernel="tdep", third_bandwidth=0.5, smearing_prefactor=0.5)
     ph_sheng_fixed = make_ph(broadening_kernel="shengbte", third_bandwidth=0.5)
     ph_tdep_zero_tb = make_ph(broadening_kernel="tdep", third_bandwidth=0.0)
+    ph_lorentz = make_ph(broadening_shape="lorentz")
 
     ph_label = (
         "<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/"
@@ -292,16 +292,16 @@ def test_tdep_cache_paths_isolate_legacy_and_default(si_forceconstants, tmp_path
     p_sheng_fixed = ph_sheng_fixed.get_folder_from_label(ph_label)
     p_tdep_zero = ph_tdep_zero_tb.get_folder_from_label(ph_label)
 
+    assert p_sheng == f"{base}/3_3_3/300/quantum"
     assert "kern_" not in p_sheng
-    assert p_tdep == p_sheng + "/kern_tdep_sigma_thz"
-    assert p_tdep != p_sheng + "/kern_tdep"
-    assert p_sp05 == p_sheng + "/kern_tdep_sigma_thz_sp0.5"
+    assert p_tdep == p_sheng + "/kern_tdep"
+    assert p_sp05 == p_sheng + "/kern_tdep_sp0.5"
     assert p_sp_a != p_sp_b
-    assert p_sp_a.endswith("/kern_tdep_sigma_thz_sp1.0000001")
-    assert p_sp_b.endswith("/kern_tdep_sigma_thz_sp1.0000002")
+    assert p_sp_a.endswith("/kern_tdep_sp1.0000001")
+    assert p_sp_b.endswith("/kern_tdep_sp1.0000002")
     assert p_tdep_fixed == p_sheng_fixed
     assert "kern_" not in p_tdep_fixed
-    assert p_tdep_zero.endswith("/tb_0.0/kern_tdep_sigma_thz")
+    assert p_tdep_zero.endswith("/tb_0.0/kern_tdep")
 
     # Layer 2: Conductivity storage paths (conductivity, mean_free_path, diffusivity).
     c_sheng = Conductivity(phonons=ph_sheng, method="rta", storage="formatted").get_folder_from_label(cond_label)
@@ -317,31 +317,58 @@ def test_tdep_cache_paths_isolate_legacy_and_default(si_forceconstants, tmp_path
     ).get_folder_from_label(cond_label)
 
     assert "kern_" not in c_sheng
-    assert c_tdep == c_sheng + "/kern_tdep_sigma_thz"
-    assert c_tdep != c_sheng + "/kern_tdep"
-    assert c_sp05 == c_sheng + "/kern_tdep_sigma_thz_sp0.5"
+    assert c_tdep == c_sheng + "/kern_tdep"
+    assert c_sp05 == c_sheng + "/kern_tdep_sp0.5"
     assert c_sp_a != c_sp_b
     assert c_tdep_fixed == c_sheng_fixed
     assert "kern_" not in c_tdep_fixed
 
-    # Layer 3: projection_output_dir resume paths.
-    r_sheng = ph_sheng._projection_resume_dir(digest)
-    r_tdep = ph_tdep._projection_resume_dir(digest)
-    r_sp05 = ph_tdep_sp05._projection_resume_dir(digest)
-    r_sp_a = ph_tdep_sp_a._projection_resume_dir(digest)
-    r_sp_b = ph_tdep_sp_b._projection_resume_dir(digest)
-    r_tdep_fixed = ph_tdep_fixed._projection_resume_dir(digest)
-    r_sheng_fixed = ph_sheng_fixed._projection_resume_dir(digest)
+    # Layer 3: projection_output_dir resume paths (clean physical segments, no hashes).
+    r_sheng = ph_sheng._projection_resume_dir()
+    r_tdep = ph_tdep._projection_resume_dir()
+    r_sp05 = ph_tdep_sp05._projection_resume_dir()
+    r_sp_a = ph_tdep_sp_a._projection_resume_dir()
+    r_sp_b = ph_tdep_sp_b._projection_resume_dir()
+    r_tdep_fixed = ph_tdep_fixed._projection_resume_dir()
+    r_sheng_fixed = ph_sheng_fixed._projection_resume_dir()
+    r_lorentz = ph_lorentz._projection_resume_dir()
+    r_ws = make_ph(ifc_interpolation="wigner-seitz")._projection_resume_dir()
+    r_grid_f = make_ph(grid_type="F")._projection_resume_dir()
+    r_fmin = make_ph(min_frequency=0.5)._projection_resume_dir()
+    r_fmin_none = make_ph(min_frequency=None)._projection_resume_dir()
+    r_fmax = make_ph(max_frequency=12.0)._projection_resume_dir()
+    r_mesh_a = Phonons(
+        forceconstants=si_forceconstants,
+        kpts=(2, 3, 4),
+        temperature=300,
+        storage="memory",
+        projection_output_dir=proj,
+    )._projection_resume_dir()
+    r_mesh_b = Phonons(
+        forceconstants=si_forceconstants,
+        kpts=(4, 3, 2),
+        temperature=300,
+        storage="memory",
+        projection_output_dir=proj,
+    )._projection_resume_dir()
 
-    assert "kern_" not in r_sheng
-    assert r_tdep == f"{r_sheng}/kern_tdep_sigma_thz"
-    assert r_sp05 == f"{r_sheng}/kern_tdep_sigma_thz_sp0.5"
+    assert r_sheng == f"{proj}/3_3_3"
+    assert r_tdep == f"{proj}/3_3_3/kern_tdep"
+    assert r_sp05 == f"{proj}/3_3_3/kern_tdep_sp0.5"
     assert r_sp_a != r_sp_b
-    assert r_tdep_fixed == r_sheng_fixed == r_sheng
+    assert r_tdep_fixed == r_sheng_fixed == f"{proj}/3_3_3/tb_0.5"
+    assert r_lorentz == f"{proj}/3_3_3/br_lorentz"
+    assert r_ws == f"{proj}/3_3_3/wigner_seitz"
+    assert r_grid_f == f"{proj}/3_3_3/grid_F"
+    assert r_fmin == f"{proj}/3_3_3/fmin_0.5"
+    assert r_fmin_none == f"{proj}/3_3_3/fmin_none"
+    assert r_fmax == f"{proj}/3_3_3/fmax_12.0"
+    assert r_mesh_a == f"{proj}/2_3_4"
+    assert r_mesh_b == f"{proj}/4_3_2"
 
 
-def test_tdep_disk_cache_misses_legacy_and_hits_current_phonons(si_forceconstants, tmp_path, monkeypatch):
-    """Phonons formatted/numpy disk storage misses legacy kern_tdep and hits kern_tdep_sigma_thz."""
+def test_tdep_disk_cache_isolates_from_shengbte_phonons(si_forceconstants, tmp_path, monkeypatch):
+    """Phonons formatted/numpy disk storage keeps adaptive TDEP isolated from ShengBTE."""
     folder = str(tmp_path / "ph_cache")
     ph_probe = Phonons(
         forceconstants=si_forceconstants,
@@ -356,15 +383,15 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_phonons(si_forceconstant
         "<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/"
         "<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>"
     )
-    new_dir = ph_probe.get_folder_from_label(label)
-    legacy_dir = new_dir.replace("/kern_tdep_sigma_thz", "/kern_tdep")
-    assert legacy_dir != new_dir
+    tdep_dir = ph_probe.get_folder_from_label(label)
+    sheng_dir = tdep_dir.replace("/kern_tdep", "")
+    assert sheng_dir != tdep_dir
 
-    # Plant poisoned 2.3.0 files in the legacy kern_tdep folder.
+    # Plant poisoned files in the default ShengBTE folder.
     poison_bw = np.full((ph_probe.n_k_points, ph_probe.n_modes), 999.0, dtype=np.float64)
     poison_ps = np.full((ph_probe.n_phonons, 2), 888.0, dtype=np.float64)
-    ph_probe._save_property("bandwidth", legacy_dir, poison_bw, format="formatted")
-    ph_probe._save_property("_ps_and_gamma", legacy_dir, poison_ps, format="numpy")
+    ph_probe._save_property("bandwidth", sheng_dir, poison_bw, format="formatted")
+    ph_probe._save_property("_ps_and_gamma", sheng_dir, poison_ps, format="numpy")
 
     tdep_ps_gamma = np.column_stack(
         [np.full(ph_probe.n_phonons, 1.25), np.full(ph_probe.n_phonons, 0.12)]
@@ -380,7 +407,7 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_phonons(si_forceconstant
 
     monkeypatch.setattr(Phonons, "_select_algorithm_for_phase_space_and_gamma", fake_select)
 
-    # First adaptive TDEP run must miss legacy kern_tdep and write kern_tdep_sigma_thz.
+    # First adaptive TDEP run must miss ShengBTE files and write kern_tdep.
     ph1 = Phonons(
         forceconstants=si_forceconstants,
         kpts=(2, 2, 2),
@@ -394,7 +421,7 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_phonons(si_forceconstant
     assert calls == ["tdep"]
     np.testing.assert_allclose(bw1, 0.12, rtol=0.0, atol=1e-12)
 
-    # Second fresh adaptive TDEP run must hit kern_tdep_sigma_thz without recomputing.
+    # Second fresh adaptive TDEP run must hit kern_tdep without recomputing.
     ph2 = Phonons(
         forceconstants=si_forceconstants,
         kpts=(2, 2, 2),
@@ -410,7 +437,7 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_phonons(si_forceconstant
     np.testing.assert_allclose(bw2, 0.12, rtol=0.0, atol=1e-12)
     np.testing.assert_allclose(ps2, 1.25, rtol=0.0, atol=1e-12)
 
-    # Default ShengBTE run on the same folder stays isolated from TDEP.
+    # Default ShengBTE run on the same folder stays isolated and hits its own files.
     ph_sh = Phonons(
         forceconstants=si_forceconstants,
         kpts=(2, 2, 2),
@@ -421,8 +448,8 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_phonons(si_forceconstant
         broadening_kernel="shengbte",
     )
     bw_sh = ph_sh.bandwidth
-    assert calls == ["tdep", "shengbte"]
-    np.testing.assert_allclose(bw_sh, 0.24, rtol=0.0, atol=1e-12)
+    assert calls == ["tdep"]
+    np.testing.assert_allclose(bw_sh, 999.0, rtol=0.0, atol=1e-12)
 
 
 def test_tdep_disk_cache_misses_legacy_and_hits_current_conductivity(si_forceconstants, tmp_path, monkeypatch):
@@ -481,7 +508,7 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_conductivity(si_forcecon
     monkeypatch.setattr(Conductivity, "_calculate_mfp_sc", fake_mfp_sc)
     monkeypatch.setattr(Conductivity, "calculate_conductivity_and_diffusivity_qhgk", fake_qhgk)
 
-    # First adaptive TDEP RTA run misses legacy /rta/300/quantum and writes kern_tdep_sigma_thz.
+    # First adaptive TDEP RTA run misses ShengBTE /rta/300/quantum and writes kern_tdep.
     c_rta_1 = Conductivity(phonons=make_ph("tdep"), method="rta", storage="numpy")
     cond1 = c_rta_1.conductivity
     mfp1 = c_rta_1.mean_free_path
@@ -489,7 +516,7 @@ def test_tdep_disk_cache_misses_legacy_and_hits_current_conductivity(si_forcecon
     np.testing.assert_allclose(mfp1, expected_mfp, rtol=0.0, atol=1e-12)
     assert not np.allclose(cond1, poison_cond)
 
-    # Second fresh adaptive TDEP RTA run hits kern_tdep_sigma_thz without recomputing.
+    # Second fresh adaptive TDEP RTA run hits kern_tdep without recomputing.
     c_rta_2 = Conductivity(phonons=make_ph("tdep"), method="rta", storage="numpy")
     cond2 = c_rta_2.conductivity
     mfp2 = c_rta_2.mean_free_path
@@ -552,10 +579,7 @@ def test_tdep_projection_resume_dir_misses_legacy_and_isolates_kernels(si_forcec
         projection_output_dir=proj_dir,
         broadening_kernel="shengbte",
     )
-    support_digest = ph_sh_probe.forceconstants.third.get_interpolation(
-        ph_sh_probe.ifc_interpolation
-    ).support.digest
-    legacy_dir = ph_sh_probe._projection_resume_dir(support_digest)
+    legacy_dir = ph_sh_probe._projection_resume_dir()
     os.makedirs(legacy_dir, exist_ok=True)
     phonons_mod._save_kpoint_projection(
         legacy_dir, 0, make_payload(999.0, ph_sh_probe.n_modes, ph_sh_probe.n_k_points)

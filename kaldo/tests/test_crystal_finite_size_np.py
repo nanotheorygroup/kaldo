@@ -34,7 +34,7 @@ def test_sc_finite_size_conductivity_ms(phonons):
         Conductivity(
             phonons=phonons,
             method="sc",
-            max_n_iterations=71,
+            n_iterations=71,
             storage="memory",
             length=(1e4, 0, 0),
             finite_length_method="ms",

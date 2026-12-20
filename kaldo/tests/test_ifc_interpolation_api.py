@@ -254,22 +254,27 @@ def test_harmonic_plan_cache_tracks_geometry_mutations():
     assert restored is before
 
 
-def test_harmonic_cache_key_is_live_and_keeps_the_3d_format(cu_second):
-    full = HarmonicWithQ(np.zeros(3), cu_second, storage="memory")
-    assert full.ifc_cache_key == (
-        "v2_wigner-seitz_" + cu_second.translation_support.digest[:16]
+def test_harmonic_storage_paths_are_clean_and_unversioned(cu_second, tmp_path):
+    base = str(tmp_path / "harm")
+    full = HarmonicWithQ(np.zeros(3), cu_second, storage="memory", folder=base)
+    periodic = HarmonicWithQ(
+        np.zeros(3),
+        cu_second,
+        storage="memory",
+        folder=base,
+        ifc_interpolation="periodic",
     )
-    second = _wire_second(values=(0.0, 1.0, 1.0), pbc=(True, True, True))
-    harmonic = HarmonicWithQ(np.zeros(3), second, storage="memory")
-    assert harmonic.ifc_cache_key == (
-        "v2_wigner-seitz_" + second.translation_support.digest[:16]
+    explicit_ws = HarmonicWithQ(
+        np.zeros(3),
+        cu_second,
+        storage="memory",
+        folder=base,
+        ifc_interpolation="wigner-seitz",
     )
-    second.atoms.pbc = (False, False, True)
-    assert harmonic.ifc_cache_key == (
-        "v2_periodic_"
-        + second.translation_support.digest[:16]
-        + "_pbc-001_periodic"
-    )
+    assert not hasattr(full, "ifc_cache_key")
+    assert full.get_folder_from_label("") == f"{base}/single_q/0.0_0.0_0.0"
+    assert periodic.get_folder_from_label("") == f"{base}/single_q/0.0_0.0_0.0/periodic"
+    assert explicit_ws.get_folder_from_label("") == f"{base}/single_q/0.0_0.0_0.0/wigner_seitz"
 
 
 def test_default_third_order_falls_back_to_periodic_for_a_wire(tmp_path, caplog):
@@ -346,7 +351,7 @@ def test_harmonic_np_bool_false_uses_nac_off_cache_and_spectrum(
     assert h_np._add_grid_components(cache_dir) == h_py._add_grid_components(
         cache_dir
     )
-    assert "/nac_off/" in h_np._add_grid_components(cache_dir)
+    assert h_np._add_grid_components(cache_dir).endswith("/nac_off")
     assert h_np._add_grid_components(cache_dir) != h_on._add_grid_components(
         cache_dir
     )

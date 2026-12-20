@@ -508,22 +508,6 @@ class HarmonicWithQ(Observable, Storable):
             return "wigner-seitz", pbc
         return resolve_ifc_interpolation(self.second, self.ifc_interpolation), pbc
 
-    @property
-    def ifc_cache_key(self):
-        """Live interpolation identity for stored harmonic artifacts.
-
-        A fully periodic system keeps the exact historical ``v2`` format. A
-        partially periodic system appends the live boundary conditions and the
-        live effective mode, because flipping ``atoms.pbc`` changes how
-        ``auto`` resolves.
-        """
-        resolved, pbc = self._resolve_live_interpolation()
-        key = "v2_" + resolved + "_" + self.second.translation_support.digest[:16]
-        if not all(pbc):
-            mask = "".join("1" if periodic else "0" for periodic in pbc)
-            key += "_pbc-" + mask + "_" + resolved
-        return key
-
     def _load_property(self, property_name, folder, format='formatted'):
         """Validate live periodicity constraints before reusing cached data."""
         if self.is_nac:

@@ -276,6 +276,15 @@ class SecondOrder(ForceConstant, Storable):
         if key in self._nac_short_range_force_constants_cache:
             return self._nac_short_range_force_constants_cache[key]
 
+        if getattr(self, "storage", "numpy") == "memory":
+            force_constants = (
+                self.calculate_nac_short_range_force_constants()
+                if matrix is None
+                else self.calculate_nac_short_range_force_constants(matrix)
+            )
+            self._nac_short_range_force_constants_cache[key] = force_constants
+            return force_constants
+
         property_name = "nac_short_range_force_constants_" + key
         folder = self.get_folder_from_label("")
         try:
@@ -283,7 +292,7 @@ class SecondOrder(ForceConstant, Storable):
             logging.info("Loading " + folder + "/" + property_name)
             self._nac_short_range_force_constants_cache[key] = loaded
             return loaded
-        except (FileNotFoundError, OSError, KeyError):
+        except (FileNotFoundError, KeyError):
             logging.info(
                 folder
                 + "/"
@@ -503,7 +512,7 @@ class SecondOrder(ForceConstant, Storable):
 
                 atoms = Atoms(unit_symbols, positions=unit_positions, cell=unit_cell, pbc=[1, 1, 1])
 
-                _second_order = np.load(os.path.join(folder, "second.npy"), allow_pickle=True)
+                _second_order = np.load(os.path.join(folder, "second.npy"), allow_pickle=False)
                 second_order = SecondOrder(
                     atoms=atoms,
                     replicated_positions=replicated_atoms.positions,

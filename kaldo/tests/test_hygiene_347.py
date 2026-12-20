@@ -85,7 +85,6 @@ def test_conductivity_delegates_phonons_attributes_and_fixes_rta_warning(caplog,
     assert cond_default.n_iterations == 0
     assert cond_default.folder == ph.folder
     assert cond_default.temperature == 300.0
-    assert cond_default.ifc_cache_key == ph.ifc_cache_key
 
     # Live delegation reflects updates on phonons.
     ph.folder = str(tmp_path / "updated")
@@ -121,7 +120,7 @@ def test_eskm_import_sparse_third_raises_on_missing_or_corrupt_file(tmp_path):
 
     bad_file = tmp_path / "CORRUPT_THIRD"
     bad_file.write_text("not numeric data\n")
-    # Both default threshold (None) and positive threshold must fail fast on corrupt input.
+    # Both default threshold (0.0) and positive threshold must fail fast on corrupt input.
     with pytest.raises(ValueError, match="Malformed third-order entry"):
         import_sparse_third(atoms, supercell=(1, 1, 1), filename=str(bad_file))
     with pytest.raises(ValueError):

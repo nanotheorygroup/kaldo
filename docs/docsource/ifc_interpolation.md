@@ -169,10 +169,11 @@ images have the same phase on that mesh. Unchanged commensurate frequencies
 therefore do not prove that derivatives or transport quantities used the same
 real-space geometry.
 
-Cache names include the resolved interpolation and translation support, so
-results produced by an older representation are not silently reused. Old
-cache directories may remain on disk and can be deleted when they are no
-longer needed.
+On-disk storage paths use clean, human-readable physical settings (such as
+`/periodic` or `/wigner_seitz` when an explicit override is requested). When
+switching force-constant inputs, atomic masses, or upgrading from older
+releases across an interpolation fix, use a fresh `folder` (and fresh
+`projection_output_dir` if set) so stale caches are not reused.
 
 ## Troubleshooting
 

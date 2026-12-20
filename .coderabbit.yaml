@@ -95,6 +95,10 @@ reviews:
         chosen for the physics, not whatever makes them pass. Use tmp_path for
         any filesystem writes. Don't mock the filesystem to substitute for
         reference data files in sibling directories (si-crystal/, mgo/, etc.).
+        Flag any modification, deletion, skipping, or tolerance loosening of
+        pre-existing tests for explicit maintainer review — summarize every
+        changed test and confirm no physics or numerical assertions were
+        weakened.
     - path: "examples/**"
       instructions: >
         Block any new or modified files under examples/. kaldo's examples
@@ -122,6 +126,15 @@ reviews:
           arguments without warning/error, mutates object state inside a `@property`
           getter, adds `allow_pickle=True` for numeric `.npy` loads, or adds bare
           `except:` / silent `except Exception:` blocks.
+      - name: "Existing Test Modifications"
+        mode: "warning"
+        instructions: |
+          Warn whenever the PR modifies, deletes, skips, or loosens assertions
+          or numerical tolerances in any pre-existing test file under
+          `kaldo/tests/`. Adding new test files or appending new test functions
+          without altering existing tests should pass. Whenever existing tests
+          are modified, list every changed test and verify whether any physics
+          or numerical regression checks were weakened.
   tools:
     ruff:
       enabled: false
