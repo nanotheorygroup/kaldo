@@ -58,8 +58,16 @@ def mfp_matthiessen(gamma, velocity, length, physical_mode):
     return lambd_0
 
 
-def _delegate_to_phonons(attr_name):
-    """Delegate attribute reads to ``self.phonons`` unless overridden on ``self``."""
+def _delegate_to_phonons(attr_name, allow_override=False):
+    """Delegate attribute reads to ``self.phonons``.
+
+    When ``allow_override=True`` (for example ``folder``), assignments store an
+    instance-local override without mutating ``self.phonons``. Otherwise,
+    mutating an attribute owned by ``self.phonons`` raises ``AttributeError`` so
+    storage labels and transport kernels cannot silently diverge from the parent
+    ``Phonons`` state; setting on stub instances whose ``phonons`` lacks the
+    attribute remains supported.
+    """
     override_name = f'_override_{attr_name}'
 
     def getter(self):
@@ -68,6 +76,13 @@ def _delegate_to_phonons(attr_name):
         return getattr(self.phonons, attr_name)
 
     def setter(self, value):
+        if not allow_override:
+            phonons = self.__dict__.get('phonons')
+            if phonons is not None and hasattr(phonons, attr_name):
+                raise AttributeError(
+                    f"Conductivity.{attr_name} is delegated from phonons; "
+                    f"update phonons.{attr_name} (or construct a new Conductivity) instead."
+                )
         self.__dict__[override_name] = value
 
     return property(getter, setter)
@@ -142,7 +157,7 @@ class Conductivity(Storable):
         '_generalized_diffusivity': 'numpy'
     }
 
-    folder = _delegate_to_phonons('folder')
+    folder = _delegate_to_phonons('folder', allow_override=True)
     kpts = _delegate_to_phonons('kpts')
     n_k_points = _delegate_to_phonons('n_k_points')
     n_modes = _delegate_to_phonons('n_modes')
