@@ -116,6 +116,15 @@ class Conductivity(Storable):
     Conductivity
         An instance of the ``Conductivity`` class.
 
+    Notes
+    -----
+    Shared attributes such as ``folder``, ``kpts``, ``temperature``,
+    ``is_classic``, ``third_bandwidth``, and ``include_isotopes`` are
+    delegated live to ``phonons``. With ``storage='memory'``, mutating
+    parameters on ``phonons`` after evaluating a lazy property does not
+    invalidate already-cached in-memory arrays; construct fresh ``Phonons``
+    and ``Conductivity`` instances for new thermodynamic conditions.
+
     Examples
     --------
     Here's an example to calculate the inverse conductivity on the phonons object and tracing over the phonons modes
@@ -142,6 +151,7 @@ class Conductivity(Storable):
     is_classic = _delegate_to_phonons('is_classic')
     third_bandwidth = _delegate_to_phonons('third_bandwidth')
     include_isotopes = _delegate_to_phonons('include_isotopes')
+    ifc_cache_key = _delegate_to_phonons('ifc_cache_key')
 
     def __init__(self,
                  phonons: Phonons,
@@ -314,7 +324,9 @@ class Conductivity(Storable):
             case 'inverse':
                 mfp = self.calculate_mfp_inverse()
             case _:
-                logging.error('Mean free path not available for ' + method)
+                msg = f'Mean free path not available for {method}'
+                logging.error(msg)
+                raise NotImplementedError(msg)
 
         # folder = get_folder_from_label(phonons, '<temperature>/<statistics>/<third_bandwidth>')
         # save('cond', folder + '/' + method, cond.reshape(phonons.n_k_points, phonons.n_modes, 3, 3), \

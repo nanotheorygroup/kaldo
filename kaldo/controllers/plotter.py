@@ -387,15 +387,20 @@ class _Plotter:
 
         # Calculate DOS for each atom set
         dos_data = []
-        for p_atoms in p_atoms_list:
+        valid_labels = []
+        for p_atoms, label in zip(p_atoms_list, p_atoms_labels):
+            if len(p_atoms) == 0:
+                logging.warning("Skipping empty atom group in DOS calculation")
+                continue
             try:
                 fgrid, pdos = self.phonons.pdos(p_atoms, direction=direction, 
                                                 bandwidth=bandwidth, n_points=n_points)
                 dos_data.append((fgrid, pdos))
-            except (ValueError, RuntimeError, AttributeError, KeyError, OSError) as err:
+                valid_labels.append(label)
+            except (ValueError, RuntimeError, AttributeError, KeyError, IndexError, OSError) as err:
                 logging.warning(f"Failed to calculate DOS for atoms {p_atoms}: {err}")
 
-        return dos_data, p_atoms_labels
+        return dos_data, valid_labels
 
     def plot_vs_frequency(self, observable, observable_name, is_showing=True):
         """Create scatter plot of observable vs phonon frequency.

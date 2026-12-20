@@ -80,6 +80,7 @@ def test_conductivity_delegates_phonons_attributes_and_fixes_rta_warning(caplog,
     assert cond_default.n_iterations == 0
     assert cond_default.folder == ph.folder
     assert cond_default.temperature == 300.0
+    assert cond_default.ifc_cache_key == ph.ifc_cache_key
 
     # Live delegation reflects updates on phonons.
     ph.folder = str(tmp_path / "updated")
@@ -110,3 +111,38 @@ def test_eskm_import_sparse_third_raises_on_missing_or_corrupt_file(tmp_path):
     bad_file.write_text("not numeric data\n")
     with pytest.raises(ValueError):
         import_sparse_third(atoms, supercell=(1, 1, 1), filename=str(bad_file), third_energy_threshold=1e-3)
+
+
+def test_mean_free_path_unsupported_method_raises_not_implemented_and_plotter_recovers(tmp_path):
+    """Conductivity.mean_free_path raises NotImplementedError for qhgk and plotter handles empty DOS groups."""
+    from kaldo.controllers.plotter import _Plotter
+
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    ph = Phonons(
+        forceconstants=fc,
+        kpts=[1, 1, 1],
+        temperature=300,
+        is_classic=False,
+        storage="memory",
+        folder=str(tmp_path / "qhgk_plot"),
+    )
+    cond = Conductivity(
+        phonons=ph,
+        method="qhgk",
+        diffusivity_bandwidth=0.5,
+        storage="memory",
+    )
+    with pytest.raises(NotImplementedError, match="qhgk"):
+        _ = cond.mean_free_path
+
+    plotter = _Plotter(ph)
+    dos_data, labels = plotter._calculate_dos(
+        p_atoms_list=[[], [0]], p_atoms_labels=["empty", "Si0"], direction=None, bandwidth=0.1, n_points=50
+    )
+    assert len(dos_data) == 1
+    assert labels == ["Si0"]
