@@ -388,10 +388,11 @@ class _Plotter:
         # Calculate DOS for each atom set
         dos_data = []
         valid_labels = []
-        for p_atoms, label in zip(p_atoms_list, p_atoms_labels):
+        for idx, p_atoms in enumerate(p_atoms_list):
             if len(p_atoms) == 0:
                 logging.warning("Skipping empty atom group in DOS calculation")
                 continue
+            label = p_atoms_labels[idx] if idx < len(p_atoms_labels) else None
             try:
                 fgrid, pdos = self.phonons.pdos(p_atoms, direction=direction, 
                                                 bandwidth=bandwidth, n_points=n_points)

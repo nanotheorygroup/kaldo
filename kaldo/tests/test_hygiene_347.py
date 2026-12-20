@@ -142,7 +142,7 @@ def test_mean_free_path_unsupported_method_raises_not_implemented_and_plotter_re
 
     plotter = _Plotter(ph)
     dos_data, labels = plotter._calculate_dos(
-        p_atoms_list=[[], [0]], p_atoms_labels=["empty", "Si0"], direction=None, bandwidth=0.1, n_points=50
+        p_atoms_list=[[], [0], [1]], p_atoms_labels=["empty", "Si0"], direction=None, bandwidth=0.1, n_points=50
     )
-    assert len(dos_data) == 1
-    assert labels == ["Si0"]
+    assert len(dos_data) == 2
+    assert labels == ["Si0", None]
