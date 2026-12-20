@@ -276,6 +276,15 @@ class SecondOrder(ForceConstant, Storable):
         if key in self._nac_short_range_force_constants_cache:
             return self._nac_short_range_force_constants_cache[key]
 
+        if getattr(self, "storage", "numpy") == "memory":
+            force_constants = (
+                self.calculate_nac_short_range_force_constants()
+                if matrix is None
+                else self.calculate_nac_short_range_force_constants(matrix)
+            )
+            self._nac_short_range_force_constants_cache[key] = force_constants
+            return force_constants
+
         property_name = "nac_short_range_force_constants_" + key
         folder = self.get_folder_from_label("")
         try:

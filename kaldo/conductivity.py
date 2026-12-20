@@ -235,8 +235,9 @@ class Conductivity(Storable):
     @lazy_property(
         label=(
             '<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/'
-            '<statistics>/<third_bandwidth>/<broadening_kernel>/'
-            '<include_isotopes>/<method>/<length>/<finite_length_method>'
+            '<statistics>/<third_bandwidth>/<broadening_shape>/'
+            '<broadening_kernel>/<is_balanced>/<include_isotopes>/'
+            '<use_q_symmetry>/<method>/<length>/<finite_length_method>'
         )
     )
     def conductivity(self):
@@ -280,8 +281,9 @@ class Conductivity(Storable):
     @lazy_property(
         label=(
             '<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/'
-            '<statistics>/<third_bandwidth>/<broadening_kernel>/'
-            '<include_isotopes>/<method>/<length>/<finite_length_method>'
+            '<statistics>/<third_bandwidth>/<broadening_shape>/'
+            '<broadening_kernel>/<is_balanced>/<include_isotopes>/'
+            '<use_q_symmetry>/<method>/<length>/<finite_length_method>'
         )
     )
     def mean_free_path(self):
@@ -313,8 +315,9 @@ class Conductivity(Storable):
     @lazy_property(
         label=(
             '<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/'
-            '<statistics>/<third_bandwidth>/<broadening_kernel>/'
-            '<include_isotopes>/<method>/<length>/<finite_length_method>'
+            '<statistics>/<third_bandwidth>/<broadening_shape>/'
+            '<broadening_kernel>/<is_balanced>/<include_isotopes>/'
+            '<use_q_symmetry>/<method>/<length>/<finite_length_method>'
         )
     )
     def diffusivity(self):
@@ -532,17 +535,21 @@ class Conductivity(Storable):
             if parent_dir:
                 os.makedirs(parent_dir, exist_ok=True)
             with h5py.File(hdf5_file, 'a') as storage:
-                if group_key in storage:
-                    del storage[group_key]
-                group = storage.create_group(group_key)
+                tmp_key = group_key + '.__tmp__'
+                if tmp_key in storage:
+                    del storage[tmp_key]
+                group = storage.create_group(tmp_key)
                 try:
                     group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
                     group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
                     group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
                     group.attrs['complete'] = True
-                except BaseException:
                     if group_key in storage:
                         del storage[group_key]
+                    storage.move(tmp_key, group_key)
+                except BaseException:
+                    if tmp_key in storage:
+                        del storage[tmp_key]
                     raise
             return
         os.makedirs(folder, exist_ok=True)

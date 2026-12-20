@@ -71,11 +71,16 @@ def resolve_hdf5_location(property_name, folder, base_folder=None):
         norm_base = os.path.normpath(raw_base)
         contained = False
         if norm_base == '.':
-            # Only treat paths explicitly anchored at '.' (e.g. '.' or './2_2_2')
-            # as belonging to a dot base folder so custom relative destinations
-            # such as 'other/2_2_2' keep their own HDF5 file.
+            # Treat paths anchored at base_folder (including equivalent CWD
+            # spellings like '.' or 'kaldo/..') as belonging to this base folder,
+            # while keeping unrelated relative destinations like 'other/2_2_2'
+            # in their own HDF5 file.
+            raw_base_stripped = raw_base.rstrip('/' + os.sep) or '.'
             contained = (
-                raw_folder == '.'
+                norm_folder == '.'
+                or raw_folder == raw_base_stripped
+                or raw_folder.startswith(raw_base_stripped + '/')
+                or raw_folder.startswith(raw_base_stripped + os.sep)
                 or raw_folder.startswith('./')
                 or raw_folder.startswith('.' + os.sep)
             )

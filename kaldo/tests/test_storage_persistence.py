@@ -564,3 +564,144 @@ def test_gamma_only_formatted_physical_mode_reload_preserves_shape_and_qhgk(tmp_
     assert pm_legacy.shape == (1, ph_legacy.n_modes)
     assert pm_legacy.dtype == bool
     np.testing.assert_array_equal(pm_legacy, pm_first)
+
+
+def test_resolve_hdf5_location_matches_equivalent_cwd_spellings(tmp_path, monkeypatch):
+    """Equivalent CWD spellings ('.' vs 'sub/..') resolve to the exact same HDF5 file and key."""
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    monkeypatch.chdir(tmp_path)
+    expected_h5 = str(tmp_path) + ".hdf5"
+
+    assert resolve_hdf5_location("frequency", "./2_2_2", ".") == (expected_h5, "2_2_2/frequency")
+    assert resolve_hdf5_location("frequency", "sub/../2_2_2", "sub/..") == (expected_h5, "2_2_2/frequency")
+    assert resolve_hdf5_location("frequency", "sub/..", "sub/..") == (expected_h5, "frequency")
+    assert resolve_hdf5_location("frequency", "other/2_2_2", "sub/..") == ("other/2_2_2.hdf5", "frequency")
+
+
+def test_conductivity_labels_isolate_broadening_shape_balanced_and_qsym(tmp_path):
+    """Conductivity paths separate non-default broadening_shape, is_balanced, and use_q_symmetry."""
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    shared = str(tmp_path / "cond_iso")
+    label = (
+        "<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/"
+        "<statistics>/<third_bandwidth>/<broadening_shape>/"
+        "<broadening_kernel>/<is_balanced>/<include_isotopes>/"
+        "<use_q_symmetry>/<method>/<length>/<finite_length_method>"
+    )
+    c_default = Conductivity(
+        phonons=Phonons(forceconstants=fc, kpts=[2, 2, 2], temperature=300, storage="memory", folder=shared),
+        method="rta",
+        storage="memory",
+    )
+    c_lorentz = Conductivity(
+        phonons=Phonons(
+            forceconstants=fc, kpts=[2, 2, 2], temperature=300, storage="memory", folder=shared,
+            broadening_shape="lorentz",
+        ),
+        method="rta",
+        storage="memory",
+    )
+    c_balanced = Conductivity(
+        phonons=Phonons(
+            forceconstants=fc, kpts=[2, 2, 2], temperature=300, storage="memory", folder=shared,
+            is_balanced=True,
+        ),
+        method="rta",
+        storage="memory",
+    )
+    c_qsym = Conductivity(
+        phonons=Phonons(
+            forceconstants=fc, kpts=[2, 2, 2], temperature=300, storage="memory", folder=shared,
+            use_q_symmetry=True,
+        ),
+        method="rta",
+        storage="memory",
+    )
+    p_def = c_default.get_folder_from_label(label)
+    assert p_def == f"{shared}/2_2_2/rta/300/quantum"
+    assert c_lorentz.get_folder_from_label(label) == f"{shared}/2_2_2/rta/300/quantum/br_lorentz"
+    assert c_balanced.get_folder_from_label(label) == f"{shared}/2_2_2/rta/300/quantum/balanced"
+    assert c_qsym.get_folder_from_label(label) == f"{shared}/2_2_2/rta/300/quantum/qsym"
+
+
+def test_hdf5_lambda_tuple_interrupted_replacement_preserves_previous_valid_group(tmp_path, monkeypatch):
+    """Interrupting an HDF5 lambda overwrite leaves the previously committed tuple intact."""
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    ph = Phonons(
+        forceconstants=fc,
+        kpts=[2, 2, 2],
+        temperature=300,
+        is_classic=False,
+        storage="hdf5",
+        folder=str(tmp_path / "atomic_replace"),
+    )
+    cond = Conductivity(phonons=ph, method="inverse", storage="hdf5")
+    folder = cond.get_folder_from_label("<temperature>/<statistics>")
+    l1 = np.array([1.0, 2.0])
+    p1 = np.eye(2)
+    pi1 = np.eye(2)
+    cond._save_lambda_tuple(folder, "replace_test", 0, l1, p1, pi1)
+
+    l2 = np.array([9.0, 10.0])
+    orig_create = h5py.Group.create_dataset
+
+    def interrupt_on_psi_inv(self_grp, name, *args, **kwargs):
+        if name == "psi_inv":
+            raise KeyboardInterrupt("simulated interrupt during overwrite")
+        return orig_create(self_grp, name, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(h5py.Group, "create_dataset", interrupt_on_psi_inv)
+        with pytest.raises(KeyboardInterrupt):
+            cond._save_lambda_tuple(folder, "replace_test", 0, l2, p1 * 2.0, pi1 * 0.5)
+
+    # Prior valid tuple must still load cleanly with no stray temp group left behind.
+    loaded_l, loaded_p, loaded_pi = cond._load_lambda_tuple(folder, "replace_test", 0)
+    np.testing.assert_allclose(loaded_l, l1)
+    np.testing.assert_allclose(loaded_p, p1)
+    np.testing.assert_allclose(loaded_pi, pi1)
+    h5_path, grp_key = cond._get_hdf5_location("lambda_tensor_replace_test_0", folder)
+    with h5py.File(h5_path, "r") as handle:
+        assert grp_key + ".__tmp__" not in handle
+
+
+def test_second_order_nac_short_range_respects_memory_storage(tmp_path, monkeypatch):
+    """SecondOrder with storage='memory' never reads or writes NAC short-range .npy files."""
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/mgo",
+        supercell=[5, 5, 5],
+        only_second=True,
+        format="qe-d3q",
+    )
+    second = fc.second
+    second.folder = str(tmp_path / "nac_mem")
+    second.storage = "memory"
+    # Bypass QE q2r dipole-subtracted shortcut so the Gonze short-range caching branch runs.
+    monkeypatch.setattr(second, "_qe_q2r_header", None, raising=False)
+    monkeypatch.setattr(second, "_is_dipole_subtracted", False, raising=False)
+    monkeypatch.setattr(second, "_refuse_dipole_subtracted_fc", lambda: None)
+    expected = np.ones((2, 2, 3, 3), dtype=float)
+    calls = {"count": 0}
+
+    def fake_calc(matrix=None):
+        calls["count"] += 1
+        return expected
+
+    monkeypatch.setattr(second, "calculate_nac_short_range_force_constants", fake_calc)
+    first = second.get_nac_short_range_force_constants()
+    again = second.get_nac_short_range_force_constants()
+    assert calls["count"] == 1
+    np.testing.assert_array_equal(first, expected)
+    np.testing.assert_array_equal(again, expected)
+    assert not (tmp_path / "nac_mem").exists()
