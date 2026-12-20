@@ -914,7 +914,10 @@
 <span class="sd">kaldo</span>
 <span class="sd">Anharmonic Lattice Dynamics</span>
 <span class="sd">&quot;&quot;&quot;</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">h5py</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">opt_einsum</span><span class="w"> </span><span class="kn">import</span> <span class="n">contract</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.phonons</span><span class="w"> </span><span class="kn">import</span> <span class="n">Phonons</span>
@@ -1077,7 +1080,6 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">is_classic</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">is_classic</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">third_bandwidth</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">third_bandwidth</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">include_isotopes</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">include_isotopes</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">ifc_cache_key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">ifc_cache_key</span>
 
         <span class="c1"># initalize QHGK method</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">diffusivity_bandwidth</span> <span class="o">=</span> <span class="n">diffusivity_bandwidth</span>
@@ -1155,8 +1157,9 @@
     <span class="nd">@lazy_property</span><span class="p">(</span>
         <span class="n">label</span><span class="o">=</span><span class="p">(</span>
             <span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&#39;</span>
-            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_kernel&gt;/&#39;</span>
-            <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
+            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_shape&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;broadening_kernel&gt;/&lt;is_balanced&gt;/&lt;include_isotopes&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;use_q_symmetry&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
         <span class="p">)</span>
     <span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">conductivity</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1200,8 +1203,9 @@
     <span class="nd">@lazy_property</span><span class="p">(</span>
         <span class="n">label</span><span class="o">=</span><span class="p">(</span>
             <span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&#39;</span>
-            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_kernel&gt;/&#39;</span>
-            <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
+            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_shape&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;broadening_kernel&gt;/&lt;is_balanced&gt;/&lt;include_isotopes&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;use_q_symmetry&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
         <span class="p">)</span>
     <span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">mean_free_path</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1233,8 +1237,9 @@
     <span class="nd">@lazy_property</span><span class="p">(</span>
         <span class="n">label</span><span class="o">=</span><span class="p">(</span>
             <span class="s1">&#39;&lt;diffusivity_bandwidth&gt;/&lt;diffusivity_threshold&gt;/&lt;temperature&gt;/&#39;</span>
-            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_kernel&gt;/&#39;</span>
-            <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
+            <span class="s1">&#39;&lt;statistics&gt;/&lt;third_bandwidth&gt;/&lt;broadening_shape&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;broadening_kernel&gt;/&lt;is_balanced&gt;/&lt;include_isotopes&gt;/&#39;</span>
+            <span class="s1">&#39;&lt;use_q_symmetry&gt;/&lt;method&gt;/&lt;length&gt;/&lt;finite_length_method&gt;&#39;</span>
         <span class="p">)</span>
     <span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">diffusivity</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1432,54 +1437,126 @@
         <span class="k">return</span> <span class="n">lambd</span></div>
 
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">calculate_lambda_tensor</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">alpha</span><span class="p">,</span> <span class="n">scattering_inverse</span><span class="p">):</span>
-        <span class="c1"># TODO: replace with same caching strategy as rest of code</span>
-        <span class="n">n_k_points</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span>
-        <span class="n">third_bandwidth</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">third_bandwidth</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">is_classic</span><span class="p">:</span>
-            <span class="n">stat_label</span> <span class="o">=</span> <span class="s1">&#39;c&#39;</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">stat_label</span> <span class="o">=</span> <span class="s1">&#39;q&#39;</span>
-        <span class="n">str_to_add</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">n_k_points</span><span class="p">)</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="n">alpha</span><span class="p">)</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">temperature</span><span class="p">))</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="n">stat_label</span>
-        <span class="n">lamdb_filename</span> <span class="o">=</span> <span class="s1">&#39;lamdb_&#39;</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="n">str_to_add</span>
-        <span class="n">psi_filename</span> <span class="o">=</span> <span class="s1">&#39;psi_&#39;</span> <span class="o">+</span> <span class="n">str_to_add</span>
-        <span class="n">psi_inv_filename</span> <span class="o">=</span> <span class="s1">&#39;psi_inv_&#39;</span> <span class="o">+</span> <span class="n">str_to_add</span>
-        <span class="k">if</span> <span class="n">third_bandwidth</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">lamdb_filename</span> <span class="o">=</span> <span class="n">lamdb_filename</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="n">third_bandwidth</span><span class="p">)</span>
-            <span class="n">psi_filename</span> <span class="o">=</span> <span class="n">psi_filename</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="n">third_bandwidth</span><span class="p">)</span>
-            <span class="n">psi_inv_filename</span> <span class="o">=</span> <span class="n">psi_inv_filename</span> <span class="o">+</span> <span class="s1">&#39;_&#39;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="n">third_bandwidth</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_load_lambda_tuple</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">folder</span><span class="p">,</span> <span class="n">cache_tag</span><span class="p">,</span> <span class="n">alpha</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Load the coherent ``(lambd, psi, psi_inv)`` decomposition unit from disk.&quot;&quot;&quot;</span>
+        <span class="n">unit_name</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;lambda_tensor_</span><span class="si">{</span><span class="n">cache_tag</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">alpha</span><span class="si">}</span><span class="s1">&#39;</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">==</span> <span class="s1">&#39;hdf5&#39;</span><span class="p">:</span>
+            <span class="n">hdf5_file</span><span class="p">,</span> <span class="n">group_key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_hdf5_location</span><span class="p">(</span><span class="n">unit_name</span><span class="p">,</span> <span class="n">folder</span><span class="p">)</span>
+            <span class="k">with</span> <span class="n">h5py</span><span class="o">.</span><span class="n">File</span><span class="p">(</span><span class="n">hdf5_file</span><span class="p">,</span> <span class="s1">&#39;r&#39;</span><span class="p">)</span> <span class="k">as</span> <span class="n">storage</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">group_key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="n">group_key</span><span class="p">)</span>
+                <span class="n">group</span> <span class="o">=</span> <span class="n">storage</span><span class="p">[</span><span class="n">group_key</span><span class="p">]</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">attrs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">&#39;complete&#39;</span><span class="p">,</span> <span class="kc">False</span><span class="p">))</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span>
+                    <span class="n">k</span> <span class="ow">in</span> <span class="n">group</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="p">(</span><span class="s1">&#39;lambd&#39;</span><span class="p">,</span> <span class="s1">&#39;psi&#39;</span><span class="p">,</span> <span class="s1">&#39;psi_inv&#39;</span><span class="p">)</span>
+                <span class="p">):</span>
+                    <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;Incomplete lambda decomposition group </span><span class="si">{</span><span class="n">group_key</span><span class="si">}</span><span class="s1">&#39;</span><span class="p">)</span>
+                <span class="k">return</span> <span class="n">group</span><span class="p">[</span><span class="s1">&#39;lambd&#39;</span><span class="p">][()],</span> <span class="n">group</span><span class="p">[</span><span class="s1">&#39;psi&#39;</span><span class="p">][()],</span> <span class="n">group</span><span class="p">[</span><span class="s1">&#39;psi_inv&#39;</span><span class="p">][()]</span>
+        <span class="n">target</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">unit_name</span> <span class="o">+</span> <span class="s1">&#39;.npz&#39;</span><span class="p">)</span>
+        <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="k">as</span> <span class="n">archive</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="n">k</span> <span class="ow">in</span> <span class="n">archive</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="p">(</span><span class="s1">&#39;lambd&#39;</span><span class="p">,</span> <span class="s1">&#39;psi&#39;</span><span class="p">,</span> <span class="s1">&#39;psi_inv&#39;</span><span class="p">)):</span>
+                <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;Incomplete lambda decomposition archive </span><span class="si">{</span><span class="n">target</span><span class="si">}</span><span class="s1">&#39;</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">archive</span><span class="p">[</span><span class="s1">&#39;lambd&#39;</span><span class="p">],</span> <span class="n">archive</span><span class="p">[</span><span class="s1">&#39;psi&#39;</span><span class="p">],</span> <span class="n">archive</span><span class="p">[</span><span class="s1">&#39;psi_inv&#39;</span><span class="p">]</span>
 
-        <span class="n">lamdb_filename</span> <span class="o">=</span> <span class="n">lamdb_filename</span> <span class="o">+</span> <span class="s1">&#39;.npy&#39;</span>
-        <span class="n">psi_filename</span> <span class="o">=</span> <span class="n">psi_filename</span> <span class="o">+</span> <span class="s1">&#39;.npy&#39;</span>
-        <span class="n">psi_inv_filename</span> <span class="o">=</span> <span class="n">psi_inv_filename</span> <span class="o">+</span> <span class="s1">&#39;.npy&#39;</span>
-
+    <span class="k">def</span><span class="w"> </span><span class="nf">_save_lambda_tuple</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">folder</span><span class="p">,</span> <span class="n">cache_tag</span><span class="p">,</span> <span class="n">alpha</span><span class="p">,</span> <span class="n">lambd</span><span class="p">,</span> <span class="n">psi</span><span class="p">,</span> <span class="n">psi_inv</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Atomically persist ``(lambd, psi, psi_inv)`` as a single coherent unit.&quot;&quot;&quot;</span>
+        <span class="n">unit_name</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;lambda_tensor_</span><span class="si">{</span><span class="n">cache_tag</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">alpha</span><span class="si">}</span><span class="s1">&#39;</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">==</span> <span class="s1">&#39;hdf5&#39;</span><span class="p">:</span>
+            <span class="n">hdf5_file</span><span class="p">,</span> <span class="n">group_key</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_get_hdf5_location</span><span class="p">(</span><span class="n">unit_name</span><span class="p">,</span> <span class="n">folder</span><span class="p">)</span>
+            <span class="n">parent_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">hdf5_file</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">parent_dir</span><span class="p">:</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">parent_dir</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">with</span> <span class="n">h5py</span><span class="o">.</span><span class="n">File</span><span class="p">(</span><span class="n">hdf5_file</span><span class="p">,</span> <span class="s1">&#39;a&#39;</span><span class="p">)</span> <span class="k">as</span> <span class="n">storage</span><span class="p">:</span>
+                <span class="n">tmp_key</span> <span class="o">=</span> <span class="n">group_key</span> <span class="o">+</span> <span class="s1">&#39;.__tmp__&#39;</span>
+                <span class="n">bak_key</span> <span class="o">=</span> <span class="n">group_key</span> <span class="o">+</span> <span class="s1">&#39;.__bak__&#39;</span>
+                <span class="k">if</span> <span class="n">tmp_key</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                    <span class="k">del</span> <span class="n">storage</span><span class="p">[</span><span class="n">tmp_key</span><span class="p">]</span>
+                <span class="k">if</span> <span class="n">group_key</span> <span class="ow">in</span> <span class="n">storage</span> <span class="ow">and</span> <span class="n">bak_key</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                    <span class="k">del</span> <span class="n">storage</span><span class="p">[</span><span class="n">bak_key</span><span class="p">]</span>
+                <span class="n">group</span> <span class="o">=</span> <span class="n">storage</span><span class="o">.</span><span class="n">create_group</span><span class="p">(</span><span class="n">tmp_key</span><span class="p">)</span>
+                <span class="k">try</span><span class="p">:</span>
+                    <span class="n">group</span><span class="o">.</span><span class="n">create_dataset</span><span class="p">(</span><span class="s1">&#39;lambd&#39;</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">lambd</span><span class="p">,</span> <span class="n">chunks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">compression</span><span class="o">=</span><span class="s1">&#39;gzip&#39;</span><span class="p">,</span> <span class="n">compression_opts</span><span class="o">=</span><span class="mi">9</span><span class="p">)</span>
+                    <span class="n">group</span><span class="o">.</span><span class="n">create_dataset</span><span class="p">(</span><span class="s1">&#39;psi&#39;</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">psi</span><span class="p">,</span> <span class="n">chunks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">compression</span><span class="o">=</span><span class="s1">&#39;gzip&#39;</span><span class="p">,</span> <span class="n">compression_opts</span><span class="o">=</span><span class="mi">9</span><span class="p">)</span>
+                    <span class="n">group</span><span class="o">.</span><span class="n">create_dataset</span><span class="p">(</span><span class="s1">&#39;psi_inv&#39;</span><span class="p">,</span> <span class="n">data</span><span class="o">=</span><span class="n">psi_inv</span><span class="p">,</span> <span class="n">chunks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">compression</span><span class="o">=</span><span class="s1">&#39;gzip&#39;</span><span class="p">,</span> <span class="n">compression_opts</span><span class="o">=</span><span class="mi">9</span><span class="p">)</span>
+                    <span class="n">group</span><span class="o">.</span><span class="n">attrs</span><span class="p">[</span><span class="s1">&#39;complete&#39;</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+                    <span class="k">if</span> <span class="n">group_key</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                        <span class="n">storage</span><span class="o">.</span><span class="n">move</span><span class="p">(</span><span class="n">group_key</span><span class="p">,</span> <span class="n">bak_key</span><span class="p">)</span>
+                    <span class="n">storage</span><span class="o">.</span><span class="n">move</span><span class="p">(</span><span class="n">tmp_key</span><span class="p">,</span> <span class="n">group_key</span><span class="p">)</span>
+                <span class="k">except</span> <span class="ne">BaseException</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">group_key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">storage</span> <span class="ow">and</span> <span class="n">bak_key</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                        <span class="n">storage</span><span class="o">.</span><span class="n">move</span><span class="p">(</span><span class="n">bak_key</span><span class="p">,</span> <span class="n">group_key</span><span class="p">)</span>
+                    <span class="k">if</span> <span class="n">tmp_key</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                        <span class="k">del</span> <span class="n">storage</span><span class="p">[</span><span class="n">tmp_key</span><span class="p">]</span>
+                    <span class="k">raise</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">bak_key</span> <span class="ow">in</span> <span class="n">storage</span><span class="p">:</span>
+                        <span class="k">del</span> <span class="n">storage</span><span class="p">[</span><span class="n">bak_key</span><span class="p">]</span>
+            <span class="k">return</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">target</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">unit_name</span> <span class="o">+</span> <span class="s1">&#39;.npz&#39;</span><span class="p">)</span>
+        <span class="n">fd</span><span class="p">,</span> <span class="n">tmp_path</span> <span class="o">=</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">mkstemp</span><span class="p">(</span><span class="nb">dir</span><span class="o">=</span><span class="n">folder</span><span class="p">,</span> <span class="n">prefix</span><span class="o">=</span><span class="n">unit_name</span> <span class="o">+</span> <span class="s1">&#39;.&#39;</span><span class="p">,</span> <span class="n">suffix</span><span class="o">=</span><span class="s1">&#39;.npz&#39;</span><span class="p">)</span>
+        <span class="n">replaced</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">lamdb_filename</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_psi</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">psi_filename</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_psi_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">psi_inv_filename</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">FileNotFoundError</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
-            <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="n">err</span><span class="p">)</span>
-            <span class="n">n_phonons</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_phonons</span>
-            <span class="n">physical_mode</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">physical_mode</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_phonons</span><span class="p">)</span>
-            <span class="n">velocity</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">velocity</span><span class="o">.</span><span class="n">real</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">n_phonons</span><span class="p">,</span> <span class="mi">3</span><span class="p">))[</span><span class="n">physical_mode</span><span class="p">,</span> <span class="p">:]</span>
-            <span class="n">heat_capacity</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">heat_capacity</span><span class="o">.</span><span class="n">flatten</span><span class="p">()[</span><span class="n">physical_mode</span><span class="p">]</span>
-            <span class="n">sqr_heat_capacity</span> <span class="o">=</span> <span class="n">heat_capacity</span> <span class="o">**</span> <span class="mf">0.5</span>
+            <span class="k">with</span> <span class="n">os</span><span class="o">.</span><span class="n">fdopen</span><span class="p">(</span><span class="n">fd</span><span class="p">,</span> <span class="s1">&#39;wb&#39;</span><span class="p">)</span> <span class="k">as</span> <span class="n">handle</span><span class="p">:</span>
+                <span class="n">np</span><span class="o">.</span><span class="n">savez</span><span class="p">(</span><span class="n">handle</span><span class="p">,</span> <span class="n">lambd</span><span class="o">=</span><span class="n">lambd</span><span class="p">,</span> <span class="n">psi</span><span class="o">=</span><span class="n">psi</span><span class="p">,</span> <span class="n">psi_inv</span><span class="o">=</span><span class="n">psi_inv</span><span class="p">)</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">tmp_path</span><span class="p">,</span> <span class="n">target</span><span class="p">)</span>
+            <span class="n">replaced</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">replaced</span> <span class="ow">and</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">tmp_path</span><span class="p">):</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">unlink</span><span class="p">(</span><span class="n">tmp_path</span><span class="p">)</span>
 
-            <span class="n">v_new</span> <span class="o">=</span> <span class="n">velocity</span><span class="p">[:,</span> <span class="n">alpha</span><span class="p">]</span>
-            <span class="n">lambd_tensor</span> <span class="o">=</span> <span class="n">contract</span><span class="p">(</span><span class="s1">&#39;m,m,mn,n-&gt;mn&#39;</span><span class="p">,</span> <span class="n">sqr_heat_capacity</span><span class="p">,</span>
-                                    <span class="n">v_new</span><span class="p">,</span>
-                                    <span class="n">scattering_inverse</span><span class="p">,</span>
-                                    <span class="mi">1</span> <span class="o">/</span> <span class="n">sqr_heat_capacity</span><span class="p">)</span>
+<div class="viewcode-block" id="Conductivity.calculate_lambda_tensor">
+<a class="viewcode-back" href="../../docsource/api_conductivity.html#kaldo.conductivity.Conductivity.calculate_lambda_tensor">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">calculate_lambda_tensor</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">alpha</span><span class="p">,</span> <span class="n">scattering_inverse</span><span class="p">,</span> <span class="n">cache_tag</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Compute (and optionally cache) eigenpairs of the lambda tensor for axis ``alpha``.</span>
 
-            <span class="c1"># evals and evect equations</span>
-            <span class="c1"># lambd_tensor = psi.dot(np.diag(lambd)).dot(psi_inv)</span>
-            <span class="c1"># lambd_tensor.dot(psi) = psi.dot(np.diag(lambd))</span>
+<span class="sd">        Persistent disk reuse is enabled only when ``cache_tag`` identifies the</span>
+<span class="sd">        scattering-inverse construction (for example from</span>
+<span class="sd">        :meth:`calculate_conductivity_full`) and ``self.storage != &#39;memory&#39;``.</span>
+<span class="sd">        Direct calls supplying an arbitrary ``scattering_inverse`` always</span>
+<span class="sd">        evaluate from the passed matrix without reusing stale disk files.</span>
+<span class="sd">        &quot;&quot;&quot;</span>
+        <span class="n">use_disk_cache</span> <span class="o">=</span> <span class="n">cache_tag</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">!=</span> <span class="s1">&#39;memory&#39;</span>
+        <span class="k">if</span> <span class="n">use_disk_cache</span><span class="p">:</span>
+            <span class="n">label</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="s1">&#39;&lt;temperature&gt;/&lt;statistics&gt;/&lt;third_bandwidth&gt;/&#39;</span>
+                <span class="s1">&#39;&lt;broadening_shape&gt;/&lt;broadening_kernel&gt;/&lt;is_balanced&gt;/&#39;</span>
+                <span class="s1">&#39;&lt;include_isotopes&gt;/&lt;use_q_symmetry&gt;&#39;</span>
+            <span class="p">)</span>
+            <span class="n">folder</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_folder_from_label</span><span class="p">(</span><span class="n">label</span><span class="p">)</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi_inv</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_load_lambda_tuple</span><span class="p">(</span>
+                    <span class="n">folder</span><span class="p">,</span> <span class="n">cache_tag</span><span class="p">,</span> <span class="n">alpha</span>
+                <span class="p">)</span>
+                <span class="k">return</span>
+            <span class="k">except</span> <span class="p">(</span><span class="ne">FileNotFoundError</span><span class="p">,</span> <span class="ne">KeyError</span><span class="p">)</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
+                <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="n">err</span><span class="p">)</span>
 
-            <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">eig</span><span class="p">(</span><span class="n">lambd_tensor</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_psi_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">inv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_psi</span><span class="p">)</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">lamdb_filename</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="p">)</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">psi_filename</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi</span><span class="p">)</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">psi_inv_filename</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi_inv</span><span class="p">)</span>
+        <span class="n">n_phonons</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_phonons</span>
+        <span class="n">physical_mode</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">physical_mode</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">n_phonons</span><span class="p">)</span>
+        <span class="n">velocity</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">velocity</span><span class="o">.</span><span class="n">real</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="n">n_phonons</span><span class="p">,</span> <span class="mi">3</span><span class="p">))[</span><span class="n">physical_mode</span><span class="p">,</span> <span class="p">:]</span>
+        <span class="n">heat_capacity</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phonons</span><span class="o">.</span><span class="n">heat_capacity</span><span class="o">.</span><span class="n">flatten</span><span class="p">()[</span><span class="n">physical_mode</span><span class="p">]</span>
+        <span class="n">sqr_heat_capacity</span> <span class="o">=</span> <span class="n">heat_capacity</span> <span class="o">**</span> <span class="mf">0.5</span>
+
+        <span class="n">v_new</span> <span class="o">=</span> <span class="n">velocity</span><span class="p">[:,</span> <span class="n">alpha</span><span class="p">]</span>
+        <span class="n">lambd_tensor</span> <span class="o">=</span> <span class="n">contract</span><span class="p">(</span>
+            <span class="s1">&#39;m,m,mn,n-&gt;mn&#39;</span><span class="p">,</span>
+            <span class="n">sqr_heat_capacity</span><span class="p">,</span>
+            <span class="n">v_new</span><span class="p">,</span>
+            <span class="n">scattering_inverse</span><span class="p">,</span>
+            <span class="mi">1</span> <span class="o">/</span> <span class="n">sqr_heat_capacity</span><span class="p">,</span>
+        <span class="p">)</span>
+
+        <span class="c1"># evals and evect equations:</span>
+        <span class="c1"># lambd_tensor = psi.dot(np.diag(lambd)).dot(psi_inv)</span>
+        <span class="c1"># lambd_tensor.dot(psi) = psi.dot(np.diag(lambd))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">eig</span><span class="p">(</span><span class="n">lambd_tensor</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_psi_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">inv</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_psi</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">use_disk_cache</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_save_lambda_tuple</span><span class="p">(</span>
+                <span class="n">folder</span><span class="p">,</span> <span class="n">cache_tag</span><span class="p">,</span> <span class="n">alpha</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_psi_inv</span>
+            <span class="p">)</span></div>
+
 
 <div class="viewcode-block" id="Conductivity.calculate_conductivity_full">
 <a class="viewcode-back" href="../../docsource/api_conductivity.html#kaldo.conductivity.Conductivity.calculate_conductivity_full">[docs]</a>
@@ -1517,9 +1594,10 @@
                 <span class="n">np</span><span class="o">.</span><span class="n">diag</span><span class="p">(</span><span class="mi">1</span> <span class="o">/</span> <span class="n">reduced_evals</span><span class="p">))</span><span class="o">.</span><span class="n">dot</span><span class="p">((</span><span class="n">reduced_evects</span><span class="o">.</span><span class="n">T</span><span class="p">))</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">scattering_inverse</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">inv</span><span class="p">(</span><span class="n">gamma_tensor</span><span class="p">)</span>
+        <span class="n">cache_tag</span> <span class="o">=</span> <span class="s1">&#39;gamma_evects&#39;</span> <span class="k">if</span> <span class="n">is_using_gamma_tensor_evects</span> <span class="k">else</span> <span class="s1">&#39;inv&#39;</span>
         <span class="n">full_cond</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="n">n_phonons</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">3</span><span class="p">))</span>
         <span class="k">for</span> <span class="n">alpha</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">3</span><span class="p">):</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">calculate_lambda_tensor</span><span class="p">(</span><span class="n">alpha</span><span class="p">,</span> <span class="n">scattering_inverse</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">calculate_lambda_tensor</span><span class="p">(</span><span class="n">alpha</span><span class="p">,</span> <span class="n">scattering_inverse</span><span class="p">,</span> <span class="n">cache_tag</span><span class="o">=</span><span class="n">cache_tag</span><span class="p">)</span>
             <span class="n">forward_states</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span> <span class="o">&gt;</span> <span class="mi">0</span>
             <span class="n">lambd_p</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="p">[</span><span class="n">forward_states</span><span class="p">]</span>
             <span class="n">only_lambd_plus</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lambd</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>

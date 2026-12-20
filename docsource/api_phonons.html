@@ -1142,18 +1142,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#kaldo.phonons.Phonons.ifc_cache_key" class="md-nav__link">
-    
-      <span aria-label="Python property" class="objinfo-icon objinfo-icon__alias" title="Python property">P</span>
-    
-    <span class="md-ellipsis">
-      <span title="kaldo.phonons.Phonons.ifc_cache_key (Python property) — Return the current IFC topology/interpolation cache identity."><span>ifc_<wbr>cache_<wbr>key</span></span>
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#kaldo.phonons.Phonons.physical_mode" class="md-nav__link">
     
       <span aria-label="Python property" class="objinfo-icon objinfo-icon__alias" title="Python property">P</span>
@@ -2536,18 +2524,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#kaldo.phonons.Phonons.ifc_cache_key" class="md-nav__link">
-    
-      <span aria-label="Python property" class="objinfo-icon objinfo-icon__alias" title="Python property">P</span>
-    
-    <span class="md-ellipsis">
-      <span title="kaldo.phonons.Phonons.ifc_cache_key (Python property) — Return the current IFC topology/interpolation cache identity."><span>ifc_<wbr>cache_<wbr>key</span></span>
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#kaldo.phonons.Phonons.physical_mode" class="md-nav__link">
     
       <span aria-label="Python property" class="objinfo-icon objinfo-icon__alias" title="Python property">P</span>
@@ -3611,6 +3587,10 @@ Default: 1</p>
 </dd>
 <dt id="kaldo.phonons.Phonons.__init__.projection_output_dir"><span class="sig-name descname">projection_output_dir</span><span class="p"> : </span><span class="desctype"><span class="desctype">str, optional</span></span><a class="headerlink" href="#kaldo.phonons.Phonons.__init__.projection_output_dir" title="Permalink to this definition">¶</a></dt><dd><p>Directory used for restartable per-q projection checkpoints. If it is
 omitted, completed per-q results are retained in memory instead.
+Checkpoints are separated into clean subdirectories by reciprocal mesh,
+grid order, NAC state, explicit interpolation mode, frequency filter
+bounds, and broadening settings. Use a separate directory whenever
+force constants, structure, atomic masses, or polar/NAC inputs change.
 Default: None</p>
 </dd>
 <dt id="kaldo.phonons.Phonons.__init__.nac_bvk_supercell_matrix"><span class="sig-name descname">nac_bvk_supercell_matrix</span><span class="p"> : </span><span class="desctype"><span class="desctype">array-like (3, 3), optional</span></span><a class="headerlink" href="#kaldo.phonons.Phonons.__init__.nac_bvk_supercell_matrix" title="Permalink to this definition">¶</a></dt><dd><p>Born–von Karman grid used by the harmonic long-range correction.
@@ -3663,15 +3643,6 @@ per-mode invariance.</p></li>
 leaves the <a href="#id3"><span class="problematic" id="id4">|det(M)|</span></a> periodic classes, so the flag downgrades to the
 full q-point grid as soon as that support is known. Resolving it here
 keeps stored-artifact labels consistent with what is computed.</p>
-</dd></dl>
-
-<dl class="py property objdesc">
-<dt class="sig sig-object highlight py" id="kaldo.phonons.Phonons.ifc_cache_key">
-<em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">ifc_cache_key</span></span><a class="headerlink" href="#kaldo.phonons.Phonons.ifc_cache_key" title="Link to this definition">¶</a></dt>
-<dd><p>Return the current IFC topology/interpolation cache identity.</p>
-<p>The third-order object may be loaded after <code class="docutils literal notranslate"><span class="pre">Phonons</span></code> construction.
-Reading this property at storage time incorporates that object’s
-literal translation support without eagerly constructing it.</p>
 </dd></dl>
 
 <dl class="py property objdesc">

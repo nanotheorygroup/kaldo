@@ -1445,10 +1445,11 @@ commensurate q mesh may remain unchanged because periodically equivalent
 images have the same phase on that mesh. Unchanged commensurate frequencies
 therefore do not prove that derivatives or transport quantities used the same
 real-space geometry.</p>
-<p>Cache names include the resolved interpolation and translation support, so
-results produced by an older representation are not silently reused. Old
-cache directories may remain on disk and can be deleted when they are no
-longer needed.</p>
+<p>On-disk storage paths use clean, human-readable physical settings (such as
+<code class="docutils literal notranslate"><span class="pre">/periodic</span></code> or <code class="docutils literal notranslate"><span class="pre">/wigner_seitz</span></code> when an explicit override is requested). When
+switching force-constant inputs, atomic masses, or upgrading from older
+releases across an interpolation fix, use a fresh <code class="docutils literal notranslate"><span class="pre">folder</span></code> (and fresh
+<code class="docutils literal notranslate"><span class="pre">projection_output_dir</span></code> if set) so stale caches are not reused.</p>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading">¶</a></h2>
 <h3 id="a-warning-says-explicit-translations-are-being-folded">A warning says explicit translations are being folded<a class="headerlink" href="#a-warning-says-explicit-translations-are-being-folded" title="Link to this heading">¶</a></h3>
 <p>The input file stores literal lattice translations, but an explicit override

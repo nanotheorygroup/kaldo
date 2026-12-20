@@ -1096,6 +1096,18 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#kaldo.conductivity.Conductivity.calculate_lambda_tensor" class="md-nav__link">
+    
+      <span aria-label="Python method" class="objinfo-icon objinfo-icon__procedure" title="Python method">M</span>
+    
+    <span class="md-ellipsis">
+      <span title="kaldo.conductivity.Conductivity.calculate_lambda_tensor (Python method) — Compute (and optionally cache) eigenpairs of the lambda tensor for axis alpha."><span>calculate_<wbr>lambda_<wbr>tensor</span></span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#kaldo.conductivity.Conductivity.calculate_conductivity_full" class="md-nav__link">
     
       <span aria-label="Python method" class="objinfo-icon objinfo-icon__procedure" title="Python method">M</span>
@@ -1736,6 +1748,18 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#kaldo.conductivity.Conductivity.calculate_lambda_tensor" class="md-nav__link">
+    
+      <span aria-label="Python method" class="objinfo-icon objinfo-icon__procedure" title="Python method">M</span>
+    
+    <span class="md-ellipsis">
+      <span title="kaldo.conductivity.Conductivity.calculate_lambda_tensor (Python method) — Compute (and optionally cache) eigenpairs of the lambda tensor for axis alpha."><span>calculate_<wbr>lambda_<wbr>tensor</span></span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#kaldo.conductivity.Conductivity.calculate_conductivity_full" class="md-nav__link">
     
       <span aria-label="Python method" class="objinfo-icon objinfo-icon__procedure" title="Python method">M</span>
@@ -1927,6 +1951,17 @@ The matrix returns k vectors for each mode and has units of inverse Angstroms.</
 <dd class="field-even"><p>np array</p>
 </dd>
 </dl>
+</dd></dl>
+
+<dl class="py method objdesc">
+<dt class="sig sig-object highlight py" id="kaldo.conductivity.Conductivity.calculate_lambda_tensor">
+<span class="sig-name descname"><span class="pre">calculate_lambda_tensor</span></span><span class="sig-paren">(</span><span class="sig-param-decl"><em class="sig-param"><a class="n reference internal" href="#kaldo.conductivity.Conductivity.calculate_lambda_tensor" title="kaldo.conductivity.Conductivity.calculate_lambda_tensor.alpha (Python parameter)"><span class="n"><span class="pre">alpha</span></span></a></em>, </span><span class="sig-param-decl"><em class="sig-param"><a class="n reference internal" href="#kaldo.conductivity.Conductivity.calculate_lambda_tensor" title="kaldo.conductivity.Conductivity.calculate_lambda_tensor.scattering_inverse (Python parameter)"><span class="n"><span class="pre">scattering_inverse</span></span></a></em>, </span><span class="sig-param-decl"><em class="sig-param"><a class="n reference internal" href="#kaldo.conductivity.Conductivity.calculate_lambda_tensor" title="kaldo.conductivity.Conductivity.calculate_lambda_tensor.cache_tag (Python parameter)"><span class="n"><span class="pre">cache_tag</span></span></a><span class="o"><span class="pre">=</span></span><code class="code python default_value docutils literal highlight highlight-python"><span class="kc">None</span></code></em></span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/kaldo/conductivity.html#Conductivity.calculate_lambda_tensor"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#kaldo.conductivity.Conductivity.calculate_lambda_tensor" title="Link to this definition">¶</a></dt>
+<dd><p>Compute (and optionally cache) eigenpairs of the lambda tensor for axis <code class="docutils literal notranslate"><span class="pre">alpha</span></code>.</p>
+<p>Persistent disk reuse is enabled only when <code class="docutils literal notranslate"><span class="pre">cache_tag</span></code> identifies the
+scattering-inverse construction (for example from
+<a class="reference internal" href="#kaldo.conductivity.Conductivity.calculate_conductivity_full" title="kaldo.conductivity.Conductivity.calculate_conductivity_full (Python method) — This calculates the conductivity using the full solution of the space-dependent Boltzmann Transport Equation."><code class="xref py py-meth docutils literal notranslate"><span class="pre">calculate_conductivity_full()</span></code></a>) and <code class="docutils literal notranslate"><span class="pre">self.storage</span> <span class="pre">!=</span> <span class="pre">'memory'</span></code>.
+Direct calls supplying an arbitrary <code class="docutils literal notranslate"><span class="pre">scattering_inverse</span></code> always
+evaluate from the passed matrix without reusing stale disk files.</p>
 </dd></dl>
 
 <dl class="py method objdesc">

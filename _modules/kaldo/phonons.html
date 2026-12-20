@@ -917,15 +917,11 @@
 <span class="sd">&quot;&quot;&quot;</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">hashlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">sha256</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SimpleNamespace</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">is_calculated</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">lazy_property</span><span class="p">,</span> <span class="n">Storable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">FOLDER_NAME</span><span class="p">,</span> <span class="n">frequency_filter_components</span><span class="p">,</span> <span class="n">is_calculated</span><span class="p">,</span> <span class="n">lazy_property</span><span class="p">,</span> <span class="n">pbc_components</span><span class="p">,</span> <span class="n">Storable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.helpers.logger</span><span class="w"> </span><span class="kn">import</span> <span class="n">log_size</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.storable</span><span class="w"> </span><span class="kn">import</span> <span class="n">FOLDER_NAME</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.grid</span><span class="w"> </span><span class="kn">import</span> <span class="n">QGrid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">kaldo.observables.forceconstant</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">require_full_pbc_for_nac</span><span class="p">,</span>
@@ -1260,32 +1256,32 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_load_kpoint_projection</span><span class="p">(</span><span class="n">output_dir</span><span class="p">,</span> <span class="n">index_k</span><span class="p">,</span> <span class="n">n_modes</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Load per-k-point projection results from disk.&quot;&quot;&quot;</span>
     <span class="n">path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_dir</span><span class="p">,</span> <span class="sa">f</span><span class="s1">&#39;kpt_</span><span class="si">{</span><span class="n">index_k</span><span class="si">:</span><span class="s1">05d</span><span class="si">}</span><span class="s1">.npz&#39;</span><span class="p">)</span>
-    <span class="n">data</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-    <span class="n">results</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">mu</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_modes</span><span class="p">):</span>
-        <span class="n">phase_list</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">pot_list</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">for</span> <span class="n">ip</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2</span><span class="p">):</span>
-            <span class="n">prefix</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;mu</span><span class="si">{</span><span class="n">mu</span><span class="si">}</span><span class="s1">_ip</span><span class="si">{</span><span class="n">ip</span><span class="si">}</span><span class="s1">&#39;</span>
-            <span class="n">phase_key</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_indices&#39;</span>
-            <span class="k">if</span> <span class="n">phase_key</span> <span class="ow">in</span> <span class="n">data</span><span class="p">:</span>
-                <span class="n">phase_list</span><span class="o">.</span><span class="n">append</span><span class="p">((</span>
-                    <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_indices&#39;</span><span class="p">],</span>
-                    <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_values&#39;</span><span class="p">],</span>
-                    <span class="nb">tuple</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_shape&#39;</span><span class="p">]),</span>
-                <span class="p">))</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">phase_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
-            <span class="n">pot_key</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_indices&#39;</span>
-            <span class="k">if</span> <span class="n">pot_key</span> <span class="ow">in</span> <span class="n">data</span><span class="p">:</span>
-                <span class="n">pot_list</span><span class="o">.</span><span class="n">append</span><span class="p">((</span>
-                    <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_indices&#39;</span><span class="p">],</span>
-                    <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_values&#39;</span><span class="p">],</span>
-                    <span class="nb">tuple</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_shape&#39;</span><span class="p">]),</span>
-                <span class="p">))</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">pot_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
-        <span class="n">results</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">phase_list</span><span class="p">,</span> <span class="n">pot_list</span><span class="p">))</span>
+    <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="k">as</span> <span class="n">data</span><span class="p">:</span>
+        <span class="n">results</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">mu</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_modes</span><span class="p">):</span>
+            <span class="n">phase_list</span> <span class="o">=</span> <span class="p">[]</span>
+            <span class="n">pot_list</span> <span class="o">=</span> <span class="p">[]</span>
+            <span class="k">for</span> <span class="n">ip</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2</span><span class="p">):</span>
+                <span class="n">prefix</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;mu</span><span class="si">{</span><span class="n">mu</span><span class="si">}</span><span class="s1">_ip</span><span class="si">{</span><span class="n">ip</span><span class="si">}</span><span class="s1">&#39;</span>
+                <span class="n">phase_key</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_indices&#39;</span>
+                <span class="k">if</span> <span class="n">phase_key</span> <span class="ow">in</span> <span class="n">data</span><span class="p">:</span>
+                    <span class="n">phase_list</span><span class="o">.</span><span class="n">append</span><span class="p">((</span>
+                        <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_indices&#39;</span><span class="p">],</span>
+                        <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_values&#39;</span><span class="p">],</span>
+                        <span class="nb">tuple</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_phase_shape&#39;</span><span class="p">]),</span>
+                    <span class="p">))</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">phase_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
+                <span class="n">pot_key</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_indices&#39;</span>
+                <span class="k">if</span> <span class="n">pot_key</span> <span class="ow">in</span> <span class="n">data</span><span class="p">:</span>
+                    <span class="n">pot_list</span><span class="o">.</span><span class="n">append</span><span class="p">((</span>
+                        <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_indices&#39;</span><span class="p">],</span>
+                        <span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_values&#39;</span><span class="p">],</span>
+                        <span class="nb">tuple</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s1">_pot_shape&#39;</span><span class="p">]),</span>
+                    <span class="p">))</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">pot_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
+            <span class="n">results</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">phase_list</span><span class="p">,</span> <span class="n">pot_list</span><span class="p">))</span>
     <span class="k">return</span> <span class="n">results</span>
 
 
@@ -1446,6 +1442,10 @@
 <span class="sd">    projection_output_dir : str, optional</span>
 <span class="sd">        Directory used for restartable per-q projection checkpoints. If it is</span>
 <span class="sd">        omitted, completed per-q results are retained in memory instead.</span>
+<span class="sd">        Checkpoints are separated into clean subdirectories by reciprocal mesh,</span>
+<span class="sd">        grid order, NAC state, explicit interpolation mode, frequency filter</span>
+<span class="sd">        bounds, and broadening settings. Use a separate directory whenever</span>
+<span class="sd">        force constants, structure, atomic masses, or polar/NAC inputs change.</span>
 <span class="sd">        Default: None</span>
 <span class="sd">    nac_bvk_supercell_matrix : array-like (3, 3), optional</span>
 <span class="sd">        Born--von Karman grid used by the harmonic long-range correction.</span>
@@ -1650,27 +1650,6 @@
             <span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation_resolved</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_second_support_digest</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">second</span><span class="o">.</span><span class="n">translation_support</span><span class="o">.</span><span class="n">digest</span>
-        <span class="p">)</span>
-        <span class="c1"># Third-order IFCs are commonly constructed lazily.  Include their</span>
-        <span class="c1"># declared lattice topology without forcing that construction, so two</span>
-        <span class="c1"># calculations with different IFC3 supercells cannot share a cache</span>
-        <span class="c1"># namespace merely because ``forceconstants._third`` is still None.</span>
-        <span class="n">third_supercell</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span>
-            <span class="nb">getattr</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="p">,</span>
-                <span class="s2">&quot;third_supercell&quot;</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">supercell</span><span class="p">,</span>
-            <span class="p">),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="n">third_supercell</span><span class="o">.</span><span class="n">shape</span> <span class="o">==</span> <span class="p">(</span><span class="mi">3</span><span class="p">,):</span>
-            <span class="n">third_supercell</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">diag</span><span class="p">(</span><span class="n">third_supercell</span><span class="p">)</span>
-        <span class="n">third_topology_digest</span> <span class="o">=</span> <span class="n">sha256</span><span class="p">(</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">third_supercell</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">&quot;&lt;i8&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">tobytes</span><span class="p">()</span>
-        <span class="p">)</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_third_topology_digest</span> <span class="o">=</span> <span class="n">third_topology_digest</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">supercell</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">supercell</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">prod</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kpts</span><span class="p">))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">n_atoms</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">n_atoms</span>
@@ -1733,81 +1712,6 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">use_q_symmetry</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_use_q_symmetry</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
 
-    <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">ifc_cache_key</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the current IFC topology/interpolation cache identity.</span>
-
-<span class="sd">        The third-order object may be loaded after ``Phonons`` construction.</span>
-<span class="sd">        Reading this property at storage time incorporates that object&#39;s</span>
-<span class="sd">        literal translation support without eagerly constructing it.</span>
-<span class="sd">        &quot;&quot;&quot;</span>
-        <span class="n">digests</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_second_support_digest</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_third_topology_digest</span><span class="p">]</span>
-        <span class="n">loaded_third</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="p">,</span> <span class="s2">&quot;_third&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">loaded_third</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">digests</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">loaded_third</span><span class="o">.</span><span class="n">translation_support</span><span class="o">.</span><span class="n">digest</span><span class="p">)</span>
-        <span class="n">third_hint</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">loaded_third</span><span class="p">,</span> <span class="s2">&quot;ifc_interpolation_hint&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="n">second</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">second</span>
-        <span class="n">second_pbc</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">second</span><span class="o">.</span><span class="n">atoms</span><span class="o">.</span><span class="n">pbc</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;auto&quot;</span><span class="p">:</span>
-            <span class="n">harmonic_live</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="s2">&quot;wigner-seitz&quot;</span>
-                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">False</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_polar_data</span>
-                <span class="k">else</span> <span class="n">resolve_ifc_interpolation</span><span class="p">(</span><span class="n">second</span><span class="p">,</span> <span class="s2">&quot;auto&quot;</span><span class="p">)</span>
-            <span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">harmonic_live</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
-        <span class="n">key</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="s2">&quot;v4_req-&quot;</span>
-            <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
-            <span class="o">+</span> <span class="s2">&quot;_harm-&quot;</span>
-            <span class="o">+</span> <span class="n">harmonic_live</span>
-            <span class="o">+</span> <span class="s2">&quot;_third-&quot;</span>
-            <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="n">third_hint</span> <span class="ow">or</span> <span class="s2">&quot;source&quot;</span><span class="p">)</span>
-            <span class="o">+</span> <span class="s2">&quot;_&quot;</span>
-            <span class="o">+</span> <span class="s2">&quot;_&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">digest</span><span class="p">[:</span><span class="mi">16</span><span class="p">]</span> <span class="k">for</span> <span class="n">digest</span> <span class="ow">in</span> <span class="n">digests</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">third_atoms</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">loaded_third</span><span class="p">,</span> <span class="s2">&quot;atoms&quot;</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="c1"># A lazily declared or minimally stubbed IFC3 object shares the</span>
-        <span class="c1"># harmonic boundary conditions until it carries its own atoms.</span>
-        <span class="n">third_pbc</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="nb">tuple</span><span class="p">(</span><span class="nb">bool</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">third_atoms</span><span class="o">.</span><span class="n">pbc</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">third_atoms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="n">second_pbc</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">second_pbc</span><span class="p">)</span> <span class="ow">and</span> <span class="p">(</span><span class="n">loaded_third</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">all</span><span class="p">(</span><span class="n">third_pbc</span><span class="p">)):</span>
-            <span class="c1"># Fully periodic keys keep the exact historical format.</span>
-            <span class="k">return</span> <span class="n">key</span>
-        <span class="c1"># Partial periodicity changes how ``auto`` resolves on a live object,</span>
-        <span class="c1"># so append the live boundary conditions and effective modes.</span>
-        <span class="k">if</span> <span class="n">loaded_third</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">third_live</span> <span class="o">=</span> <span class="s2">&quot;lazy&quot;</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">third_target</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">loaded_third</span>
-                <span class="k">if</span> <span class="n">third_atoms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="k">else</span> <span class="n">SimpleNamespace</span><span class="p">(</span>
-                    <span class="n">ifc_interpolation_hint</span><span class="o">=</span><span class="n">third_hint</span><span class="p">,</span>
-                    <span class="n">translation_support</span><span class="o">=</span><span class="n">loaded_third</span><span class="o">.</span><span class="n">translation_support</span><span class="p">,</span>
-                    <span class="n">atoms</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">forceconstants</span><span class="o">.</span><span class="n">second</span><span class="o">.</span><span class="n">atoms</span><span class="p">,</span>
-                <span class="p">)</span>
-            <span class="p">)</span>
-            <span class="n">third_live</span> <span class="o">=</span> <span class="n">resolve_ifc_interpolation</span><span class="p">(</span>
-                <span class="n">third_target</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span>
-            <span class="p">)</span>
-        <span class="n">second_mask</span> <span class="o">=</span> <span class="s2">&quot;&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="s2">&quot;1&quot;</span> <span class="k">if</span> <span class="n">periodic</span> <span class="k">else</span> <span class="s2">&quot;0&quot;</span> <span class="k">for</span> <span class="n">periodic</span> <span class="ow">in</span> <span class="n">second_pbc</span><span class="p">)</span>
-        <span class="n">third_mask</span> <span class="o">=</span> <span class="s2">&quot;&quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="s2">&quot;1&quot;</span> <span class="k">if</span> <span class="n">periodic</span> <span class="k">else</span> <span class="s2">&quot;0&quot;</span> <span class="k">for</span> <span class="n">periodic</span> <span class="ow">in</span> <span class="n">third_pbc</span><span class="p">)</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="n">key</span>
-            <span class="o">+</span> <span class="s2">&quot;_pbc-&quot;</span>
-            <span class="o">+</span> <span class="n">second_mask</span>
-            <span class="o">+</span> <span class="s2">&quot;-&quot;</span>
-            <span class="o">+</span> <span class="n">third_mask</span>
-            <span class="o">+</span> <span class="s2">&quot;_live-&quot;</span>
-            <span class="o">+</span> <span class="n">harmonic_live</span>
-            <span class="o">+</span> <span class="s2">&quot;-&quot;</span>
-            <span class="o">+</span> <span class="n">third_live</span>
-        <span class="p">)</span>
-
     <span class="k">def</span><span class="w"> </span><span class="nf">_has_fixed_third_bandwidth</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Return whether an explicit fixed third_bandwidth overrides adaptive sigma.&quot;&quot;&quot;</span>
         <span class="n">tb</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">third_bandwidth</span>
@@ -1818,40 +1722,51 @@
         <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">tb</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_broadening_kernel_cache_component</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the cache path component for adaptive non-default kernels.</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the path component for adaptive non-default broadening kernels.</span>
 
 <span class="sd">        Returns ``None`` for default ShengBTE or when an explicit</span>
 <span class="sd">        ``third_bandwidth`` overrides adaptive broadening, matching the worker</span>
 <span class="sd">        branch in :func:`_compute_kpoint_projection`. For adaptive TDEP, emits</span>
-<span class="sd">        ``kern_tdep_sigma_thz`` (plus a round-trip prefactor suffix when</span>
-<span class="sd">        ``smearing_prefactor != 1.0``) so cyclic-THz caches stay isolated from</span>
-<span class="sd">        released ``kern_tdep`` caches.</span>
+<span class="sd">        ``kern_tdep`` (plus a prefactor suffix when ``smearing_prefactor != 1.0``).</span>
 <span class="sd">        &quot;&quot;&quot;</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_fixed_third_bandwidth</span><span class="p">()</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span> <span class="o">==</span> <span class="s2">&quot;shengbte&quot;</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span> <span class="o">==</span> <span class="s2">&quot;tdep&quot;</span><span class="p">:</span>
-            <span class="n">component</span> <span class="o">=</span> <span class="s2">&quot;kern_tdep_sigma_thz&quot;</span>
+            <span class="n">component</span> <span class="o">=</span> <span class="s2">&quot;kern_tdep&quot;</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">smearing_prefactor</span> <span class="o">!=</span> <span class="mf">1.0</span><span class="p">:</span>
                 <span class="n">component</span> <span class="o">+=</span> <span class="s2">&quot;_sp&quot;</span> <span class="o">+</span> <span class="nb">repr</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">smearing_prefactor</span><span class="p">))</span>
             <span class="k">return</span> <span class="n">component</span>
         <span class="k">return</span> <span class="s2">&quot;kern_&quot;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">broadening_kernel</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_projection_resume_dir</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">support_digest</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the namespaced resume directory for ``projection_output_dir``.&quot;&quot;&quot;</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_projection_resume_dir</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return the physical-parameter resume directory under ``projection_output_dir``.&quot;&quot;&quot;</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">projection_output_dir</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
-        <span class="c1"># Resume files are numerical results, not generic work markers.</span>
-        <span class="c1"># Put each interpolation/support topology and adaptive non-default</span>
-        <span class="c1"># broadening kernel in its own namespace so stale or other-kernel</span>
-        <span class="c1"># checkpoints cannot satisfy a run.</span>
-        <span class="n">output_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+        <span class="n">parts</span> <span class="o">=</span> <span class="p">[</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">projection_output_dir</span><span class="p">,</span>
-            <span class="s2">&quot;ifc_&quot;</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_cache_key</span> <span class="o">+</span> <span class="s2">&quot;_&quot;</span> <span class="o">+</span> <span class="n">support_digest</span><span class="p">[:</span><span class="mi">16</span><span class="p">],</span>
-        <span class="p">)</span>
-        <span class="n">kernel_component</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_broadening_kernel_cache_component</span><span class="p">()</span>
-        <span class="k">if</span> <span class="n">kernel_component</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">output_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_dir</span><span class="p">,</span> <span class="n">kernel_component</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">output_dir</span>
+            <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kpts</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="si">}</span><span class="s2">_</span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kpts</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span><span class="si">}</span><span class="s2">_</span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">kpts</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">,</span>
+        <span class="p">]</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_grid_type</span> <span class="o">!=</span> <span class="s2">&quot;C&quot;</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;grid_&quot;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_grid_type</span><span class="p">))</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nac_requested</span> <span class="ow">is</span> <span class="kc">False</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;nac_off&quot;</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="kc">True</span> <span class="ow">or</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_polar_data</span><span class="p">):</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;nac&quot;</span><span class="p">)</span>
+        <span class="n">parts</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">pbc_components</span><span class="p">(</span><span class="bp">self</span><span class="p">))</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;periodic&quot;</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;periodic&quot;</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">ifc_interpolation</span> <span class="o">==</span> <span class="s2">&quot;wigner-seitz&quot;</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;wigner_seitz&quot;</span><span class="p">)</span>
+        <span class="n">parts</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">frequency_filter_components</span><span class="p">(</span><span class="bp">self</span><span class="p">))</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">broadening_shape</span> <span class="o">!=</span> <span class="s2">&quot;gauss&quot;</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;br_&quot;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">broadening_shape</span><span class="p">))</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_has_fixed_third_bandwidth</span><span class="p">():</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">&quot;tb_&quot;</span> <span class="o">+</span> <span class="nb">str</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">third_bandwidth</span><span class="p">))))</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">kernel_component</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_broadening_kernel_cache_component</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">kernel_component</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">kernel_component</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="o">*</span><span class="n">parts</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_folder_path_components</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">label</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Get folder path components for Phonons-specific attributes.&quot;&quot;&quot;</span>
@@ -1904,7 +1819,9 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_load_formatted_property</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">property_name</span><span class="p">,</span> <span class="n">name</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Override formatted loading for Phonons-specific properties&quot;&quot;&quot;</span>
         <span class="k">if</span> <span class="n">property_name</span> <span class="o">==</span> <span class="s1">&#39;physical_mode&#39;</span><span class="p">:</span>
-            <span class="n">loaded</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">name</span> <span class="o">+</span> <span class="s1">&#39;.dat&#39;</span><span class="p">,</span> <span class="n">skiprows</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">loaded</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_load_formatted_property</span><span class="p">(</span><span class="n">property_name</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">loaded</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">loaded</span><span class="o">.</span><span class="n">size</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_modes</span><span class="p">:</span>
+                <span class="n">loaded</span> <span class="o">=</span> <span class="n">loaded</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_modes</span><span class="p">))</span>
             <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="n">loaded</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">bool</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="k">return</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_load_formatted_property</span><span class="p">(</span><span class="n">property_name</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
@@ -2593,25 +2510,31 @@
                     <span class="s2">&quot;Partial-periodic nanowires and slabs need an &quot;</span>
                     <span class="s2">&quot;axis-restricted image search, which is not implemented.&quot;</span>
                 <span class="p">)</span>
-        <span class="k">if</span> <span class="n">property_name</span> <span class="o">==</span> <span class="s1">&#39;_sparse_phase_and_potential&#39;</span> <span class="ow">and</span> <span class="nb">format</span> <span class="o">==</span> <span class="s1">&#39;numpy&#39;</span><span class="p">:</span>
-            <span class="c1"># Custom loading for sparse tensors from per-mu numpy arrays</span>
-            <span class="n">base_name</span> <span class="o">=</span> <span class="n">folder</span> <span class="o">+</span> <span class="s1">&#39;/&#39;</span> <span class="o">+</span> <span class="n">property_name</span>
-            
-            <span class="c1"># Load list of which mus exist</span>
-            <span class="n">saved_mus</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_list.npy&#39;</span><span class="p">)</span>
-            
-            <span class="c1"># Determine total number of mus needed</span>
+        <span class="k">if</span> <span class="n">property_name</span> <span class="o">==</span> <span class="s1">&#39;_sparse_phase_and_potential&#39;</span> <span class="ow">and</span> <span class="nb">format</span> <span class="o">!=</span> <span class="s1">&#39;memory&#39;</span><span class="p">:</span>
+            <span class="c1"># Custom loading for sparse tensors from per-mu numeric .npz archives</span>
+            <span class="n">base_name</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">property_name</span><span class="p">)</span>
+            <span class="n">saved_mus</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_list.npy&#39;</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
             <span class="n">n_phonons</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_phonons</span>
-            
-            <span class="c1"># Initialize per_mu_data with correct size</span>
             <span class="n">per_mu_data</span> <span class="o">=</span> <span class="p">[{</span><span class="s1">&#39;exists&#39;</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span> <span class="s1">&#39;tensors&#39;</span><span class="p">:</span> <span class="p">[]}</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_phonons</span><span class="p">)]</span>
-            
-            <span class="c1"># Load existing mu data</span>
+
             <span class="k">for</span> <span class="n">nu_single</span> <span class="ow">in</span> <span class="n">saved_mus</span><span class="p">:</span>
-                <span class="n">mu_filename</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_</span><span class="si">{</span><span class="n">nu_single</span><span class="si">}</span><span class="s1">.npy&#39;</span>
-                <span class="n">mu_data</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">mu_filename</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
-                <span class="n">per_mu_data</span><span class="p">[</span><span class="n">nu_single</span><span class="p">]</span> <span class="o">=</span> <span class="n">mu_data</span>
-            
+                <span class="n">nu_idx</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">nu_single</span><span class="p">)</span>
+                <span class="n">mu_filename</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_</span><span class="si">{</span><span class="n">nu_idx</span><span class="si">}</span><span class="s1">.npz&#39;</span>
+                <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">mu_filename</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="k">as</span> <span class="n">archive</span><span class="p">:</span>
+                    <span class="n">tensors</span> <span class="o">=</span> <span class="p">[]</span>
+                    <span class="k">for</span> <span class="n">is_plus</span> <span class="ow">in</span> <span class="n">archive</span><span class="p">[</span><span class="s1">&#39;is_plus&#39;</span><span class="p">]:</span>
+                        <span class="n">ip_idx</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">is_plus</span><span class="p">)</span>
+                        <span class="n">tensors</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                            <span class="p">{</span>
+                                <span class="s1">&#39;is_plus&#39;</span><span class="p">:</span> <span class="n">ip_idx</span><span class="p">,</span>
+                                <span class="s1">&#39;indices&#39;</span><span class="p">:</span> <span class="n">archive</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_indices&#39;</span><span class="p">],</span>
+                                <span class="s1">&#39;phase_values&#39;</span><span class="p">:</span> <span class="n">archive</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_phase_values&#39;</span><span class="p">],</span>
+                                <span class="s1">&#39;potential_values&#39;</span><span class="p">:</span> <span class="n">archive</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_potential_values&#39;</span><span class="p">],</span>
+                                <span class="s1">&#39;dense_shape&#39;</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">archive</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_dense_shape&#39;</span><span class="p">]</span><span class="o">.</span><span class="n">tolist</span><span class="p">()),</span>
+                            <span class="p">}</span>
+                        <span class="p">)</span>
+                    <span class="n">per_mu_data</span><span class="p">[</span><span class="n">nu_idx</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="s1">&#39;exists&#39;</span><span class="p">:</span> <span class="nb">bool</span><span class="p">(</span><span class="n">tensors</span><span class="p">),</span> <span class="s1">&#39;tensors&#39;</span><span class="p">:</span> <span class="n">tensors</span><span class="p">}</span>
+
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_convert_per_mu_arrays_to_sparse_tensors</span><span class="p">(</span><span class="n">per_mu_data</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="c1"># Use parent method for other properties</span>
@@ -2622,35 +2545,35 @@
 <span class="sd">        Override to handle custom storage for sparse tensors.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
         <span class="k">if</span> <span class="n">property_name</span> <span class="o">==</span> <span class="s1">&#39;_sparse_phase_and_potential&#39;</span><span class="p">:</span>
-            <span class="k">if</span> <span class="nb">format</span> <span class="o">==</span> <span class="s1">&#39;numpy&#39;</span><span class="p">:</span>
-                <span class="c1"># Custom storage for sparse tensors as per-mu numpy arrays</span>
-                <span class="n">sparse_phase</span><span class="p">,</span> <span class="n">sparse_potential</span> <span class="o">=</span> <span class="n">data</span>
-                <span class="n">per_mu_data</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_convert_sparse_tensors_to_per_mu_arrays</span><span class="p">(</span><span class="n">sparse_phase</span><span class="p">,</span> <span class="n">sparse_potential</span><span class="p">)</span>
-                
-                <span class="c1"># Save each mu separately</span>
-                <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">folder</span><span class="p">):</span>
-                    <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">folder</span><span class="p">)</span>
-                    
-                <span class="n">base_name</span> <span class="o">=</span> <span class="n">folder</span> <span class="o">+</span> <span class="s1">&#39;/&#39;</span> <span class="o">+</span> <span class="n">property_name</span>
-                
-                <span class="c1"># Save only mus that have data</span>
-                <span class="n">saved_mus</span> <span class="o">=</span> <span class="p">[]</span>
-                <span class="k">for</span> <span class="n">nu_single</span><span class="p">,</span> <span class="n">mu_data</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">per_mu_data</span><span class="p">):</span>
-                    <span class="k">if</span> <span class="n">mu_data</span><span class="p">[</span><span class="s1">&#39;exists&#39;</span><span class="p">]:</span>
-                        <span class="n">mu_filename</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_</span><span class="si">{</span><span class="n">nu_single</span><span class="si">}</span><span class="s1">.npy&#39;</span>
-                        <span class="n">np</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">mu_filename</span><span class="p">,</span> <span class="n">mu_data</span><span class="p">,</span> <span class="n">allow_pickle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-                        <span class="n">saved_mus</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">nu_single</span><span class="p">)</span>
-                
-                <span class="c1"># Save list of which mus exist</span>
-                <span class="n">np</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_list.npy&#39;</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">saved_mus</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
-                
-                <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1"> stored as </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">saved_mus</span><span class="p">)</span><span class="si">}</span><span class="s1"> per-mu arrays&#39;</span><span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="c1"># Sparse tensors cannot be saved in formatted text format</span>
-                <span class="c1"># Force numpy format for this property type</span>
-                <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;Sparse tensors cannot be saved in </span><span class="si">{</span><span class="nb">format</span><span class="si">}</span><span class="s1"> format. Using numpy format instead.&#39;</span><span class="p">)</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_save_property</span><span class="p">(</span><span class="n">property_name</span><span class="p">,</span> <span class="n">folder</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s1">&#39;numpy&#39;</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">format</span> <span class="o">==</span> <span class="s1">&#39;memory&#39;</span><span class="p">:</span>
+                <span class="k">return</span>
+            <span class="k">if</span> <span class="nb">format</span> <span class="o">!=</span> <span class="s1">&#39;numpy&#39;</span><span class="p">:</span>
+                <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s1">&#39;Sparse tensors cannot be saved in </span><span class="si">{</span><span class="nb">format</span><span class="si">}</span><span class="s1"> format. Using numeric npz storage instead.&#39;</span>
+                <span class="p">)</span>
+            <span class="n">sparse_phase</span><span class="p">,</span> <span class="n">sparse_potential</span> <span class="o">=</span> <span class="n">data</span>
+            <span class="n">per_mu_data</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_convert_sparse_tensors_to_per_mu_arrays</span><span class="p">(</span><span class="n">sparse_phase</span><span class="p">,</span> <span class="n">sparse_potential</span><span class="p">)</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="n">base_name</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">property_name</span><span class="p">)</span>
+
+            <span class="n">saved_mus</span> <span class="o">=</span> <span class="p">[]</span>
+            <span class="k">for</span> <span class="n">nu_single</span><span class="p">,</span> <span class="n">mu_data</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">per_mu_data</span><span class="p">):</span>
+                <span class="k">if</span> <span class="n">mu_data</span><span class="p">[</span><span class="s1">&#39;exists&#39;</span><span class="p">]:</span>
+                    <span class="n">arrays</span> <span class="o">=</span> <span class="p">{}</span>
+                    <span class="n">present_is_plus</span> <span class="o">=</span> <span class="p">[]</span>
+                    <span class="k">for</span> <span class="n">tensor_data</span> <span class="ow">in</span> <span class="n">mu_data</span><span class="p">[</span><span class="s1">&#39;tensors&#39;</span><span class="p">]:</span>
+                        <span class="n">ip_idx</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">tensor_data</span><span class="p">[</span><span class="s1">&#39;is_plus&#39;</span><span class="p">])</span>
+                        <span class="n">present_is_plus</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">ip_idx</span><span class="p">)</span>
+                        <span class="n">arrays</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_indices&#39;</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">tensor_data</span><span class="p">[</span><span class="s1">&#39;indices&#39;</span><span class="p">])</span>
+                        <span class="n">arrays</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_phase_values&#39;</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">tensor_data</span><span class="p">[</span><span class="s1">&#39;phase_values&#39;</span><span class="p">])</span>
+                        <span class="n">arrays</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_potential_values&#39;</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">tensor_data</span><span class="p">[</span><span class="s1">&#39;potential_values&#39;</span><span class="p">])</span>
+                        <span class="n">arrays</span><span class="p">[</span><span class="sa">f</span><span class="s1">&#39;ip</span><span class="si">{</span><span class="n">ip_idx</span><span class="si">}</span><span class="s1">_dense_shape&#39;</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">tensor_data</span><span class="p">[</span><span class="s1">&#39;dense_shape&#39;</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+                    <span class="n">arrays</span><span class="p">[</span><span class="s1">&#39;is_plus&#39;</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">present_is_plus</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">)</span>
+                    <span class="n">np</span><span class="o">.</span><span class="n">savez</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_</span><span class="si">{</span><span class="n">nu_single</span><span class="si">}</span><span class="s1">.npz&#39;</span><span class="p">,</span> <span class="o">**</span><span class="n">arrays</span><span class="p">)</span>
+                    <span class="n">saved_mus</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">nu_single</span><span class="p">)</span>
+
+            <span class="n">np</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1">_mu_list.npy&#39;</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">saved_mus</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">))</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s1">&#39;</span><span class="si">{</span><span class="n">base_name</span><span class="si">}</span><span class="s1"> stored as </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">saved_mus</span><span class="p">)</span><span class="si">}</span><span class="s1"> per-mu archives&#39;</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="c1"># Use parent method for other properties</span>
             <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_save_property</span><span class="p">(</span><span class="n">property_name</span><span class="p">,</span> <span class="n">folder</span><span class="p">,</span> <span class="n">data</span><span class="p">,</span> <span class="nb">format</span><span class="p">)</span>
@@ -2992,8 +2915,9 @@
 
 <span class="sd">        Sparse IFCs remain sparse until the normal-mode contraction. Work is</span>
 <span class="sd">        distributed over initial q points, with optional per-q restart files</span>
-<span class="sd">        namespaced by interpolation provenance and support digest. The return</span>
-<span class="sd">        value is the pair ``(sparse_phase, sparse_potential)`` consumed by</span>
+<span class="sd">        organized by physical mesh, NAC, interpolation, frequency-filter, and</span>
+<span class="sd">        broadening settings under ``projection_output_dir``. The return value</span>
+<span class="sd">        is the pair ``(sparse_phase, sparse_potential)`` consumed by</span>
 <span class="sd">        :func:`kaldo.controllers.anharmonic.calculate_ps_and_gamma`.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
         <span class="c1"># IFC3 interpolation may expand the translation axes beyond the</span>
@@ -3087,7 +3011,7 @@
         <span class="p">)</span>
 
         <span class="n">worker_fn</span> <span class="o">=</span> <span class="n">functools</span><span class="o">.</span><span class="n">partial</span><span class="p">(</span><span class="n">_compute_kpoint_projection</span><span class="p">,</span> <span class="o">**</span><span class="n">shared</span><span class="p">)</span>
-        <span class="n">output_dir</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_projection_resume_dir</span><span class="p">(</span><span class="n">interpolation</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">digest</span><span class="p">)</span>
+        <span class="n">output_dir</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_projection_resume_dir</span><span class="p">()</span>
 
         <span class="c1"># Memory handling:</span>
         <span class="c1"># - output_dir set: write to disk inside the loop and DROP the</span>
