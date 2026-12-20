@@ -50,7 +50,7 @@ kALDo's `Storable` output tree (`formatted`, `numpy`, `hdf5`) is a **human-inspe
 
 - **Style**: line length 119 (see `setup.cfg` `[flake8]` and `[yapf]`). Indent 4 spaces, no tabs.
 - **Linting/formatting**: `flake8` and `yapf` are the configured tools. Don't introduce `ruff`/`black` without an explicit decision — it would touch every file.
-- **Testing**: tests live under `kaldo/tests/`, named `test_*.py`. Use `tmp_path` for filesystem isolation. Reference materials sit in subdirectories alongside the test files (e.g., `kaldo/tests/si-crystal/`). Use `np.testing.assert_allclose` with explicit `rtol`/`atol` chosen for the physics.
+- **Testing**: tests live under `kaldo/tests/`, named `test_*.py`. Use `tmp_path` for filesystem isolation. Reference materials sit in subdirectories alongside the test files (e.g., `kaldo/tests/si-crystal/`). Use `np.testing.assert_allclose` with explicit `rtol`/`atol` chosen for the physics. Do not silently edit, delete, skip, or loosen tolerances in pre-existing tests to make a change pass; if an existing test must change, call it out explicitly to the maintainer with the reason.
 - **Numerical code**: prefer `np.einsum` / `opt_einsum.contract` over chained `np.dot`/`np.tensordot`. Be explicit about dtype (`float64` vs `float32`). Don't compare floats with `==`.
 - **TensorFlow & GPU dispatch**: TensorFlow is a required dependency — top-level `import tensorflow as tf` is the project convention (do not wrap it in `try/except` pretending it is optional). GPU paths must still run cleanly on CPU-only machines.
 - **API hygiene & error handling**:
