@@ -8,14 +8,40 @@ logging = get_logger()
 
 LAZY_PREFIX = '_lazy__'
 FOLDER_NAME = 'data'
-_DIR_HDF5_NAME = '_kaldo.hdf5'
+
+
+def frequency_filter_components(owner):
+    """Return clean path segments for non-default ``min_frequency`` / ``max_frequency`` bounds."""
+    parts = []
+    if hasattr(owner, "min_frequency"):
+        min_freq = owner.min_frequency
+        if min_freq is None:
+            parts.append("fmin_none")
+        elif float(min_freq) != 0.0:
+            parts.append("fmin_" + repr(float(min_freq)))
+    if hasattr(owner, "max_frequency") and owner.max_frequency is not None:
+        parts.append("fmax_" + repr(float(owner.max_frequency)))
+    return parts
 
 
 def _hdf5_file_for_base(base_path):
-    """Return the ``.hdf5`` file path corresponding to a normalized base path."""
+    """Return a bijective ``.hdf5`` file path corresponding to ``base_path``.
+
+    Relative or absolute directory names map to ``<base_path>.hdf5``.
+    Dot and parent references (``.``, ``..``, ``../..``) resolve to their
+    canonical absolute directory path plus ``.hdf5`` so distinct folders never
+    collide. Filesystem roots (such as ``/`` or ``C:\\``) have no sibling path
+    and raise :class:`ValueError`.
+    """
     norm_base = os.path.normpath(base_path)
     if os.path.basename(norm_base) in ('', '.', '..'):
-        return os.path.normpath(os.path.join(norm_base, _DIR_HDF5_NAME))
+        abs_base = os.path.abspath(norm_base)
+        if os.path.dirname(abs_base) == abs_base:
+            raise ValueError(
+                f"Cannot resolve an HDF5 file path for filesystem root folder {base_path!r}; "
+                "specify a subdirectory."
+            )
+        return abs_base + '.hdf5'
     return norm_base + '.hdf5'
 
 
@@ -266,6 +292,8 @@ class Storable:
             base_folder += "/periodic"
         elif ifc_interp == "wigner-seitz":
             base_folder += "/wigner_seitz"
+        for freq_part in frequency_filter_components(cache_owner):
+            base_folder += "/" + freq_part
         return base_folder
     
     def _get_folder_path_components(self, label):

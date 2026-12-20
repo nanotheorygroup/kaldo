@@ -8,10 +8,8 @@ import functools
 import os
 import warnings
 
-from kaldo.storable import is_calculated
-from kaldo.storable import lazy_property, Storable
+from kaldo.storable import FOLDER_NAME, frequency_filter_components, is_calculated, lazy_property, Storable
 from kaldo.helpers.logger import log_size
-from kaldo.storable import FOLDER_NAME
 from kaldo.grid import QGrid
 from kaldo.observables.forceconstant import (
     require_full_pbc_for_nac,
@@ -531,9 +529,9 @@ class Phonons(Storable):
         Directory used for restartable per-q projection checkpoints. If it is
         omitted, completed per-q results are retained in memory instead.
         Checkpoints are separated into clean subdirectories by reciprocal mesh,
-        grid order, NAC-off / explicit interpolation mode, frequency filter
+        grid order, NAC state, explicit interpolation mode, frequency filter
         bounds, and broadening settings. Use a separate directory whenever
-        force constants, structure, or atomic masses change.
+        force constants, structure, atomic masses, or polar/NAC inputs change.
         Default: None
     nac_bvk_supercell_matrix : array-like (3, 3), optional
         Born--von Karman grid used by the harmonic long-range correction.
@@ -838,14 +836,13 @@ class Phonons(Storable):
             parts.append("grid_" + str(self._grid_type))
         if self._nac_requested is False:
             parts.append("nac_off")
+        elif self.is_nac is True or (self.is_nac is None and self._has_polar_data):
+            parts.append("nac")
         if self.ifc_interpolation == "periodic":
             parts.append("periodic")
         elif self.ifc_interpolation == "wigner-seitz":
             parts.append("wigner_seitz")
-        if self.min_frequency != 0.0:
-            parts.append("fmin_" + repr(float(self.min_frequency)))
-        if self.max_frequency is not None:
-            parts.append("fmax_" + repr(float(self.max_frequency)))
+        parts.extend(frequency_filter_components(self))
         if self.broadening_shape != "gauss":
             parts.append("br_" + str(self.broadening_shape))
         if self._has_fixed_third_bandwidth():
@@ -1998,8 +1995,9 @@ class Phonons(Storable):
 
         Sparse IFCs remain sparse until the normal-mode contraction. Work is
         distributed over initial q points, with optional per-q restart files
-        namespaced by interpolation provenance and support digest. The return
-        value is the pair ``(sparse_phase, sparse_potential)`` consumed by
+        organized by physical mesh, NAC, interpolation, frequency-filter, and
+        broadening settings under ``projection_output_dir``. The return value
+        is the pair ``(sparse_phase, sparse_potential)`` consumed by
         :func:`kaldo.controllers.anharmonic.calculate_ps_and_gamma`.
         """
         # IFC3 interpolation may expand the translation axes beyond the

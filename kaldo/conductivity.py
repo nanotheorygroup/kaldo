@@ -512,7 +512,9 @@ class Conductivity(Storable):
                 if group_key not in storage:
                     raise KeyError(group_key)
                 group = storage[group_key]
-                if not all(k in group for k in ('lambd', 'psi', 'psi_inv')):
+                if not bool(group.attrs.get('complete', False)) or not all(
+                    k in group for k in ('lambd', 'psi', 'psi_inv')
+                ):
                     raise KeyError(f'Incomplete lambda decomposition group {group_key}')
                 return group['lambd'][()], group['psi'][()], group['psi_inv'][()]
         target = os.path.join(folder, unit_name + '.npz')
@@ -537,7 +539,8 @@ class Conductivity(Storable):
                     group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
                     group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
                     group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
-                except Exception:
+                    group.attrs['complete'] = True
+                except BaseException:
                     if group_key in storage:
                         del storage[group_key]
                     raise
@@ -545,14 +548,15 @@ class Conductivity(Storable):
         os.makedirs(folder, exist_ok=True)
         target = os.path.join(folder, unit_name + '.npz')
         fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=unit_name + '.', suffix='.npz')
+        replaced = False
         try:
             with os.fdopen(fd, 'wb') as handle:
                 np.savez(handle, lambd=lambd, psi=psi, psi_inv=psi_inv)
             os.replace(tmp_path, target)
-        except Exception:
-            if os.path.exists(tmp_path):
+            replaced = True
+        finally:
+            if not replaced and os.path.exists(tmp_path):
                 os.unlink(tmp_path)
-            raise
 
     def calculate_lambda_tensor(self, alpha, scattering_inverse, cache_tag=None):
         """Compute (and optionally cache) eigenpairs of the lambda tensor for axis ``alpha``.
