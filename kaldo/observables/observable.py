@@ -7,8 +7,9 @@ from kaldo.storable import FOLDER_NAME
 from kaldo.helpers.logger import get_logger
 logging = get_logger()
 
-_OBSERVABLES_DIR = os.path.dirname(os.path.abspath(__file__))
 _INTERNAL_CONSTRUCTOR_NAMES = frozenset({"__init__", "from_supercell", "load"})
+_OBSERVABLES_PACKAGE = __package__ or "kaldo.observables"
+_OBSERVABLES_PACKAGE_PREFIX = _OBSERVABLES_PACKAGE + "."
 
 
 def _constructor_caller_stacklevel() -> int:
@@ -16,10 +17,13 @@ def _constructor_caller_stacklevel() -> int:
     frame = sys._getframe(1)
     level = 1
     while frame is not None:
-        filename = os.path.abspath(frame.f_code.co_filename)
+        module_name = frame.f_globals.get("__name__", "")
         in_observable_factory = (
             frame.f_code.co_name in _INTERNAL_CONSTRUCTOR_NAMES
-            and os.path.dirname(filename) == _OBSERVABLES_DIR
+            and (
+                module_name == _OBSERVABLES_PACKAGE
+                or module_name.startswith(_OBSERVABLES_PACKAGE_PREFIX)
+            )
         )
         if not in_observable_factory:
             return level
