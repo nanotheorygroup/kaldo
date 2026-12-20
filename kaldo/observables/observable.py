@@ -8,19 +8,20 @@ from kaldo.helpers.logger import get_logger
 logging = get_logger()
 
 _OBSERVABLES_DIR = os.path.dirname(os.path.abspath(__file__))
+_INTERNAL_CONSTRUCTOR_NAMES = frozenset({"__init__", "from_supercell", "load"})
 
 
 def _constructor_caller_stacklevel() -> int:
-    """Return the ``warnings.warn`` stacklevel of the first caller outside observable ``__init__``."""
+    """Return the ``warnings.warn`` stacklevel of the first caller outside observable constructors/factories."""
     frame = sys._getframe(1)
     level = 1
     while frame is not None:
         filename = os.path.abspath(frame.f_code.co_filename)
-        in_observable_init = (
-            frame.f_code.co_name == "__init__"
+        in_observable_factory = (
+            frame.f_code.co_name in _INTERNAL_CONSTRUCTOR_NAMES
             and os.path.dirname(filename) == _OBSERVABLES_DIR
         )
-        if not in_observable_init:
+        if not in_observable_factory:
             return level
         frame = frame.f_back
         level += 1

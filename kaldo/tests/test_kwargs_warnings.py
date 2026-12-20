@@ -86,6 +86,27 @@ def test_observable_and_subclasses_warn_on_unknown_arguments(si_phonons):
         )
     assert os.path.abspath(deep_rec[0].filename) == this_file
 
+    from kaldo.observables.forceconstant import ForceConstant
+    from kaldo.observables.thirdorder import ThirdOrder
+
+    with pytest.warns(FutureWarning, match="factory_typo") as fc_factory_rec:
+        ForceConstant.from_supercell(
+            atoms=si_phonons.atoms,
+            supercell=(1, 1, 1),
+            grid_type="C",
+            factory_typo=True,
+        )
+    assert os.path.abspath(fc_factory_rec[0].filename) == this_file
+
+    with pytest.warns(FutureWarning, match="third_factory_typo") as third_factory_rec:
+        ThirdOrder.from_supercell(
+            atoms=si_phonons.atoms,
+            supercell=(1, 1, 1),
+            grid_type="C",
+            third_factory_typo=True,
+        )
+    assert os.path.abspath(third_factory_rec[0].filename) == this_file
+
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
         HarmonicWithQ(
