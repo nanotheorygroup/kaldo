@@ -24,6 +24,23 @@ def frequency_filter_components(owner):
     return parts
 
 
+def pbc_components(owner):
+    """Return a clean path segment when periodic boundary conditions are non-default (not all True)."""
+    second = getattr(getattr(owner, "forceconstants", None), "second", None)
+    if second is None:
+        second = getattr(owner, "second", None)
+    atoms = getattr(second, "atoms", None)
+    if atoms is None:
+        atoms = getattr(owner, "atoms", None)
+    pbc = getattr(atoms, "pbc", None)
+    if pbc is None:
+        return []
+    pbc_flags = tuple(bool(p) for p in pbc)
+    if len(pbc_flags) == 3 and not all(pbc_flags):
+        return ["pbc_" + "".join("1" if p else "0" for p in pbc_flags)]
+    return []
+
+
 def _hdf5_file_for_base(base_path):
     """Return a bijective ``.hdf5`` file path corresponding to ``base_path``.
 
@@ -285,8 +302,12 @@ class Storable:
         cache_owner = getattr(self, "phonons", None)
         if cache_owner is None:
             cache_owner = self
+        if getattr(cache_owner, "_grid_type", "C") != "C":
+            base_folder += "/grid_" + str(cache_owner._grid_type)
         if getattr(cache_owner, "_nac_requested", None) is False:
             base_folder += "/nac_off"
+        for pbc_part in pbc_components(cache_owner):
+            base_folder += "/" + pbc_part
         ifc_interp = getattr(cache_owner, "ifc_interpolation", "auto")
         if ifc_interp == "periodic":
             base_folder += "/periodic"

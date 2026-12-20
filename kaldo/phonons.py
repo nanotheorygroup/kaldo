@@ -8,7 +8,7 @@ import functools
 import os
 import warnings
 
-from kaldo.storable import FOLDER_NAME, frequency_filter_components, is_calculated, lazy_property, Storable
+from kaldo.storable import FOLDER_NAME, frequency_filter_components, is_calculated, lazy_property, pbc_components, Storable
 from kaldo.helpers.logger import log_size
 from kaldo.grid import QGrid
 from kaldo.observables.forceconstant import (
@@ -838,6 +838,7 @@ class Phonons(Storable):
             parts.append("nac_off")
         elif self.is_nac is True or (self.is_nac is None and self._has_polar_data):
             parts.append("nac")
+        parts.extend(pbc_components(self))
         if self.ifc_interpolation == "periodic":
             parts.append("periodic")
         elif self.ifc_interpolation == "wigner-seitz":
@@ -904,7 +905,9 @@ class Phonons(Storable):
     def _load_formatted_property(self, property_name, name):
         """Override formatted loading for Phonons-specific properties"""
         if property_name == 'physical_mode':
-            loaded = np.loadtxt(name + '.dat', skiprows=1)
+            loaded = super()._load_formatted_property(property_name, name)
+            if loaded.ndim == 1 and loaded.size == self.n_k_points * self.n_modes:
+                loaded = loaded.reshape((self.n_k_points, self.n_modes))
             return np.round(loaded, 0).astype(bool)
         else:
             return super()._load_formatted_property(property_name, name)

@@ -400,3 +400,167 @@ def test_sparse_phase_and_potential_roundtrip_all_disk_formats(tmp_path, storage
     np.testing.assert_array_equal(restored_phase[3][0].indices.numpy(), idx)
     np.testing.assert_allclose(restored_phase[3][0].values.numpy(), [1.25, 0.5], rtol=0.0, atol=0.0)
     np.testing.assert_allclose(restored_pot[3][0].values.numpy(), [2.5, -0.75], rtol=0.0, atol=0.0)
+
+
+def test_grid_type_separates_storable_caches(tmp_path):
+    """grid_type='F' gets its own /grid_F folder and never loads 'C'-ordered frequencies."""
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    shared = str(tmp_path / "grid_order")
+    ph_c = Phonons(
+        forceconstants=fc,
+        kpts=[2, 3, 1],
+        temperature=300,
+        storage="numpy",
+        folder=shared,
+        grid_type="C",
+    )
+    ph_f = Phonons(
+        forceconstants=fc,
+        kpts=[2, 3, 1],
+        temperature=300,
+        storage="numpy",
+        folder=shared,
+        grid_type="F",
+    )
+    assert ph_c.get_folder_from_label("") == f"{shared}/2_3_1"
+    assert ph_f.get_folder_from_label("") == f"{shared}/2_3_1/grid_F"
+
+    freq_c = ph_c.frequency
+    freq_f = ph_f.frequency
+    # Row ordering differs between C and F on asymmetric meshes; reload must match memory.
+    ph_f_mem = Phonons(
+        forceconstants=fc,
+        kpts=[2, 3, 1],
+        temperature=300,
+        storage="memory",
+        grid_type="F",
+    )
+    np.testing.assert_allclose(freq_f, ph_f_mem.frequency, rtol=1e-12, atol=1e-12)
+    assert not np.allclose(freq_c, freq_f)
+
+
+def test_partial_pbc_separates_auto_interpolation_caches(tmp_path):
+    """Non-full PBC adds a readable pbc_xxx segment so 'auto' periodic fallback never hits full-PBC WS cache."""
+    fc_full = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    fc_partial = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    fc_partial.atoms.set_pbc((True, True, False))
+    fc_partial.second.atoms.set_pbc((True, True, False))
+
+    shared = str(tmp_path / "pbc_shared")
+    proj = str(tmp_path / "pbc_proj")
+    ph_full = Phonons(
+        forceconstants=fc_full,
+        kpts=[2, 2, 2],
+        temperature=300,
+        storage="numpy",
+        folder=shared,
+        projection_output_dir=proj,
+    )
+    ph_partial = Phonons(
+        forceconstants=fc_partial,
+        kpts=[2, 2, 2],
+        temperature=300,
+        storage="numpy",
+        folder=shared,
+        projection_output_dir=proj,
+    )
+    assert ph_full.get_folder_from_label("") == f"{shared}/2_2_2"
+    assert ph_partial.get_folder_from_label("") == f"{shared}/2_2_2/pbc_110"
+    assert ph_partial._projection_resume_dir() == f"{proj}/2_2_2/pbc_110"
+    assert fc_partial._third is None
+
+    # Populate full-PBC cache first, then confirm partial-PBC computes its own periodic-fallback frequencies.
+    _ = ph_full.frequency
+    freq_partial_disk = ph_partial.frequency
+    ph_partial_mem = Phonons(
+        forceconstants=fc_partial,
+        kpts=[2, 2, 2],
+        temperature=300,
+        storage="memory",
+    )
+    np.testing.assert_allclose(freq_partial_disk, ph_partial_mem.frequency, rtol=1e-12, atol=1e-12)
+
+
+def test_gamma_only_formatted_physical_mode_reload_preserves_shape_and_qhgk(tmp_path):
+    """Gamma-only formatted reload keeps physical_mode shape (1, n_modes) so QHGK skips acoustic modes."""
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    shared = str(tmp_path / "gamma_fmt")
+    ph_first = Phonons(
+        forceconstants=fc,
+        kpts=[1, 1, 1],
+        temperature=300,
+        is_classic=False,
+        storage="formatted",
+        folder=shared,
+    )
+    pm_first = ph_first.physical_mode
+    assert pm_first.shape == (1, ph_first.n_modes)
+    assert pm_first.dtype == bool
+    assert not np.any(pm_first[0, :3])
+
+    cond_first = Conductivity(
+        phonons=ph_first,
+        method="qhgk",
+        diffusivity_bandwidth=0.5,
+        storage="memory",
+    )
+    kappa_first = cond_first.conductivity.sum(axis=0)
+
+    # Fresh Phonons reloading formatted physical_mode from disk must retain (1, n_modes).
+    ph_reload = Phonons(
+        forceconstants=fc,
+        kpts=[1, 1, 1],
+        temperature=300,
+        is_classic=False,
+        storage="formatted",
+        folder=shared,
+    )
+    pm_reload = ph_reload.physical_mode
+    assert pm_reload.shape == (1, ph_reload.n_modes)
+    assert pm_reload.dtype == bool
+    np.testing.assert_array_equal(pm_reload, pm_first)
+
+    cond_reload = Conductivity(
+        phonons=ph_reload,
+        method="qhgk",
+        diffusivity_bandwidth=0.5,
+        storage="memory",
+    )
+    kappa_reload = cond_reload.conductivity.sum(axis=0)
+    np.testing.assert_allclose(kappa_reload, kappa_first, rtol=1e-6, atol=1e-6)
+
+    # Legacy headerless 1-D formatted physical_mode.dat also reshapes back to (1, n_modes).
+    pm_file = os.path.join(ph_reload.get_folder_from_label(""), "physical_mode.dat")
+    np.savetxt(pm_file, pm_first.reshape(-1), fmt="%d", header="legacy_no_shape")
+    ph_legacy = Phonons(
+        forceconstants=fc,
+        kpts=[1, 1, 1],
+        temperature=300,
+        is_classic=False,
+        storage="formatted",
+        folder=shared,
+    )
+    pm_legacy = ph_legacy.physical_mode
+    assert pm_legacy.shape == (1, ph_legacy.n_modes)
+    assert pm_legacy.dtype == bool
+    np.testing.assert_array_equal(pm_legacy, pm_first)
