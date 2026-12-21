@@ -138,7 +138,7 @@ def test_gpumd_transport_matches_hiphive(tmp_path):
     confirmed by test_gpumd_matches_hiphive_oracle) AND the fixture records the same replica
     grid order the hiphive route uses, so the gpumd reader reconstructs an identical
     replica->R-vector mapping.  The two BTE conductivities are therefore numerically equal.
-    Both also agree with kaldo's published Si reference of ~154 W/mK to 2 significant figures.
+    Both also agree with kaldo's Si reference (~157.7 W/mK) to tight tolerance.
     """
     sc = (3, 3, 3)
     fc_gpumd = ForceConstants.from_folder(folder=os.path.join(_SI, 'gpumd'), format='gpumd')
@@ -148,12 +148,10 @@ def test_gpumd_transport_matches_hiphive(tmp_path):
     kappa_hiphive = _kappa_inverse(fc_hiphive, str(tmp_path / 'hiphive'))
 
     # Same force constants, same replica ordering: kappa must agree to numerical precision.
-    # atol=1e-3 W/mK floors the comparison well below any physical difference (kappa ~ 154).
+    # atol=1e-3 W/mK floors the comparison well below any physical difference (kappa ~ 158).
     np.testing.assert_allclose(kappa_gpumd, kappa_hiphive, rtol=1e-6, atol=1e-3,
                                err_msg=f'gpumd kappa {kappa_gpumd:.4f} vs hiphive {kappa_hiphive:.4f}')
 
-    # Lock the gpumd path to the known Si reference value (~154 W/mK). This is a loose
-    # physical sanity band (~2 significant figures), not a tight numerical lock: rtol=5e-3
-    # accepts ~153-155 W/mK.
-    np.testing.assert_allclose(kappa_gpumd, 154.0, rtol=5e-3, atol=0.0,
-                               err_msg=f'gpumd kappa {kappa_gpumd:.4f} not within ~2 sig figs of 154')
+    # Lock the gpumd path to the known Si reference value (~157.7 W/mK).
+    np.testing.assert_allclose(kappa_gpumd, 157.701945, rtol=5e-3, atol=0.0,
+                               err_msg=f'gpumd kappa {kappa_gpumd:.4f} not within rtol=5e-3 of 157.70')

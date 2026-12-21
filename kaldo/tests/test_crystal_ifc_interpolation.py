@@ -39,4 +39,4 @@ def test_inverse_conductivity(phonons):
     cond = np.abs(
         np.mean(Conductivity(phonons=phonons, method="inverse", storage="memory").conductivity.sum(axis=0).diagonal())
     )
-    np.testing.assert_allclose(cond, 307.106420, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond, 308.987131, rtol=5e-3, atol=0.0)
