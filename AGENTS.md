@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file is the single source of truth for AI coding agents and contributors working in this repository (`CLAUDE.md` delegates here via `@AGENTS.md`).
+This file is the single source of truth for AI coding agents and contributors working in this repository.
 
 ## Project overview
 
