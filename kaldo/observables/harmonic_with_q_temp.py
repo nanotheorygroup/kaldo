@@ -89,7 +89,11 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         f_be = self.population.flatten()
         c_v_omega = (f_be[:, np.newaxis] - f_be[np.newaxis, :])
         diff_omega = (frequencies[:, np.newaxis] - frequencies[np.newaxis, :])
-        mask_degeneracy = np.where(diff_omega == 0, True, False)
+        freq_scale = np.maximum(
+            np.maximum(np.abs(frequencies[:, np.newaxis]), np.abs(frequencies[np.newaxis, :])),
+            1.0,
+        )
+        mask_degeneracy = np.abs(diff_omega) <= 1e-6 * freq_scale
 
         # value to do the division
         diff_omega[mask_degeneracy] = 1

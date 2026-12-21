@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file is the single source of truth for AI coding agents and contributors working in this repository (`CLAUDE.md` delegates here via `@AGENTS.md`).
+This file is the single source of truth for AI coding agents and contributors working in this repository.
 
 ## Project overview
 
@@ -57,13 +57,15 @@ kALDo's `Storable` output tree (`formatted`, `numpy`, `hdf5`) is a **human-inspe
   - Do not add silent `**kwargs` sinks to public constructors — validate arguments explicitly (or emit `FutureWarning` when deprecating legacy callers).
   - Do not mutate object state as a hidden side effect of reading a `@property` getter.
   - Do not use bare `except:` or blanket `except Exception:` blocks that silently swallow failures.
-- **Git & versioning**: `versioneer` manages package versions from git tags — never edit `kaldo/_version.py` or `versioneer.py` by hand. Never include AI co-authorship trailers (`Co-Authored-By: Claude`, etc.) in commit messages or PR descriptions.
+- **Simplicity & scope**: Keep fixes minimal and directly scoped to the issue. Do not overload boolean `is_*` flags with string modes, invent speculative defensive machinery (e.g., deleted-CWD fallbacks, multi-step crash-recovery state machines, synthetic stub shims), or write bloated monkeypatched tests for implausible edge cases. Push back on automated-review nitpicks that add complexity without fixing a real bug.
+- **Git, versioning & PRs**: `versioneer` manages package versions from git tags — never edit `kaldo/_version.py` or `versioneer.py` by hand. Write concise, plain-English commit messages and PR descriptions with no AI co-authorship trailers (`Co-Authored-By: Claude`, etc.) and no internal agent, model, or review-tool names; pass multiline PR bodies via `--body-file` (or single-quoted heredocs) so the shell never expands `$`.
 
 ## What is in scope
 
 This is a research library used by external groups for thermal-transport calculations. Changes should keep that scope. Avoid:
 
 - Adding heavyweight new frameworks unless `requirements.txt` already pulls them.
+- Introducing a new compute paradigm or low-level acceleration library (multithreading, multiprocessing/multicore pools, shared memory, Numba, Cython, ctypes/cffi, C/C++/Rust/CUDA extensions, JAX, PyTorch, CuPy, Dask, Ray) without explicit maintainer approval.
 - Breaking the CPU code path in pursuit of a GPU optimization.
 - Restructuring directories or changing public API names without a clear reason and migration note in the docs.
 - Reformatting unrelated files in the same PR as a logic change.
