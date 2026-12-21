@@ -1092,7 +1092,7 @@
                     <span class="nb">format</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;numpy&#39;</span><span class="p">,</span>
                     <span class="n">third_energy_threshold</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.</span><span class="p">,</span>
                     <span class="n">third_supercell</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-                    <span class="n">is_acoustic_sum</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+                    <span class="n">is_acoustic_sum</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
                     <span class="n">only_second</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
                     <span class="n">include_fourth</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
                     <span class="n">distance_threshold</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1142,9 +1142,11 @@
 <span class="sd">            Supercell topology for the third-order force constants. If not</span>
 <span class="sd">            supplied, the resolved second-order topology is used.</span>
 <span class="sd">            Default: ``None``</span>
-<span class="sd">        is_acoustic_sum : Bool, optional</span>
-<span class="sd">            If true, the acoustic sum rule is applied to the dynamical matrix.</span>
-<span class="sd">            Default is False</span>
+<span class="sd">        is_acoustic_sum : bool or None, optional</span>
+<span class="sd">            If True, the acoustic sum rule is applied to the second-order force</span>
+<span class="sd">            constants; if False, they are left unmodified. When None (default),</span>
+<span class="sd">            preserves the legacy per-format defaults (True for QE/VASP/ShengBTE</span>
+<span class="sd">            loaders, False otherwise).</span>
 <span class="sd">        only_second : bool, optional</span>
 <span class="sd">            Load only harmonic force constants and leave IFC3 unconstructed.</span>
 <span class="sd">            Default: False</span>
@@ -1226,7 +1228,7 @@
                    <span class="n">second_order</span><span class="o">=</span><span class="n">second_order</span><span class="p">,</span>
                    <span class="n">third_order</span><span class="o">=</span><span class="n">third_order</span><span class="p">,</span>
                    <span class="n">fourth_order</span><span class="o">=</span><span class="n">fourth_order</span><span class="p">,</span>
-                   <span class="n">is_acoustic_sum</span><span class="o">=</span><span class="n">is_acoustic_sum</span><span class="p">)</span></div>
+                   <span class="n">is_acoustic_sum</span><span class="o">=</span><span class="n">second_order</span><span class="o">.</span><span class="n">is_acoustic_sum</span><span class="p">)</span></div>
 
 
     <span class="nd">@staticmethod</span>
