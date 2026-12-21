@@ -30,7 +30,8 @@ def _calculate_antiresonant_diffusivity(omega, sij_left, sij_right, diffusivity_
     """Calculate the antiresonant diffusivity contribution with its exact (w_n - w_m)^2 / (4 w_n w_m) prefactor."""
     sigma = 2 * (diffusivity_bandwidth[:, np.newaxis] + diffusivity_bandwidth[np.newaxis, :])
     physical_mode = physical_mode.astype(bool)
-    mask = physical_mode[:, np.newaxis] & physical_mode[np.newaxis, :]
+    valid = physical_mode & (omega > 0)
+    mask = valid[:, np.newaxis] & valid[np.newaxis, :]
     w_n = omega[:, np.newaxis]
     w_m = omega[np.newaxis, :]
     kernel = curve(w_n + w_m, sigma) * np.pi

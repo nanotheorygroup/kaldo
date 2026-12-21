@@ -129,7 +129,8 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         physical_mode = self.physical_mode.flatten().astype(bool)
         f_be = self.population.flatten()
 
-        mask = physical_mode[:, np.newaxis] & physical_mode[np.newaxis, :]
+        valid = physical_mode & (frequencies > 0)
+        mask = valid[:, np.newaxis] & valid[np.newaxis, :]
         sum_omega = frequencies[:, np.newaxis] + frequencies[np.newaxis, :]
         sum_omega_safe = np.where(mask, sum_omega, 1.0)
         freq_sq = frequencies[:, np.newaxis] * frequencies[np.newaxis, :]

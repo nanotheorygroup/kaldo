@@ -1,8 +1,10 @@
+from types import SimpleNamespace
+
 import ase.units as units
 import numpy as np
 import pytest
 
-from kaldo.conductivity import Conductivity, calculate_diffusivity
+from kaldo.conductivity import Conductivity, _calculate_antiresonant_diffusivity, calculate_diffusivity
 from kaldo.controllers.dirac_kernel import lorentz_delta
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp
@@ -74,6 +76,31 @@ def test_antiresonant_heat_capacity_quantum_and_classical_limits():
     h_cl = HarmonicWithQTemp(q_point=q, second=fc.second, temperature=300.0, is_classic=True, storage="memory")
     c_anti_cl = h_cl._calculate_2d_heat_capacity_antiresonant()
     np.testing.assert_allclose(c_anti_cl, kB_J, rtol=1e-8, atol=0.0)
+
+
+def test_antiresonant_excludes_nonpositive_opposite_frequency_pairs():
+    """Opposite-sign imaginary/real frequency pairs (-f, +f) must stay finite and zeroed."""
+    stub = SimpleNamespace(
+        temperature=300.0,
+        hbar=units._hbar,
+        frequency=np.array([[-2.0, 0.0, 2.0, 5.0]]),
+        physical_mode=np.array([[True, True, True, True]]),
+        population=np.array([[0.0, 0.0, 1.5, 0.4]]),
+    )
+    c_anti = HarmonicWithQTemp._calculate_2d_heat_capacity_antiresonant(stub)
+    assert np.all(np.isfinite(c_anti))
+    np.testing.assert_allclose(c_anti[:2, :], 0.0, atol=0.0)
+    np.testing.assert_allclose(c_anti[:, :2], 0.0, atol=0.0)
+    assert c_anti[2, 3] > 0.0
+
+    omega = 2.0 * np.pi * stub.frequency.flatten()
+    bw = np.array([0.2, 0.0, 0.3, 0.4])
+    sij = np.ones((4, 4))
+    d_anti = _calculate_antiresonant_diffusivity(omega, sij, sij, bw, stub.physical_mode.flatten(), lorentz_delta)
+    assert np.all(np.isfinite(d_anti))
+    np.testing.assert_allclose(d_anti[:2, :], 0.0, atol=0.0)
+    np.testing.assert_allclose(d_anti[:, :2], 0.0, atol=0.0)
+    assert np.all(np.isfinite(c_anti * d_anti))
 
 
 def test_af_conductivity_without_antiresonant(phonons):
