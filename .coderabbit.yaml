@@ -7,7 +7,9 @@ early_access: false
 tone_instructions: >
   Concise and technical. Scientific Python library for thermal transport.
   Prioritize numerical correctness, storage-layout simplicity, dtype, and
-  GPU/CPU dispatch. Avoid cosmetic nitpicks; respect 119-char line length.
+  GPU/CPU dispatch. Avoid cosmetic nitpicks and speculative edge-case
+  hardening (deleted CWD, mid-write SIGINT rollbacks, synthetic stub shims);
+  respect 119-char line length.
 
 reviews:
   profile: chill
@@ -45,10 +47,10 @@ reviews:
     - path: "**"
       instructions: >
         Flag any commit message or PR description containing AI-attribution
-        trailers such as `Co-Authored-By: Claude`, `Co-Authored-By: <…>
-        @anthropic.com`, `Generated with Claude Code`, or a 🤖 emoji
-        followed by a Claude reference. Request removal before merge —
-        this project does not record AI co-authorship in git history.
+        trailers (such as `Co-Authored-By: Claude` or `Generated with Claude
+        Code`), internal agent/model/review-tool names, or shell-mangled text
+        (such as unquoted bash `$` expansion in LaTeX). Request cleanup before
+        merge.
     - path: "kaldo/**/*.py"
       instructions: >
         Numerical & TensorFlow conventions: flag float comparisons with `==`
@@ -58,7 +60,9 @@ reviews:
         in kaldo — top-level `import tensorflow as tf` is the project
         convention; do not flag it or suggest deferred imports.
         Design & hygiene: apply DRY (extract duplicated logic) and YAGNI (flag
-        speculative abstractions, unused parameters, and premature knobs).
+        speculative abstractions, unused parameters, overloaded boolean `is_*`
+        flags accepting string modes, and defensive machinery added for
+        implausible edge cases).
         Flag single-letter or cryptic variable names outside tight numerical
         loops (math symbols like `q`, `omega`, `gamma` are fine) and ALL_CAPS
         names that aren't module-level constants.
@@ -135,6 +139,15 @@ reviews:
           without altering existing tests should pass. Whenever existing tests
           are modified, list every changed test and verify whether any physics
           or numerical regression checks were weakened.
+      - name: "No Overengineering or Tool Leaks"
+        mode: "warning"
+        instructions: |
+          Warn if the PR overloads boolean `is_*` parameters with string modes,
+          adds speculative defensive machinery (such as deleted-CWD fallbacks,
+          multi-step crash-recovery state machines, or synthetic stub shims)
+          for implausible edge cases, adds disproportionate monkeypatched test
+          boilerplate, or leaks internal agent/model/review-tool names or
+          shell-mangled LaTeX in commit messages or PR descriptions.
   tools:
     ruff:
       enabled: false
