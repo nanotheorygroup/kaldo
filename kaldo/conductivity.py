@@ -54,10 +54,10 @@ def calculate_diffusivity(omega, sij_left, sij_right, diffusivity_bandwidth, phy
 def mfp_matthiessen(gamma, velocity, length, physical_mode):
     lambd_0 = np.zeros_like(velocity)
     for alpha in range(3):
-        if length is not None:
-            if length[alpha] and length[alpha] != 0:
-                gamma = gamma + 2 * abs(velocity[:, alpha]) / length[alpha]
-        lambd_0[physical_mode, alpha] = 1 / gamma[physical_mode] * velocity[physical_mode, alpha]
+        gamma_alpha = gamma
+        if length is not None and length[alpha] and length[alpha] != 0:
+            gamma_alpha = gamma + 2 * np.abs(velocity[:, alpha]) / length[alpha]
+        lambd_0[physical_mode, alpha] = 1 / gamma_alpha[physical_mode] * velocity[physical_mode, alpha]
     return lambd_0
 
 
@@ -547,7 +547,7 @@ class Conductivity(Storable):
             gamma = phonons.bandwidth.reshape(phonons.n_phonons)
 
             if finite_length_method == 'ms' and length is not None and length[alpha]:
-                gamma += 2 * np.abs(velocity[:, alpha]) / length[alpha]
+                gamma = gamma + 2 * np.abs(velocity[:, alpha]) / length[alpha]
 
             np.add(scattering_matrix, np.diag(gamma[physical_mode]), out=scattering_matrix)
             scattering_inverse = np.linalg.inv(scattering_matrix)
@@ -746,6 +746,13 @@ class Conductivity(Storable):
                                                                       is_rescaling_population=False)
             gamma = phonons.bandwidth.reshape(phonons.n_phonons)
             lambd_0 = mfp_matthiessen(gamma, velocity, matthiessen_length, physical_mode)
+            gamma_eff = np.repeat(gamma[physical_mode, np.newaxis], 3, axis=1).astype(np.float64)
+            if matthiessen_length is not None:
+                for alpha in range(3):
+                    if matthiessen_length[alpha] and matthiessen_length[alpha] != 0:
+                        gamma_eff[:, alpha] += (
+                            2.0 * np.abs(velocity[physical_mode, alpha]) / matthiessen_length[alpha]
+                        )
             lambd_n = np.zeros_like(lambd_0)
             avg_conductivity = None
             n_iteration = 0
@@ -759,8 +766,7 @@ class Conductivity(Storable):
                         if np.abs(avg_conductivity - new_avg_conductivity) < tolerance:
                             break
                 avg_conductivity = new_avg_conductivity
-                delta_lambd = 1 / phonons.bandwidth.reshape((phonons.n_phonons))[physical_mode, np.newaxis] \
-                              * scattering_matrix.dot(lambd_n[physical_mode, :])
+                delta_lambd = scattering_matrix.dot(lambd_n[physical_mode, :]) / gamma_eff
                 lambd_n[physical_mode, :] = lambd_0[physical_mode, :] + delta_lambd[:, :]
             logging.info('Number of self-consistent iterations: ' + str(n_iteration))
             return lambd_n

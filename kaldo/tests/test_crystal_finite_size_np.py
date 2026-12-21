@@ -40,7 +40,7 @@ def test_sc_finite_size_conductivity_ms(phonons):
             finite_length_method="ms",
         ).conductivity.sum(axis=0)[0, 0]
     )
-    np.testing.assert_allclose(cond_ms, 210.577436, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond_ms, 198.764287, rtol=5e-3, atol=0.0)
 
 
 def test_rta_finite_size_conductivity_ms(phonons):
@@ -59,3 +59,33 @@ def test_inverse_finite_size_conductivity_ms(phonons):
         ).conductivity.sum(axis=0)[0, 0]
     )
     np.testing.assert_allclose(cond_ms, 198.764287, rtol=5e-3, atol=0.0)
+
+
+def test_sc_finite_size_matches_inverse_on_all_axes(phonons):
+    """SC with Matthiessen boundary scattering matches inverse on constrained and unconstrained axes."""
+    bw_before = phonons.bandwidth.copy()
+    sc_diag = np.diag(
+        Conductivity(
+            phonons=phonons,
+            method="sc",
+            n_iterations=71,
+            storage="memory",
+            length=(1e4, 0, 0),
+            finite_length_method="ms",
+        ).conductivity.sum(axis=0)
+    )
+    inv_diag = np.diag(
+        Conductivity(
+            phonons=phonons,
+            method="inverse",
+            storage="memory",
+            length=(1e4, 0, 0),
+            finite_length_method="ms",
+        ).conductivity.sum(axis=0)
+    )
+    bulk_diag = np.diag(
+        Conductivity(phonons=phonons, method="inverse", storage="memory").conductivity.sum(axis=0)
+    )
+    np.testing.assert_array_equal(phonons.bandwidth, bw_before)
+    np.testing.assert_allclose(sc_diag, inv_diag, rtol=1e-4, atol=0.0)
+    np.testing.assert_allclose(sc_diag[1:], bulk_diag[1:], rtol=1e-4, atol=0.0)
