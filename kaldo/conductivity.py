@@ -565,7 +565,9 @@ class Conductivity(Storable):
                 if group_key not in storage:
                     raise KeyError(group_key)
                 group = storage[group_key]
-                if not all(k in group for k in ('lambd', 'psi', 'psi_inv')):
+                if not bool(group.attrs.get('complete', False)) or not all(
+                    k in group for k in ('lambd', 'psi', 'psi_inv')
+                ):
                     raise KeyError(f'Incomplete lambda decomposition group {group_key}')
                 return group['lambd'][()], group['psi'][()], group['psi_inv'][()]
         target = os.path.join(folder, unit_name + '.npz')
@@ -589,6 +591,7 @@ class Conductivity(Storable):
                 group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
                 group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
                 group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
+                group.attrs['complete'] = True
             return
         os.makedirs(folder, exist_ok=True)
         np.savez(os.path.join(folder, unit_name + '.npz'), lambd=lambd, psi=psi, psi_inv=psi_inv)

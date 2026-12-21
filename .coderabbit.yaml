@@ -5,11 +5,9 @@
 language: en-US
 early_access: false
 tone_instructions: >
-  Concise and technical. Scientific Python library for thermal transport.
-  Prioritize numerical correctness, storage-layout simplicity, dtype, and
-  GPU/CPU dispatch. Avoid cosmetic nitpicks and speculative edge-case
-  hardening (deleted CWD, mid-write SIGINT rollbacks, synthetic stub shims);
-  respect 119-char line length.
+  Concise, technical scientific Python review. Prioritize numerical
+  correctness, storage simplicity, dtype, and CPU/GPU dispatch. Skip cosmetic
+  nitpicks and speculative edge-case hardening; respect 119-char lines.
 
 reviews:
   profile: chill
@@ -71,6 +69,11 @@ reviews:
         state mutations inside `@property` getters, bare `except:` or blanket
         `except Exception:` blocks that silently swallow errors, and new uses
         of `allow_pickle=True` for numeric arrays.
+        BLOCKER — Compute paradigm: flag any new multithreading,
+        multiprocessing/multicore pools, shared memory, Numba, Cython,
+        ctypes/cffi, C/C++/Rust/CUDA/OpenMP extensions, or new compute
+        frameworks (JAX, PyTorch, CuPy, Dask, Ray) for explicit maintainer
+        sign-off.
     - path: "kaldo/{storable,phonons,conductivity,forceconstants,quasiharmonic}.py"
       instructions: >
         BLOCKER — Storage & persistence contract: kALDo's `Storable` tree is a
@@ -148,6 +151,18 @@ reviews:
           for implausible edge cases, adds disproportionate monkeypatched test
           boilerplate, or leaks internal agent/model/review-tool names or
           shell-mangled LaTeX in commit messages or PR descriptions.
+      - name: "New Compute Paradigm or Low-Level Lib"
+        mode: "error"
+        instructions: |
+          Fail whenever the PR introduces a new compute paradigm, parallelism
+          model, or advanced low-level / compiled library — such as
+          multithreading (`threading`, `ThreadPoolExecutor`), multiprocessing /
+          multicore pools (`multiprocessing`, `ProcessPoolExecutor`,
+          `shared_memory`, `joblib`, `ray`), JIT or compiled extensions
+          (`numba`, `cython`, `cffi`, `ctypes`, `pybind11`, C/C++/Rust/CUDA/
+          OpenMP code), or new array/compute frameworks (`jax`, `torch`,
+          `cupy`, `dask`) — without explicit maintainer approval. Standard
+          NumPy, SciPy, opt_einsum, and existing TensorFlow usage is allowed.
   tools:
     ruff:
       enabled: false

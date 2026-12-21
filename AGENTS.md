@@ -65,6 +65,7 @@ kALDo's `Storable` output tree (`formatted`, `numpy`, `hdf5`) is a **human-inspe
 This is a research library used by external groups for thermal-transport calculations. Changes should keep that scope. Avoid:
 
 - Adding heavyweight new frameworks unless `requirements.txt` already pulls them.
+- Introducing a new compute paradigm or low-level acceleration library (multithreading, multiprocessing/multicore pools, shared memory, Numba, Cython, ctypes/cffi, C/C++/Rust/CUDA extensions, JAX, PyTorch, CuPy, Dask, Ray) without explicit maintainer approval.
 - Breaking the CPU code path in pursuit of a GPU optimization.
 - Restructuring directories or changing public API names without a clear reason and migration note in the docs.
 - Reformatting unrelated files in the same PR as a logic change.
