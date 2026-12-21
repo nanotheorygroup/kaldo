@@ -3,7 +3,6 @@ kaldo
 Anharmonic Lattice Dynamics
 """
 import os
-import tempfile
 import warnings
 import h5py
 from opt_einsum import contract
@@ -558,7 +557,7 @@ class Conductivity(Storable):
         return lambd
 
     def _load_lambda_tuple(self, folder, cache_tag, alpha):
-        """Load the coherent ``(lambd, psi, psi_inv)`` decomposition unit from disk."""
+        """Load the ``(lambd, psi, psi_inv)`` decomposition unit from disk."""
         unit_name = f'lambda_tensor_{cache_tag}_{alpha}'
         if self.storage == 'hdf5':
             hdf5_file, group_key = self._get_hdf5_location(unit_name, folder)
@@ -578,7 +577,7 @@ class Conductivity(Storable):
             return archive['lambd'], archive['psi'], archive['psi_inv']
 
     def _save_lambda_tuple(self, folder, cache_tag, alpha, lambd, psi, psi_inv):
-        """Atomically persist ``(lambd, psi, psi_inv)`` as a single coherent unit."""
+        """Persist ``(lambd, psi, psi_inv)`` as a single unit."""
         unit_name = f'lambda_tensor_{cache_tag}_{alpha}'
         if self.storage == 'hdf5':
             hdf5_file, group_key = self._get_hdf5_location(unit_name, folder)
@@ -586,43 +585,16 @@ class Conductivity(Storable):
             if parent_dir:
                 os.makedirs(parent_dir, exist_ok=True)
             with h5py.File(hdf5_file, 'a') as storage:
-                tmp_key = group_key + '.__tmp__'
-                bak_key = group_key + '.__bak__'
-                if tmp_key in storage:
-                    del storage[tmp_key]
-                if group_key in storage and bak_key in storage:
-                    del storage[bak_key]
-                group = storage.create_group(tmp_key)
-                try:
-                    group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
-                    group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
-                    group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
-                    group.attrs['complete'] = True
-                    if group_key in storage:
-                        storage.move(group_key, bak_key)
-                    storage.move(tmp_key, group_key)
-                except BaseException:
-                    if group_key not in storage and bak_key in storage:
-                        storage.move(bak_key, group_key)
-                    if tmp_key in storage:
-                        del storage[tmp_key]
-                    raise
-                else:
-                    if bak_key in storage:
-                        del storage[bak_key]
+                if group_key in storage:
+                    del storage[group_key]
+                group = storage.create_group(group_key)
+                group.create_dataset('lambd', data=lambd, chunks=True, compression='gzip', compression_opts=9)
+                group.create_dataset('psi', data=psi, chunks=True, compression='gzip', compression_opts=9)
+                group.create_dataset('psi_inv', data=psi_inv, chunks=True, compression='gzip', compression_opts=9)
+                group.attrs['complete'] = True
             return
         os.makedirs(folder, exist_ok=True)
-        target = os.path.join(folder, unit_name + '.npz')
-        fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=unit_name + '.', suffix='.npz')
-        replaced = False
-        try:
-            with os.fdopen(fd, 'wb') as handle:
-                np.savez(handle, lambd=lambd, psi=psi, psi_inv=psi_inv)
-            os.replace(tmp_path, target)
-            replaced = True
-        finally:
-            if not replaced and os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+        np.savez(os.path.join(folder, unit_name + '.npz'), lambd=lambd, psi=psi, psi_inv=psi_inv)
 
     def calculate_lambda_tensor(self, alpha, scattering_inverse, cache_tag=None):
         """Compute (and optionally cache) eigenpairs of the lambda tensor for axis ``alpha``.

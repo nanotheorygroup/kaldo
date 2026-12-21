@@ -67,23 +67,9 @@ def resolve_hdf5_location(property_name, folder, base_folder=None):
     raw_folder = str(folder)
     norm_folder = os.path.normpath(raw_folder)
     if base_folder:
-        raw_base = str(base_folder)
-        norm_base = os.path.normpath(raw_base)
-        contained = False
+        norm_base = os.path.normpath(str(base_folder))
         if norm_base == '.':
-            # Treat paths anchored at base_folder (including equivalent CWD
-            # spellings like '.' or 'kaldo/..') as belonging to this base folder,
-            # while keeping unrelated relative destinations like 'other/2_2_2'
-            # in their own HDF5 file.
-            raw_base_stripped = raw_base.rstrip('/' + os.sep) or '.'
-            contained = (
-                norm_folder == '.'
-                or raw_folder == raw_base_stripped
-                or raw_folder.startswith(raw_base_stripped + '/')
-                or raw_folder.startswith(raw_base_stripped + os.sep)
-                or raw_folder.startswith('./')
-                or raw_folder.startswith('.' + os.sep)
-            )
+            contained = norm_folder == '.' or raw_folder.startswith(('./', '.' + os.sep))
         else:
             try:
                 abs_base = os.path.abspath(norm_base)
@@ -92,10 +78,9 @@ def resolve_hdf5_location(property_name, folder, base_folder=None):
             except ValueError:
                 contained = False
         if contained:
-            hdf5_file = _hdf5_file_for_base(norm_base)
             rel = os.path.relpath(os.path.abspath(norm_folder), os.path.abspath(norm_base))
             dataset_key = property_name if rel == '.' else rel.replace(os.sep, '/') + '/' + property_name
-            return hdf5_file, dataset_key
+            return _hdf5_file_for_base(norm_base), dataset_key
     return _hdf5_file_for_base(norm_folder), property_name
 
 
