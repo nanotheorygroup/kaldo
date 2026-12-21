@@ -176,7 +176,7 @@ class ForceConstants:
                     format: str = 'numpy',
                     third_energy_threshold: float = 0.,
                     third_supercell: tuple[int, int, int] | np.ndarray | None = None,
-                    is_acoustic_sum: bool = False,
+                    is_acoustic_sum: bool | None = None,
                     only_second: bool = False,
                     include_fourth: bool = False,
                     distance_threshold: float | None = None,
@@ -226,9 +226,11 @@ class ForceConstants:
             Supercell topology for the third-order force constants. If not
             supplied, the resolved second-order topology is used.
             Default: ``None``
-        is_acoustic_sum : Bool, optional
-            If true, the acoustic sum rule is applied to the dynamical matrix.
-            Default is False
+        is_acoustic_sum : bool or None, optional
+            If True, the acoustic sum rule is applied to the second-order force
+            constants; if False, they are left unmodified. When None (default),
+            preserves the legacy per-format defaults (True for QE/VASP/ShengBTE
+            loaders, False otherwise).
         only_second : bool, optional
             Load only harmonic force constants and leave IFC3 unconstructed.
             Default: False
@@ -310,7 +312,7 @@ class ForceConstants:
                    second_order=second_order,
                    third_order=third_order,
                    fourth_order=fourth_order,
-                   is_acoustic_sum=is_acoustic_sum)
+                   is_acoustic_sum=second_order.is_acoustic_sum)
 
     @staticmethod
     def _build_shifted_rep(grid) -> np.ndarray:

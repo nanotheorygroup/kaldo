@@ -437,7 +437,7 @@ class SecondOrder(ForceConstant, Storable):
              folder: str,
              supercell: tuple[int, int, int] | np.ndarray = (1, 1, 1),
              format: str = "numpy",
-             is_acoustic_sum: bool = False,
+             is_acoustic_sum: bool | None = None,
              supercell_matrix: np.ndarray | None = None):
         """
         Load second order force constants from a folder in the given format, used for library internally.
@@ -457,9 +457,11 @@ class SecondOrder(ForceConstant, Storable):
         format : str
             Format of the second order force constant information being loaded into SecondOrder object.
             Default: 'sparse'
-        is_acoustic_sum : bool, optional
-            If true, the acoustic sum rule is applied to the dynamical matrix.
-            Default: False
+        is_acoustic_sum : bool or None, optional
+            If True, apply the acoustic sum rule to the loaded force constants;
+            if False, leave them unmodified. When None (default), preserves the
+            legacy per-format defaults (True for QE/VASP/ShengBTE loaders,
+            False otherwise).
         supercell_matrix : np.ndarray, optional
             Expected 3x3 integer supercell expansion matrix. For TDEP the
             structure files remain authoritative, and a supplied matrix must
@@ -471,6 +473,21 @@ class SecondOrder(ForceConstant, Storable):
         second_order : SecondOrder object
             A new instance of the SecondOrder class
         """
+
+        qe_vasp_sheng_formats = (
+            "vasp-sheng",
+            "shengbte",
+            "qe-sheng",
+            "shengbte-qe",
+            "qe-d3q",
+            "shengbte-d3q",
+            "vasp-d3q",
+        )
+        effective_asr = (
+            format in qe_vasp_sheng_formats
+            if is_acoustic_sum is None
+            else bool(is_acoustic_sum)
+        )
 
         supplied_matrix = np.asarray(supercell)
         if supplied_matrix.shape == (3, 3) and format != "tdep":
@@ -518,7 +535,7 @@ class SecondOrder(ForceConstant, Storable):
                     replicated_positions=replicated_atoms.positions,
                     supercell=supercell,
                     value=_second_order,
-                    is_acoustic_sum=is_acoustic_sum,
+                    is_acoustic_sum=effective_asr,
                     folder=folder,
                 )
 
@@ -550,7 +567,7 @@ class SecondOrder(ForceConstant, Storable):
                     replicated_positions=replicated_atoms.positions,
                     supercell=supercell,
                     value=_second_order,
-                    is_acoustic_sum=is_acoustic_sum,
+                    is_acoustic_sum=effective_asr,
                     folder=folder,
                 )
 
@@ -634,7 +651,7 @@ class SecondOrder(ForceConstant, Storable):
                     grid_type=grid_type,
                     supercell=supercell,
                     value=_second_order[np.newaxis, ...],
-                    is_acoustic_sum=True,
+                    is_acoustic_sum=effective_asr,
                     ifc_interpolation_hint=(
                         "wigner-seitz" if qe_header is not None else None
                     ),
@@ -677,6 +694,7 @@ class SecondOrder(ForceConstant, Storable):
                         replicated_positions=replicated_atoms.positions,
                         supercell=supercell,
                         value=_second_order,
+                        is_acoustic_sum=effective_asr,
                         folder=folder,
                     )
 
@@ -710,7 +728,7 @@ class SecondOrder(ForceConstant, Storable):
                     mapping = kw.pop("_mapping")
                     second_order = SecondOrder(
                         value=d2,
-                        is_acoustic_sum=is_acoustic_sum,
+                        is_acoustic_sum=effective_asr,
                         folder=folder,
                         translation_support=support,
                         **kw,
@@ -723,7 +741,7 @@ class SecondOrder(ForceConstant, Storable):
                     supercell=supercell,
                     grid_type="C",
                     value=d2,
-                    is_acoustic_sum=is_acoustic_sum,
+                    is_acoustic_sum=effective_asr,
                     folder=folder,
                     translation_support=support,
                 )
@@ -731,7 +749,7 @@ class SecondOrder(ForceConstant, Storable):
             case "gpumd":
                 from kaldo.interfaces import gpumd_io
                 meta = gpumd_io.read_gpumd_fc(folder)
-                apply_asr = is_acoustic_sum and not meta["acoustic_sum_applied"]
+                apply_asr = effective_asr and not meta["acoustic_sum_applied"]
                 second_order = SecondOrder.from_supercell(
                     atoms=meta["atoms"],
                     grid_type=meta["grid_order"],
