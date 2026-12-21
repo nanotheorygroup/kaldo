@@ -106,6 +106,12 @@ reviews:
         pre-existing tests for explicit maintainer review — summarize every
         changed test and confirm no physics or numerical assertions were
         weakened.
+    - path: "{requirements*.txt,setup.py,setup.cfg,pyproject.toml}"
+      instructions: >
+        BLOCKER — Flag any newly added compute, parallelism, or low-level
+        acceleration dependency (such as numba, cython, cffi, pybind11, joblib,
+        ray, jax, torch, cupy, dask, mpi4py, petsc4py, slepc4py) for explicit
+        maintainer approval.
     - path: "examples/**"
       instructions: >
         Block any new or modified files under examples/. kaldo's examples
@@ -155,14 +161,17 @@ reviews:
         mode: "error"
         instructions: |
           Fail whenever the PR introduces a new compute paradigm, parallelism
-          model, or advanced low-level / compiled library — such as
-          multithreading (`threading`, `ThreadPoolExecutor`), multiprocessing /
-          multicore pools (`multiprocessing`, `ProcessPoolExecutor`,
-          `shared_memory`, `joblib`, `ray`), JIT or compiled extensions
-          (`numba`, `cython`, `cffi`, `ctypes`, `pybind11`, C/C++/Rust/CUDA/
-          OpenMP code), or new array/compute frameworks (`jax`, `torch`,
-          `cupy`, `dask`) — without explicit maintainer approval. Standard
-          NumPy, SciPy, opt_einsum, and existing TensorFlow usage is allowed.
+          model, or advanced low-level / compiled library — either in Python
+          code or in dependency/build files (`requirements*.txt`, `setup.py`,
+          `setup.cfg`, `pyproject.toml`) — such as multithreading (`threading`,
+          `ThreadPoolExecutor`), multiprocessing / multicore pools
+          (`multiprocessing`, `ProcessPoolExecutor`, `shared_memory`, `joblib`,
+          `ray`), MPI/distributed solvers (`mpi4py`, `petsc4py`, `slepc4py`),
+          JIT or compiled extensions (`numba`, `cython`, `cffi`, `ctypes`,
+          `pybind11`, C/C++/Rust/CUDA/OpenMP code), or new array/compute
+          frameworks (`jax`, `torch`, `cupy`, `dask`) — without explicit
+          maintainer approval. Standard NumPy, SciPy, opt_einsum, and existing
+          TensorFlow usage is allowed.
   tools:
     ruff:
       enabled: false
