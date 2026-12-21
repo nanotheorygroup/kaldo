@@ -114,6 +114,34 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         return c_v
 
 
+    def _calculate_2d_heat_capacity_antiresonant(self):
+        """Calculate the antiresonant two-mode heat-capacity factor in J/K.
+
+        From the quantum Green-Kubo integral (Eq. S12-S13 of Isaeva et al.,
+        Nat. Commun. 10, 3853, 2019):
+            c_nm^anti = (hbar * omega_n * omega_m / T) * (1 + n_n + n_m) / (omega_n + omega_m)
+        which reduces to k_B in the classical limit (hbar -> 0).
+        """
+        kelvintojoule = units.kB / units.J
+        kelvintothz = units.kB / units.J / (2 * np.pi * self.hbar) * 1e-12
+        frequencies = self.frequency.flatten()
+        temperature = self.temperature * kelvintothz
+        physical_mode = self.physical_mode.flatten().astype(bool)
+        f_be = self.population.flatten()
+
+        mask = physical_mode[:, np.newaxis] & physical_mode[np.newaxis, :]
+        sum_omega = frequencies[:, np.newaxis] + frequencies[np.newaxis, :]
+        sum_omega_safe = np.where(mask, sum_omega, 1.0)
+        freq_sq = frequencies[:, np.newaxis] * frequencies[np.newaxis, :]
+        c_anti = (
+            kelvintojoule
+            * freq_sq
+            * (1.0 + f_be[:, np.newaxis] + f_be[np.newaxis, :])
+            / (temperature * sum_omega_safe)
+        )
+        return np.where(mask, c_anti, 0.0)
+
+
     def _calculate_population(self):
         frequency = self.frequency
         kelvintothz = units.kB / units.J / (2 * np.pi * self.hbar) * 1e-12
