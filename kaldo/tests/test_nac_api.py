@@ -942,3 +942,206 @@ def test_second_order_nac_and_ordinary_paths_share_typed_ifc2_digest(tmp_path):
 
     assert float(np.max(np.abs(fc_le - fc_be))) > 1.0
     np.testing.assert_allclose(fc_be, fc_cold_be, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "phonons_extra",
+    [{"broadening_kernel": "tdep"}, {"third_bandwidth": 0.5}],
+    ids=["tdep", "fixed_tb"],
+)
+def test_nac_gonze_c_type_gauge_matches_non_nac_anharmonic_and_transport(phonons_extra):
+    """Gonze NAC returns C-type eigenvectors/derivatives matching non-NAC as Z* -> 0 (#363)."""
+    from kaldo.conductivity import Conductivity
+    from kaldo.phonons import Phonons
+
+    fc = ForceConstants.from_folder(
+        "kaldo/tests/si-crystal", supercell=[3, 3, 3], format="eskm"
+    )
+    fc.second.storage = "memory"
+    eps_z = 1e-4
+    fc.atoms.arrays["charges"] = np.array(
+        [eps_z * np.eye(3), -eps_z * np.eye(3)], dtype=float
+    )
+    fc.atoms.info["dielectric"] = np.eye(3, dtype=float)
+
+    q_red = np.array([1.0 / 3.0, 0.0, 0.0])
+    h_off = HarmonicWithQ(q_point=q_red, second=fc.second, is_nac=False, storage="memory")
+    h_on = HarmonicWithQ(q_point=q_red, second=fc.second, is_nac=True, storage="memory")
+    assert h_on._build_nac_static_data_runtime()["convention"] == "gonze_total"
+
+    D_off = np.asarray(h_off._dynmat_fourier)
+    D_on = h_on._calculate_nac_dynamical_matrix()
+    np.testing.assert_allclose(D_on, D_off, rtol=1e-6, atol=1e-6)
+
+    w2_on = h_on._eigensystem[0, :]
+    e_on = h_on._eigensystem[1:, :]
+    np.testing.assert_allclose(D_on @ e_on, e_on * w2_on[np.newaxis, :], rtol=1e-12, atol=1e-10)
+
+    # Non-degenerate modes (indices 2, 3 at [1/3, 0, 0]) match polarization and derivative velocity.
+    e_off = np.asarray(h_off._eigensystem)[1:, :]
+    for mode_idx in (2, 3):
+        overlap = abs(np.vdot(e_off[:, mode_idx], e_on[:, mode_idx]))
+        assert overlap == pytest.approx(1.0, abs=1e-7)
+
+    vel_on, deg_blocks = h_on._calculate_velocity_and_deg_blocks()
+    freq_on = h_on.frequency[0]
+    dD_c = [h_on.calculate_dynmat_derivatives(alpha) for alpha in range(3)]
+    for alpha in range(3):
+        v_diag = np.real(np.einsum("im,ij,jm->m", e_on.conj(), dD_c[alpha], e_on)) / (
+            8.0 * np.pi**2 * freq_on
+        )
+        np.testing.assert_allclose(v_diag[[2, 3]], vel_on[0, [2, 3], alpha], rtol=1e-9, atol=1e-9)
+
+    for group, v_block in deg_blocks:
+        sub = e_on[:, group]
+        scale_g = 1.0 / (8.0 * np.pi**2 * float(np.mean(freq_on[group])))
+        v_from_dD = [scale_g * (sub.conj().T @ dD_c[a] @ sub) for a in range(3)]
+        for a in range(3):
+            for b in range(3):
+                tr_ref = float(np.trace(v_block[a] @ v_block[b]).real)
+                tr_dD = float(np.trace(v_from_dD[a] @ v_from_dD[b]).real)
+                np.testing.assert_allclose(tr_dD, tr_ref, rtol=1e-9, atol=1e-9)
+
+    # Full 3-phonon linewidths and BTE conductivity agree to O(Z*^2) instead of 92x error.
+    p_off = Phonons(
+        forceconstants=fc, kpts=[3, 3, 3], temperature=300,
+        is_nac=False, storage="memory", **phonons_extra,
+    )
+    p_on = Phonons(
+        forceconstants=fc, kpts=[3, 3, 3], temperature=300,
+        is_nac=True, storage="memory", **phonons_extra,
+    )
+    np.testing.assert_allclose(p_on.bandwidth, p_off.bandwidth, rtol=1e-5, atol=1e-6)
+    for method in ("rta", "inverse"):
+        k_off = Conductivity(phonons=p_off, method=method, storage="memory").conductivity.sum(axis=0)
+        k_on = Conductivity(phonons=p_on, method=method, storage="memory").conductivity.sum(axis=0)
+        np.testing.assert_allclose(k_on, k_off, rtol=1e-5, atol=1e-4)
+
+    # Rigidly translating primitive + replicated atoms so only atom 1 crosses the cell
+    # boundary (0.25 + 0.87 = 1.12) genuinely exercises unwrapped (wrap=False) coordinates.
+    if phonons_extra == {"third_bandwidth": 0.5}:
+        shift_cart = np.array([0.87, -0.51, 0.29]) @ fc.atoms.cell.array
+        fc_shift = ForceConstants.from_folder(
+            "kaldo/tests/si-crystal", supercell=[3, 3, 3], format="eskm"
+        )
+        fc_shift.second.storage = "memory"
+        fc_shift.atoms.positions += shift_cart
+        fc_shift.second.replicated_atoms.positions += shift_cart
+        fc_shift.atoms.arrays["charges"] = np.array(
+            [eps_z * np.eye(3), -eps_z * np.eye(3)], dtype=float
+        )
+        fc_shift.atoms.info["dielectric"] = np.eye(3, dtype=float)
+        p_shift = Phonons(
+            forceconstants=fc_shift, kpts=[3, 3, 3], temperature=300,
+            is_nac=True, storage="memory", third_bandwidth=0.5,
+        )
+        np.testing.assert_allclose(p_shift.bandwidth, p_on.bandwidth, rtol=1e-10, atol=1e-10)
+        k_shift = Conductivity(phonons=p_shift, method="rta", storage="memory").conductivity.sum(axis=0)
+        k_on_rta = Conductivity(phonons=p_on, method="rta", storage="memory").conductivity.sum(axis=0)
+        np.testing.assert_allclose(k_shift, k_on_rta, rtol=1e-10, atol=1e-8)
+
+
+def test_nac_qe_q2r_c_type_gauge_matches_non_nac_anharmonic_and_transport():
+    """QE q2r NAC returns C-type eigenvectors/derivatives matching non-NAC as Z* -> 0 (#363)."""
+    from dataclasses import replace
+
+    from kaldo.conductivity import Conductivity
+    from kaldo.observables.thirdorder import ThirdOrder
+    from kaldo.phonons import Phonons
+
+    fc_mgo = ForceConstants.from_folder(
+        "kaldo/tests/mgo", supercell=[5, 5, 5], format="qe-d3q", only_second=True
+    )
+    fc_mgo.second.storage = "memory"
+    hdr = fc_mgo.second._qe_q2r_header
+    fc_mgo.second._qe_q2r_header = replace(hdr, born=hdr.born * 1e-5)
+    fc_mgo.second._nac_precomputed_cache.clear()
+    fc_mgo.second._nac_short_range_force_constants_cache.clear()
+
+    q_red = np.array([0.2, 0.4, 0.1])
+    h_off = HarmonicWithQ(q_point=q_red, second=fc_mgo.second, is_nac=False, storage="memory")
+    h_on = HarmonicWithQ(q_point=q_red, second=fc_mgo.second, is_nac=True, storage="memory")
+    assert h_on._build_nac_static_data_runtime()["convention"] == "qe_q2r"
+
+    D_off = np.asarray(h_off._dynmat_fourier)
+    D_on = h_on._calculate_nac_dynamical_matrix()
+    np.testing.assert_allclose(D_on, D_off, rtol=1e-6, atol=1e-5)
+
+    w2_on = h_on._eigensystem[0, :]
+    e_on = h_on._eigensystem[1:, :]
+    np.testing.assert_allclose(D_on @ e_on, e_on * w2_on[np.newaxis, :], rtol=1e-12, atol=1e-10)
+
+    freq_on = h_on.frequency[0]
+    vel_on = h_on.velocity[0]
+    for alpha in range(3):
+        dD = h_on.calculate_dynmat_derivatives(alpha)
+        v_from_dD = np.real(np.einsum("im,ij,jm->m", e_on.conj(), dD, e_on)) / (
+            8.0 * np.pi**2 * freq_on
+        )
+        np.testing.assert_allclose(v_from_dD, vel_on[:, alpha], rtol=1e-8, atol=1e-8)
+
+    # Boundary-crossing unwrapped shift (Mg at 0.63, O at 1.13) keeps qe_q2r C-type gauge exact.
+    shift_mgo = np.array([0.63, 0.0, 0.0]) @ fc_mgo.atoms.cell.array
+    fc_mgo_shift = ForceConstants.from_folder(
+        "kaldo/tests/mgo", supercell=[5, 5, 5], format="qe-d3q", only_second=True
+    )
+    fc_mgo_shift.second.storage = "memory"
+    fc_mgo_shift.atoms.positions += shift_mgo
+    fc_mgo_shift.second.replicated_atoms.positions += shift_mgo
+    hdr_s = fc_mgo_shift.second._qe_q2r_header
+    fc_mgo_shift.second._qe_q2r_header = replace(hdr_s, born=hdr_s.born * 1e-5)
+    fc_mgo_shift.second._nac_precomputed_cache.clear()
+    fc_mgo_shift.second._nac_short_range_force_constants_cache.clear()
+    h_shift_off = HarmonicWithQ(q_point=q_red, second=fc_mgo_shift.second, is_nac=False, storage="memory")
+    h_shift_on = HarmonicWithQ(q_point=q_red, second=fc_mgo_shift.second, is_nac=True, storage="memory")
+    np.testing.assert_allclose(
+        h_shift_on._calculate_nac_dynamical_matrix(),
+        np.asarray(h_shift_off._dynmat_fourier),
+        rtol=1e-6,
+        atol=1e-5,
+    )
+
+    # Attach a symmetric IFC3 with both same-sublattice and cross-sublattice terms
+    # so any L-type vs C-type phase mismatch strongly alters 3-phonon interference.
+    third_sc = np.array([2, 2, 2])
+    n_rep = int(np.prod(third_sc))
+    val3 = np.zeros((2, 3, n_rep, 2, 3, n_rep, 2, 3), dtype=np.float64)
+    for a in range(3):
+        val3[0, a, 0, 0, a, 0, 0, a] = 4.0
+        val3[0, a, 0, 1, a, 0, 0, a] = 5.0
+        val3[0, a, 0, 0, a, 0, 1, a] = 5.0
+        val3[1, a, 0, 0, a, 0, 0, a] = 5.0
+    third = ThirdOrder.from_supercell(
+        atoms=fc_mgo.atoms, grid_type="C", supercell=third_sc, value=val3, folder="memory"
+    )
+    third.storage = "memory"
+    fc = ForceConstants(
+        atoms=fc_mgo.atoms,
+        supercell=[5, 5, 5],
+        third_supercell=third_sc,
+        second_order=fc_mgo.second,
+        third_order=third,
+    )
+
+    p_off = Phonons(
+        forceconstants=fc, kpts=[3, 3, 3], temperature=300,
+        third_bandwidth=0.5, is_nac=False, storage="memory",
+    )
+    p_on = Phonons(
+        forceconstants=fc, kpts=[3, 3, 3], temperature=300,
+        third_bandwidth=0.5, is_nac=True, storage="memory",
+    )
+    from kaldo.observables.harmonic_with_q import degenerate_groups
+
+    # Compare U(d)-invariant degenerate-group mean linewidths (exact on non-degenerate
+    # modes and independent of the arbitrary eigensolver basis inside degenerate sets).
+    bw_on_g = p_on.bandwidth.copy()
+    bw_off_g = p_off.bandwidth.copy()
+    for ik in range(p_off.n_k_points):
+        for grp in degenerate_groups(p_off.frequency[ik]):
+            bw_on_g[ik, grp] = np.mean(bw_on_g[ik, grp])
+            bw_off_g[ik, grp] = np.mean(bw_off_g[ik, grp])
+    np.testing.assert_allclose(bw_on_g, bw_off_g, rtol=1e-6, atol=1e-8)
+    k_off = Conductivity(phonons=p_off, method="rta", storage="memory").conductivity.sum(axis=0)
+    k_on = Conductivity(phonons=p_on, method="rta", storage="memory").conductivity.sum(axis=0)
+    np.testing.assert_allclose(k_on, k_off, rtol=1e-6, atol=1e-4)
