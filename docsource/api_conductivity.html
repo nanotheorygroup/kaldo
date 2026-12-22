@@ -1063,7 +1063,7 @@
       <span aria-label="Python method" class="objinfo-icon objinfo-icon__procedure" title="Python method">M</span>
     
     <span class="md-ellipsis">
-      <span title="kaldo.conductivity.Conductivity.calculate_mfp_inverse (Python method) — This method calculates the inverse of the mean free path for each phonon. The matrix returns k vectors for each mode and has units of inverse Angstroms."><span>calculate_<wbr>mfp_<wbr>inverse</span></span>
+      <span title="kaldo.conductivity.Conductivity.calculate_mfp_inverse (Python method) — Calculate the mean free path for each phonon by direct linear solve of the BTE."><span>calculate_<wbr>mfp_<wbr>inverse</span></span>
     </span>
   </a>
   
@@ -1715,7 +1715,7 @@
       <span aria-label="Python method" class="objinfo-icon objinfo-icon__procedure" title="Python method">M</span>
     
     <span class="md-ellipsis">
-      <span title="kaldo.conductivity.Conductivity.calculate_mfp_inverse (Python method) — This method calculates the inverse of the mean free path for each phonon. The matrix returns k vectors for each mode and has units of inverse Angstroms."><span>calculate_<wbr>mfp_<wbr>inverse</span></span>
+      <span title="kaldo.conductivity.Conductivity.calculate_mfp_inverse (Python method) — Calculate the mean free path for each phonon by direct linear solve of the BTE."><span>calculate_<wbr>mfp_<wbr>inverse</span></span>
     </span>
   </a>
   
@@ -1948,11 +1948,10 @@ capacities, and flux operators on one dynamical-matrix definition.</p>
 <dl class="py method objdesc">
 <dt class="sig sig-object highlight py" id="kaldo.conductivity.Conductivity.calculate_mfp_inverse">
 <span class="sig-name descname"><span class="pre">calculate_mfp_inverse</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/kaldo/conductivity.html#Conductivity.calculate_mfp_inverse"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#kaldo.conductivity.Conductivity.calculate_mfp_inverse" title="Link to this definition">¶</a></dt>
-<dd><p>This method calculates the inverse of the mean free path for each phonon.
-The matrix returns k vectors for each mode and has units of inverse Angstroms.</p>
+<dd><p>Calculate the mean free path for each phonon by direct linear solve of the BTE.</p>
 <dl class="field-list simple">
 <dt class="field-odd" id="kaldo.conductivity.Conductivity.calculate_mfp_inverse-returns">Returns<span class="colon">:</span><a class="headerlink" href="#kaldo.conductivity.Conductivity.calculate_mfp_inverse-returns" title="Permalink to this headline">¶</a></dt>
-<dd class="field-odd"><p><strong>lambda</strong> – (n_k_points, n_modes)</p>
+<dd class="field-odd"><p><strong>lambda</strong> – (n_phonons, 3) float64</p>
 </dd>
 <dt class="field-even" id="kaldo.conductivity.Conductivity.calculate_mfp_inverse-return-type">Return type<span class="colon">:</span><a class="headerlink" href="#kaldo.conductivity.Conductivity.calculate_mfp_inverse-return-type" title="Permalink to this headline">¶</a></dt>
 <dd class="field-even"><p>np array</p>

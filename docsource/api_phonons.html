@@ -3487,15 +3487,16 @@ projected on the reciprocal basis, as in
 bitbucket.org/sousaw/shengbte/src (<span class="math notranslate nohighlight">\(base_sigma\)</span> in
 <code class="docutils literal notranslate"><span class="pre">Src/config.f90</span></code>). NOT invariant under the crystal point group
 on degenerate modes — see <code class="docutils literal notranslate"><span class="pre">calculate_broadening_shengbte</span></code>.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">'tdep'</span></code>: per-mode σ from <code class="docutils literal notranslate"><span class="pre">|v(q,</span> <span class="pre">μ)|</span></code> with a band-baseline
-floor, combined as <code class="docutils literal notranslate"><span class="pre">σ_triplet</span> <span class="pre">=</span> <span class="pre">√(σ₁²</span> <span class="pre">+</span> <span class="pre">σ₂²</span> <span class="pre">+</span> <span class="pre">σ₃²)</span></code>. Ported
-from github.com/tdep-developers/tdep (<span class="math notranslate nohighlight">\(adaptive_sigma\)</span> in
+<li><p><code class="docutils literal notranslate"><span class="pre">'tdep'</span></code>: per-mode σ from the mode speed (using the U(d)-invariant
+subspace RMS speed <code class="docutils literal notranslate"><span class="pre">sqrt(Tr(V</span> <span class="pre">·</span> <span class="pre">V)</span> <span class="pre">/</span> <span class="pre">d)</span></code> and group-averaged
+baseline clamp on degenerate subspaces), combined as
+<code class="docutils literal notranslate"><span class="pre">σ_triplet</span> <span class="pre">=</span> <span class="pre">√(σ₁²</span> <span class="pre">+</span> <span class="pre">σ₂²</span> <span class="pre">+</span> <span class="pre">σ₃²)</span></code>. Ported from
+github.com/tdep-developers/tdep (<span class="math notranslate nohighlight">\(adaptive_sigma\)</span> in
 <code class="docutils literal notranslate"><span class="pre">src/libolle/type_qpointmesh_integrationweights.f90</span></code>,
 triplet combination in
 <code class="docutils literal notranslate"><span class="pre">src/thermal_conductivity_2023/phononevents_gaussian.f90</span></code>).
-Gauge-invariant and therefore symmetry-consistent across
-orbit-equivalent k-points. Recommended when using
-<code class="docutils literal notranslate"><span class="pre">use_q_symmetry=True</span></code>.</p></li>
+Gauge-invariant and symmetry-consistent across orbit-equivalent
+k-points. Recommended when using <code class="docutils literal notranslate"><span class="pre">use_q_symmetry=True</span></code>.</p></li>
 </ul>
 <p>Default: <code class="docutils literal notranslate"><span class="pre">'shengbte'</span></code></p>
 </p>
