@@ -30,6 +30,22 @@ def calculate_conductivity_per_mode(heat_capacity, velocity, mfp, physical_mode,
     return conductivity_per_mode * 1e22
 
 
+def _calculate_antiresonant_diffusivity(omega, sij_left, sij_right, diffusivity_bandwidth, physical_mode, curve):
+    """Calculate the antiresonant diffusivity contribution with its exact (w_n - w_m)^2 / (4 w_n w_m) prefactor."""
+    sigma = 2 * (diffusivity_bandwidth[:, np.newaxis] + diffusivity_bandwidth[np.newaxis, :])
+    physical_mode = physical_mode.astype(bool)
+    valid = physical_mode & (omega > 0)
+    mask = valid[:, np.newaxis] & valid[np.newaxis, :]
+    w_n = omega[:, np.newaxis]
+    w_m = omega[np.newaxis, :]
+    kernel = curve(w_n + w_m, sigma) * np.pi
+    kernel = np.where(mask & np.isfinite(kernel), kernel, 0.0)
+    w_prod = np.where(mask, w_n * w_m, 1.0)
+    # Velocity factor 1/(4 w_n w_m) times antiresonant prefactor (w_n - w_m)^2 / (4 w_n w_m)
+    kernel = np.where(mask, kernel * ((w_n - w_m) ** 2) / (16.0 * (w_prod ** 2)), 0.0)
+    return sij_left * kernel * sij_right
+
+
 def calculate_diffusivity(omega, sij_left, sij_right, diffusivity_bandwidth, physical_mode, curve,
                           is_diffusivity_including_antiresonant=False,
                           diffusivity_threshold=None):
@@ -41,9 +57,6 @@ def calculate_diffusivity(omega, sij_left, sij_right, diffusivity_bandwidth, phy
     if diffusivity_threshold is not None:
         condition = (np.abs(delta_energy) < diffusivity_threshold * 2 * np.pi * diffusivity_bandwidth)
         kernel[np.invert(condition)] = 0
-    if is_diffusivity_including_antiresonant:
-        sum_energy = omega[:, np.newaxis] + omega[np.newaxis, :]
-        kernel += curve(sum_energy, sigma)
     kernel = kernel * np.pi
     kernel[np.isnan(kernel)] = 0
     mu_unphysical = np.argwhere(np.invert(physical_mode)).T
@@ -52,6 +65,10 @@ def calculate_diffusivity(omega, sij_left, sij_right, diffusivity_bandwidth, phy
     kernel[mu_unphysical, :] = 0
     kernel[:, mu_unphysical] = 0
     diffusivity = sij_left * kernel * sij_right
+    if is_diffusivity_including_antiresonant:
+        diffusivity = diffusivity + _calculate_antiresonant_diffusivity(
+            omega, sij_left, sij_right, diffusivity_bandwidth, physical_mode, curve
+        )
     return diffusivity
 
 
@@ -630,6 +647,11 @@ class Conductivity(Storable):
                 nac_bvk_supercell_matrix=phonons.nac_bvk_supercell_matrix,
             )
             heat_capacity_2d = phonon.heat_capacity_2d
+            heat_capacity_2d_anti = (
+                phonon._calculate_2d_heat_capacity_antiresonant()
+                if is_diffusivity_including_antiresonant
+                else None
+            )
             if phonons.n_modes > 100:
                 logging.info('calculating conductivity for q = ' + str(q_point))
 
@@ -657,16 +679,26 @@ class Conductivity(Storable):
                         diffusivity_bandwidth[k_index],
                         physical_mode[k_index],
                         curve,
-                        is_diffusivity_including_antiresonant,
+                        False,
                         self.diffusivity_threshold
                     )
+                    kappa_pair = heat_capacity_2d * diffusivity
+                    if is_diffusivity_including_antiresonant:
+                        diffusivity_anti = _calculate_antiresonant_diffusivity(
+                            omega[k_index], sij_left, sij_right,
+                            diffusivity_bandwidth[k_index],
+                            physical_mode[k_index],
+                            curve,
+                        )
+                        kappa_pair = kappa_pair + heat_capacity_2d_anti * diffusivity_anti
+                        diffusivity = diffusivity + diffusivity_anti
 
                     conductivity_per_mode[k_index, :, alpha, beta] = (
-                            np.sum(heat_capacity_2d * diffusivity, axis=-1) / (volume * phonons.n_k_points)
+                            np.sum(kappa_pair, axis=-1) / (volume * phonons.n_k_points)
                     ).real
                     diffusivity_with_axis[k_index, :, alpha, beta] = np.sum(diffusivity, axis=-1).real
                 del sij_left, sij_right, diffusivity
-            del phonon, heat_capacity_2d
+            del phonon, heat_capacity_2d, heat_capacity_2d_anti
 
         diffusivity = 1 / 3 * 1 / 100 * contract('knaa->kn', diffusivity_with_axis)
         return conductivity_per_mode.reshape((self.n_phonons, 3, 3)) * 1e22, diffusivity
