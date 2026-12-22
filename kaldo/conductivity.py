@@ -815,17 +815,29 @@ class Conductivity(Storable):
         has_ms_length = matthiessen_length is not None and any(
             val is not None and val != 0 for val in matthiessen_length
         )
-        if not has_ms_length:
+        all_finite = bool(np.all(np.isfinite(rhs_phys)))
+        if not has_ms_length and all_finite:
             scattering_matrix *= tau_phys[:, 0:1]
             np.fill_diagonal(scattering_matrix, scattering_matrix.diagonal() + 1.0)
             lambd[physical_mode] = np.linalg.solve(scattering_matrix, rhs_phys)
         else:
             for alpha in range(3):
-                system = scattering_matrix * tau_phys[:, alpha:alpha + 1]
-                np.fill_diagonal(system, system.diagonal() + 1.0)
-                lambd[physical_mode, alpha] = np.linalg.solve(
-                    system, rhs_phys[:, alpha]
-                )
+                rhs_alpha = rhs_phys[:, alpha]
+                if all_finite:
+                    system = scattering_matrix * tau_phys[:, alpha:alpha + 1]
+                    np.fill_diagonal(system, system.diagonal() + 1.0)
+                    lambd[physical_mode, alpha] = np.linalg.solve(system, rhs_alpha)
+                else:
+                    fin = np.isfinite(rhs_alpha)
+                    out_alpha = rhs_alpha.copy()
+                    if np.any(fin):
+                        system = (
+                            scattering_matrix[np.ix_(fin, fin)]
+                            * tau_phys[fin, alpha:alpha + 1]
+                        )
+                        np.fill_diagonal(system, system.diagonal() + 1.0)
+                        out_alpha[fin] = np.linalg.solve(system, rhs_alpha[fin])
+                    lambd[physical_mode, alpha] = out_alpha
 
         return lambd
 
@@ -1019,6 +1031,9 @@ class Conductivity(Storable):
         )
         _average_scattering_matrix_degenerate(scattering_matrix, active_phys_slices)
         tau_phys = tau_eff[physical_mode]
+        rhs_phys = lambd_0[physical_mode]
+        finite_rhs = np.isfinite(rhs_phys)
+        all_finite = bool(np.all(finite_rhs))
         c_phys = phonons.heat_capacity.reshape(phonons.n_phonons)[physical_mode]
         v_diag_phys = v_diag[physical_mode]
         lambd_n = np.zeros_like(lambd_0)
@@ -1026,13 +1041,11 @@ class Conductivity(Storable):
         n_iteration = 0
         for n_iteration in range(n_iterations):
             lam_phys = lambd_n[physical_mode]
+            prod_mask = (v_diag_phys != 0.0) & (lam_phys != 0.0)
+            if not all_finite:
+                prod_mask &= finite_rhs
             prod = np.zeros_like(v_diag_phys)
-            np.multiply(
-                v_diag_phys,
-                lam_phys,
-                out=prod,
-                where=(v_diag_phys != 0.0) & (lam_phys != 0.0),
-            )
+            np.multiply(v_diag_phys, lam_phys, out=prod, where=prod_mask)
             new_avg_conductivity = float(
                 np.sum(c_phys[:, np.newaxis] * prod) * 1e22 / 3.0
             )
@@ -1041,7 +1054,8 @@ class Conductivity(Storable):
                     if np.abs(avg_conductivity - new_avg_conductivity) < tolerance:
                         break
             avg_conductivity = new_avg_conductivity
-            delta_lambd = scattering_matrix.dot(lam_phys) * tau_phys
-            lambd_n[physical_mode, :] = lambd_0[physical_mode, :] + delta_lambd
+            lam_in = lam_phys if all_finite else np.where(finite_rhs, lam_phys, 0.0)
+            delta_lambd = scattering_matrix.dot(lam_in) * tau_phys
+            lambd_n[physical_mode, :] = rhs_phys + delta_lambd
         logging.info('Number of self-consistent iterations: ' + str(n_iteration))
         return lambd_n

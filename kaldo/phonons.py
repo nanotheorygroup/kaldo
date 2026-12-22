@@ -10,7 +10,6 @@ import warnings
 
 from kaldo.storable import (
     FOLDER_NAME,
-    LAZY_PREFIX,
     Storable,
     _get_storage_format,
     frequency_filter_components,
@@ -1057,8 +1056,7 @@ class Phonons(Storable):
             nac_q_direction=self.nac_q_direction,
         )
 
-    @lazy_property(format='memory')
-    def _velocity_and_deg_blocks(self):
+    def _compute_velocity_and_deg_blocks(self):
         q_points = self._reciprocal_grid.fractional_points
         velocity = np.zeros((self.n_k_points, self.n_modes, 3), dtype=np.float64)
         if self._is_amorphous:
@@ -1086,21 +1084,26 @@ class Phonons(Storable):
         velocity : np.array(n_k_points, n_unit_cell * 3, 3)
              velocity in 100m/s or A/ps
         """
-        return self._velocity_and_deg_blocks[0]
+        velocity, deg_blocks = self._compute_velocity_and_deg_blocks()
+        self._deg_blocks_cache = (self.get_folder_from_label(''), deg_blocks)
+        return velocity
 
-    @lazy_property(format='memory')
+    @property
     def _degenerate_velocity_blocks(self):
         """Return compact ``[(ik, group_slice, v_block), ...]`` for degenerate crystalline groups."""
         if self._is_amorphous:
             return []
-        if hasattr(self, LAZY_PREFIX + '_velocity_and_deg_blocks'):
-            return self._velocity_and_deg_blocks[1]
+        cache_key = self.get_folder_from_label('')
+        cached = getattr(self, '_deg_blocks_cache', None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
 
         vel_format = _get_storage_format(self, 'velocity')
         if not is_calculated('velocity', self, label='', format=vel_format):
             _ = self.velocity
-            if hasattr(self, LAZY_PREFIX + '_velocity_and_deg_blocks'):
-                return self._velocity_and_deg_blocks[1]
+            cached = getattr(self, '_deg_blocks_cache', None)
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
 
         frequency = self.frequency
         q_points = self._reciprocal_grid.fractional_points
@@ -1112,17 +1115,14 @@ class Phonons(Storable):
             _, q_blocks = phonon._calculate_velocity_and_deg_blocks()
             for group, v_block in q_blocks:
                 deg_blocks.append((ik, group, v_block))
+        self._deg_blocks_cache = (cache_key, deg_blocks)
         return deg_blocks
 
     def _velocity_rms(self):
         """Return U(d)-invariant per-mode RMS speed ``sqrt(Tr(V . V) / d)`` in A/ps."""
-        deg_blocks = self._degenerate_velocity_blocks
-        if hasattr(self, LAZY_PREFIX + '_velocity_and_deg_blocks'):
-            vel = self._velocity_and_deg_blocks[0]
-        else:
-            vel = np.asarray(self.velocity, dtype=np.float64)
+        vel = np.asarray(self.velocity, dtype=np.float64)
         rms = np.linalg.norm(vel, axis=-1)
-        for ik, group, v_block in deg_blocks:
+        for ik, group, v_block in self._degenerate_velocity_blocks:
             d_g = group.stop - group.start
             speed_sq = float(np.einsum("amn,anm->", v_block, v_block).real) / d_g
             rms[ik, group] = np.sqrt(max(speed_sq, 0.0))

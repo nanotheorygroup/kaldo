@@ -311,12 +311,14 @@ def test_partially_masked_group_zero_linewidth_and_sc_zero_edge_cases(si_fc):
     np.testing.assert_allclose(mfp_ms, [[1.0, 0.0, 0.0]], rtol=0.0, atol=1e-15)
     assert not np.any(np.isnan(cond_ms))
 
-    # Zero linewidth on a crystal non-degenerate mode with nonzero velocity stays +inf without NaNs.
+    # Zero linewidth on a crystal non-degenerate mode with nonzero velocity stays ±inf without NaNs
+    # across RTA, inverse, and SC (without contaminating coupled finite modes).
     ph_zero = Phonons(
         forceconstants=si_fc,
         kpts=[3, 3, 3],
         is_classic=False,
         temperature=300,
+        third_bandwidth=0.5,
         storage="memory",
     )
     deg_mask = np.zeros((ph_zero.n_k_points, ph_zero.n_modes), dtype=bool)
@@ -324,14 +326,34 @@ def test_partially_masked_group_zero_linewidth_and_sc_zero_edge_cases(si_fc):
         deg_mask[d_ik, d_grp] = True
     nondeg = (~deg_mask) & ph_zero.physical_mode & (np.abs(ph_zero.velocity[:, :, 0]) > 1.0)
     assert np.any(nondeg)
-    zero_bw = np.ones((ph_zero.n_k_points, ph_zero.n_modes), dtype=np.float64)
     idx_k, idx_m = np.argwhere(nondeg)[0]
+    flat_z = idx_k * ph_zero.n_modes + idx_m
+    zero_bw = 2.0 * ph_zero.bandwidth
     zero_bw[idx_k, idx_m] = 0.0
     ph_zero._lazy__bandwidth = zero_bw
+    ps_gamma = ph_zero._ps_gamma_and_gamma_tensor.copy()
+    ps_gamma[flat_z, 2:] = 0.0
+    ps_gamma[:, 2 + flat_z] = 0.0
+    ph_zero._lazy___ps_gamma_and_gamma_tensor = ps_gamma
+    c_zero_rta = Conductivity(phonons=ph_zero, method="rta", storage="memory")
+    c_zero_inv = Conductivity(phonons=ph_zero, method="inverse", storage="memory")
+    c_zero_sc = Conductivity(
+        phonons=ph_zero, method="sc", n_iterations=100, tolerance=1e-10, storage="memory"
+    )
     with np.errstate(divide="ignore", invalid="ignore"):
-        cond_zero = Conductivity(phonons=ph_zero, method="rta", storage="memory").conductivity
+        mfp_inv_z = c_zero_inv.mean_free_path
+        mfp_sc_z = c_zero_sc.mean_free_path
+        cond_zero = c_zero_rta.conductivity
     c_mode = cond_zero.reshape((ph_zero.n_k_points, ph_zero.n_modes, 3, 3))[idx_k, idx_m]
     assert np.isinf(c_mode[0, 0]) and not np.any(np.isnan(c_mode))
+    other = ph_zero.physical_mode.reshape(-1).copy()
+    other[flat_z] = False
+    for mfp_z in (mfp_inv_z, mfp_sc_z):
+        assert not np.any(np.isnan(mfp_z))
+        assert np.isinf(mfp_z[flat_z, 0])
+        assert np.sign(mfp_z[flat_z, 0]) == np.sign(ph_zero.velocity[idx_k, idx_m, 0])
+        assert np.all(np.isfinite(mfp_z[other]))
+    np.testing.assert_allclose(mfp_sc_z[other], mfp_inv_z[other], rtol=1e-7, atol=1e-7)
 
     # SC with n_iterations=0 matches RTA identically (both bulk and finite-length ms).
     ph_sc0 = Phonons(
@@ -366,7 +388,7 @@ def test_partially_masked_group_zero_linewidth_and_sc_zero_edge_cases(si_fc):
     d_s = grp_s.stop - grp_s.start
     rank1 = np.full((d_s, d_s), 1.0 / d_s, dtype=np.complex128)
     v_rank1 = np.broadcast_to(rank1, (3, d_s, d_s)).copy()
-    ph_sing._lazy___degenerate_velocity_blocks = [(ik_s, grp_s, v_rank1)]
+    ph_sing._deg_blocks_cache = (ph_sing.get_folder_from_label(""), [(ik_s, grp_s, v_rank1)])
     bw_s = np.ones((ph_sing.n_k_points, ph_sing.n_modes), dtype=np.float64)
     bw_s[ik_s, grp_s] = 0.0
     ph_sing._lazy__bandwidth = bw_s
@@ -575,6 +597,56 @@ def test_cold_disk_reload_matches_warm_bte_and_tdep(si_fc, tmp_path, storage):
     np.testing.assert_allclose(sigma_cold, sigma_warm, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(kappa_rta_cold, kappa_rta_warm, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(kappa_inv_cold, kappa_inv_warm, rtol=1e-12, atol=1e-12)
+
+    if storage == "numpy":
+        # Mutating a physical setting (ifc_interpolation) on a disk-backed instance
+        # must recompute velocity and degenerate blocks under the new path, not reuse stale ones.
+        gan_fc = ForceConstants.from_folder(
+            folder="kaldo/tests/gan-vasp",
+            supercell=[4, 4, 2],
+            format="vasp-sheng",
+            only_second=True,
+        )
+        ph_mut = Phonons(
+            forceconstants=gan_fc,
+            kpts=[2, 2, 4],
+            is_classic=False,
+            temperature=300,
+            ifc_interpolation="auto",
+            folder=str(tmp_path / "mut_interp"),
+            storage="numpy",
+        )
+        vel_auto = ph_mut.velocity.copy()
+        traces_auto = _block_traces(ph_mut._degenerate_velocity_blocks)
+
+        ph_mut.ifc_interpolation = "periodic"
+        vel_per_mut = ph_mut.velocity.copy()
+        traces_per_mut = _block_traces(ph_mut._degenerate_velocity_blocks)
+
+        ph_per_fresh = Phonons(
+            forceconstants=gan_fc,
+            kpts=[2, 2, 4],
+            is_classic=False,
+            temperature=300,
+            ifc_interpolation="periodic",
+            folder=str(tmp_path / "fresh_periodic"),
+            storage="numpy",
+        )
+        vel_per_fresh = ph_per_fresh.velocity
+        traces_per_fresh = _block_traces(ph_per_fresh._degenerate_velocity_blocks)
+
+        assert np.max(np.abs(vel_auto - vel_per_fresh)) > 1e-2
+        np.testing.assert_allclose(vel_per_mut, vel_per_fresh, rtol=1e-12, atol=1e-12)
+        assert traces_per_mut.keys() == traces_per_fresh.keys()
+        for key in traces_per_fresh:
+            np.testing.assert_allclose(
+                traces_per_mut[key][1], traces_per_fresh[key][1], rtol=1e-12, atol=1e-12
+            )
+        assert any(
+            np.max(np.abs(traces_auto[k][1] - traces_per_fresh[k][1])) > 1e-2
+            for k in traces_per_fresh
+            if k in traces_auto
+        )
 
 
 def test_bandwidth_does_not_alias_anharmonic_bandwidth(si_fc):
