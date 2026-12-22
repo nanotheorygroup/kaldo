@@ -8,7 +8,15 @@ import functools
 import os
 import warnings
 
-from kaldo.storable import FOLDER_NAME, frequency_filter_components, is_calculated, lazy_property, pbc_components, Storable
+from kaldo.storable import (
+    FOLDER_NAME,
+    Storable,
+    _get_storage_format,
+    frequency_filter_components,
+    is_calculated,
+    lazy_property,
+    pbc_components,
+)
 from kaldo.helpers.logger import log_size
 from kaldo.grid import QGrid
 from kaldo.observables.forceconstant import (
@@ -17,6 +25,7 @@ from kaldo.observables.forceconstant import (
 )
 from kaldo.observables.harmonic_with_q import (
     HarmonicWithQ,
+    degenerate_groups,
     resolve_ifc_interpolation,
 )
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
@@ -429,15 +438,16 @@ class Phonons(Storable):
           bitbucket.org/sousaw/shengbte/src (`base_sigma` in
           ``Src/config.f90``). NOT invariant under the crystal point group
           on degenerate modes — see ``calculate_broadening_shengbte``.
-        * ``'tdep'``: per-mode σ from ``|v(q, μ)|`` with a band-baseline
-          floor, combined as ``σ_triplet = √(σ₁² + σ₂² + σ₃²)``. Ported
-          from github.com/tdep-developers/tdep (`adaptive_sigma` in
+        * ``'tdep'``: per-mode σ from the mode speed (using the U(d)-invariant
+          subspace RMS speed ``sqrt(Tr(V · V) / d)`` and group-averaged
+          baseline clamp on degenerate subspaces), combined as
+          ``σ_triplet = √(σ₁² + σ₂² + σ₃²)``. Ported from
+          github.com/tdep-developers/tdep (`adaptive_sigma` in
           ``src/libolle/type_qpointmesh_integrationweights.f90``,
           triplet combination in
           ``src/thermal_conductivity_2023/phononevents_gaussian.f90``).
-          Gauge-invariant and therefore symmetry-consistent across
-          orbit-equivalent k-points. Recommended when using
-          ``use_q_symmetry=True``.
+          Gauge-invariant and symmetry-consistent across orbit-equivalent
+          k-points. Recommended when using ``use_q_symmetry=True``.
 
         Default: ``'shengbte'``
     smearing_prefactor : float
@@ -1031,6 +1041,39 @@ class Phonons(Storable):
         return participation_ratio
 
 
+    def _make_harmonic_with_q(self, q_point):
+        return HarmonicWithQ(
+            q_point=q_point,
+            second=self.forceconstants.second,
+            distance_threshold=self.forceconstants.distance_threshold,
+            folder=self.folder,
+            storage=self.storage,
+            is_nw=self.is_nw,
+            ifc_interpolation=self.ifc_interpolation,
+            is_amorphous=self._is_amorphous,
+            is_nac=self.is_nac,
+            nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
+            nac_q_direction=self.nac_q_direction,
+        )
+
+    def _compute_velocity_and_deg_blocks(self):
+        q_points = self._reciprocal_grid.fractional_points
+        velocity = np.zeros((self.n_k_points, self.n_modes, 3), dtype=np.float64)
+        if self._is_amorphous:
+            for ik, q_point in enumerate(q_points):
+                phonon = self._make_harmonic_with_q(q_point)
+                velocity[ik] = phonon.velocity
+            return velocity, []
+
+        deg_blocks = []
+        for ik, q_point in enumerate(q_points):
+            phonon = self._make_harmonic_with_q(q_point)
+            vel_q, q_blocks = phonon._calculate_velocity_and_deg_blocks()
+            velocity[ik] = vel_q[0]
+            for group, v_block in q_blocks:
+                deg_blocks.append((ik, group, v_block))
+        return velocity, deg_blocks
+
     @lazy_property(label='')
     def velocity(self):
         """
@@ -1041,29 +1084,49 @@ class Phonons(Storable):
         velocity : np.array(n_k_points, n_unit_cell * 3, 3)
              velocity in 100m/s or A/ps
         """
-
-        q_points = self._reciprocal_grid.fractional_points
-        velocity = np.zeros((self.n_k_points, self.n_modes, 3))
-
-        for ik in range(len(q_points)):
-            q_point = q_points[ik]
-            phonon = HarmonicWithQ(
-                q_point=q_point,
-                second=self.forceconstants.second,
-                distance_threshold=self.forceconstants.distance_threshold,
-                folder=self.folder,
-                storage=self.storage,
-                is_nw=self.is_nw,
-                ifc_interpolation=self.ifc_interpolation,
-                is_amorphous=self._is_amorphous,
-                is_nac=self.is_nac,
-                nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
-                nac_q_direction=self.nac_q_direction,
-            )
-
-            velocity[ik] = phonon.velocity
-
+        velocity, deg_blocks = self._compute_velocity_and_deg_blocks()
+        self._deg_blocks_cache = (self.get_folder_from_label(''), deg_blocks)
         return velocity
+
+    @property
+    def _degenerate_velocity_blocks(self):
+        """Return compact ``[(ik, group_slice, v_block), ...]`` for degenerate crystalline groups."""
+        if self._is_amorphous:
+            return []
+        cache_key = self.get_folder_from_label('')
+        cached = getattr(self, '_deg_blocks_cache', None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+        vel_format = _get_storage_format(self, 'velocity')
+        if not is_calculated('velocity', self, label='', format=vel_format):
+            _ = self.velocity
+            cached = getattr(self, '_deg_blocks_cache', None)
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
+
+        frequency = self.frequency
+        q_points = self._reciprocal_grid.fractional_points
+        deg_blocks = []
+        for ik, q_point in enumerate(q_points):
+            if not any(g.stop - g.start > 1 for g in degenerate_groups(frequency[ik])):
+                continue
+            phonon = self._make_harmonic_with_q(q_point)
+            _, q_blocks = phonon._calculate_velocity_and_deg_blocks()
+            for group, v_block in q_blocks:
+                deg_blocks.append((ik, group, v_block))
+        self._deg_blocks_cache = (cache_key, deg_blocks)
+        return deg_blocks
+
+    def _velocity_rms(self):
+        """Return U(d)-invariant per-mode RMS speed ``sqrt(Tr(V . V) / d)`` in A/ps."""
+        vel = np.asarray(self.velocity, dtype=np.float64)
+        rms = np.linalg.norm(vel, axis=-1)
+        for ik, group, v_block in self._degenerate_velocity_blocks:
+            d_g = group.stop - group.start
+            speed_sq = float(np.einsum("amn,anm->", v_block, v_block).real) / d_g
+            rms[ik, group] = np.sqrt(max(speed_sq, 0.0))
+        return rms
 
 
     @lazy_property(label='')
@@ -1340,7 +1403,7 @@ class Phonons(Storable):
         """
         gamma = self.anharmonic_bandwidth
         if self.include_isotopes:
-            gamma += self.isotopic_bandwidth
+            gamma = gamma + self.isotopic_bandwidth
         return gamma
 
 
@@ -2072,6 +2135,7 @@ class Phonons(Storable):
             sigma_mode_np = aha.calculate_broadening_tdep(
                 self.velocity, self.frequency, cell_inv, n_k_points,
                 smearing_prefactor=self.smearing_prefactor,
+                velocity_norm=self._velocity_rms(),
             )
 
         # Shared config for all k-point workers (all numpy, picklable)

@@ -49,7 +49,7 @@ def test_rta_finite_size_conductivity_ms(phonons):
             phonons=phonons, method="rta", storage="memory", length=(1e4, 0, 0), finite_length_method="ms"
         ).conductivity.sum(axis=0)[0, 0]
     )
-    np.testing.assert_allclose(cond_ms, 167.271969, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond_ms, 168.873839, rtol=5e-3, atol=0.0)
 
 
 def test_inverse_finite_size_conductivity_ms(phonons):

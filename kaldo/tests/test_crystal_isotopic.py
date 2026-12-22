@@ -37,4 +37,4 @@ def test_rta_conductivity(phonons):
     cond = np.abs(
         np.mean(Conductivity(phonons=phonons, method="rta", storage="memory").conductivity.sum(axis=0).diagonal())
     )
-    np.testing.assert_allclose(cond, 183.721450, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond, 187.558456, rtol=5e-3, atol=0.0)

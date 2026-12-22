@@ -16,6 +16,7 @@ from opt_einsum import contract
 from kaldo.helpers.logger import get_logger, log_size
 from kaldo.helpers.tools import timeit
 from kaldo.controllers.dirac_kernel import gaussian_delta, triangular_delta, lorentz_delta
+from kaldo.observables.harmonic_with_q import degenerate_groups
 
 logging = get_logger()
 
@@ -394,11 +395,14 @@ calculate_broadening = calculate_broadening_shengbte
 # Also mirrored in Ethan Meitz's LatticeDynamicsToolkit.jl
 # (`src/harmonic/dispersion.jl::_adaptive_sigma`, `_default_smearing`).
 #
-# Physics: σ is computed per-mode from |v(q, μ)| — the Euclidean norm is a
-# gauge invariant within any degenerate subspace. Unlike the ShengBTE kernel
-# (velocity difference in a specific Cartesian basis), the resulting σ is
-# invariant under the crystal point group, yielding per-mode phase_space and
-# scattering rates that are symmetry-invariant to machine precision.
+# Physics: σ is computed per-mode from the mode speed. On non-degenerate
+# modes |v(q, μ)| is gauge-invariant; on degenerate subspaces the individual
+# diagonal |v| depends on the eigenbasis, so crystal callers pass the
+# U(d)-invariant subspace RMS speed sqrt(Tr(V · V) / d) via ``velocity_norm``
+# and average the baseline clamp across each degenerate group. Unlike the
+# ShengBTE kernel (velocity difference in a Cartesian basis), the resulting σ
+# is invariant under both degenerate-subspace U(d) rotations and the crystal
+# point group.
 
 ADAPTIVE_SIGMA_LARGEFACTOR = 4.0
 ADAPTIVE_SIGMA_SMALLFACTOR = 0.25
@@ -434,42 +438,51 @@ def calculate_default_smearing_per_band(frequency):
     return sigma_default
 
 
-def calculate_adaptive_sigma_tdep(radius, velocity, default_sigma, scale=1.0):
+def calculate_adaptive_sigma_tdep(radius, velocity, default_sigma, scale=1.0,
+                                  velocity_norm=None):
     """
     TDEP per-mode adaptive σ, matching TDEP ``adaptive_sigma`` and the Julia
     LDT ``_adaptive_sigma`` port (pinned by kaldo/tests/test_broadening_tdep.py).
 
-        σ = scale * (2π/√2) * radius * ‖v(q, μ)‖
+        σ = scale * (2π/√2) * radius * speed(q, μ)
 
     clamped into [0.25 · default_σ · scale, 4 · default_σ · scale].
 
     Unit contract: ``radius`` is in 1/Å (excluding 2π) and
     ``ADAPTIVE_SIGMA_PREFACTOR = 2π/√2`` supplies the 2π factor converting
-    ``radius`` to rad/Å. Multiplying by ``‖v‖ = ‖dω/dq‖`` (q in rad/Å)
+    ``radius`` to rad/Å. Multiplying by ``speed = ‖dω/dq‖`` (q in rad/Å)
     yields σ in angular frequency units (rad/s for Å/s velocities, or
     rad/ps for Å/ps velocities), and the clamp bounds inherit the units of
     ``default_sigma``. The cumulant F2 caller
     (kaldo/cumulant/free_energy.py) evaluates dω/dq in Å/s, passes a rad/s
     baseline, and receives widths in rad/s. The BTE caller
     (calculate_broadening_tdep below) converts THz frequencies to rad/ps
-    for the baseline, evaluates σ in rad/ps with Å/ps velocities, and
+    for the baseline, evaluates σ in rad/ps with Å/ps speeds, and
     converts the result back to THz.
 
     Args:
         radius        (float):       effective per-q-point BZ-cell radius
         velocity      (np.ndarray):  shape (n_k, n_m, 3), mode velocities
-        default_sigma (np.ndarray):  shape (n_m,), per-band baseline (see
-                                     `calculate_default_smearing_per_band`)
+        default_sigma (np.ndarray):  shape (n_m,) or (n_k, n_m), baseline σ
+                                     (see `calculate_default_smearing_per_band`)
         scale         (float):       smearing prefactor (default 1.0)
+        velocity_norm (np.ndarray, optional): shape (n_k, n_m) precomputed
+                                     mode speed (e.g. U(d)-invariant subspace
+                                     RMS speed). Defaults to ``‖velocity‖``.
 
     Returns:
         np.ndarray, shape (n_k, n_m): per-mode σ.
     """
-    velocity = np.asarray(velocity)
-    v_norm = np.linalg.norm(velocity, axis=-1)  # (n_k, n_m)
+    if velocity_norm is None:
+        v_norm = np.linalg.norm(np.asarray(velocity), axis=-1)  # (n_k, n_m)
+    else:
+        v_norm = np.asarray(velocity_norm, dtype=np.float64)
     sigma = scale * ADAPTIVE_SIGMA_PREFACTOR * radius * v_norm
-    low = default_sigma[np.newaxis, :] * ADAPTIVE_SIGMA_SMALLFACTOR * scale
-    high = default_sigma[np.newaxis, :] * ADAPTIVE_SIGMA_LARGEFACTOR * scale
+    default_sigma = np.asarray(default_sigma, dtype=np.float64)
+    if default_sigma.ndim == 1:
+        default_sigma = default_sigma[np.newaxis, :]
+    low = default_sigma * ADAPTIVE_SIGMA_SMALLFACTOR * scale
+    high = default_sigma * ADAPTIVE_SIGMA_LARGEFACTOR * scale
     sigma = np.maximum(sigma, low)
     sigma = np.minimum(sigma, high)
     return sigma
@@ -512,9 +525,10 @@ def calculate_bz_cell_radius(cell_inv, n_k_points):
 
 
 def calculate_broadening_tdep(velocity, frequency, cell_inv, n_k_points,
-                              smearing_prefactor=1.0):
+                              smearing_prefactor=1.0, velocity_norm=None):
     """
-    TDEP-style adaptive broadening: per-mode σ, |v|-based, gauge-invariant.
+    TDEP-style adaptive broadening: per-mode σ (U(d)-invariant when
+    ``velocity_norm`` provides the degenerate-subspace RMS speed).
 
     Args:
         velocity           (np.ndarray): shape (n_k, n_m, 3) in Å/ps
@@ -522,6 +536,10 @@ def calculate_broadening_tdep(velocity, frequency, cell_inv, n_k_points,
         cell_inv           (np.ndarray): shape (3, 3) in 1/Å (without 2π)
         n_k_points         (int):        mesh size (prod of kpts)
         smearing_prefactor (float):      TDEP `scale`, default 1.0
+        velocity_norm      (np.ndarray, optional): shape (n_k, n_m) in Å/ps.
+                                         When supplied, replaces ``‖velocity‖``
+                                         and group-averages the per-band
+                                         baseline clamp on degenerate subspaces.
 
     Returns:
         np.ndarray, shape (n_k, n_m): per-mode σ in THz (cyclic), matching
@@ -535,11 +553,26 @@ def calculate_broadening_tdep(velocity, frequency, cell_inv, n_k_points,
     energy calculations of solids.* Phys. Rev. B **87**, 104111 (2013).
     doi:10.1103/PhysRevB.87.104111
     """
-    omega = 2.0 * np.pi * np.asarray(frequency, dtype=np.float64)
+    freq = np.asarray(frequency, dtype=np.float64)
+    omega = 2.0 * np.pi * freq
     default_sigma_omega = calculate_default_smearing_per_band(omega)
+    if velocity_norm is not None:
+        default_sigma_omega = np.broadcast_to(
+            default_sigma_omega, freq.shape
+        ).copy()
+        for ik in range(freq.shape[0]):
+            for group in degenerate_groups(freq[ik]):
+                if group.stop - group.start > 1:
+                    default_sigma_omega[ik, group] = np.mean(
+                        default_sigma_omega[ik, group]
+                    )
     radius = calculate_bz_cell_radius(cell_inv, n_k_points)
     sigma_omega = calculate_adaptive_sigma_tdep(
-        radius, velocity, default_sigma_omega, scale=smearing_prefactor
+        radius,
+        velocity,
+        default_sigma_omega,
+        scale=smearing_prefactor,
+        velocity_norm=velocity_norm,
     )
     return sigma_omega / (2.0 * np.pi)
 

@@ -20,9 +20,13 @@ def calculate_conductivity_per_mode(heat_capacity, velocity, mfp, physical_mode,
     conductivity_per_mode = np.zeros((n_phonons, 3, 3))
     physical_mode = physical_mode.reshape(n_phonons)
     velocity = velocity.reshape((n_phonons, 3))
-    conductivity_per_mode[physical_mode, :, :] = \
-        heat_capacity[physical_mode, np.newaxis, np.newaxis] * velocity[physical_mode, :, np.newaxis] * \
-        mfp[physical_mode, np.newaxis, :]
+    v_phys = velocity[physical_mode, :, np.newaxis]
+    l_phys = mfp[physical_mode, np.newaxis, :]
+    prod = np.zeros((int(np.sum(physical_mode)), 3, 3), dtype=np.result_type(v_phys, l_phys))
+    np.multiply(v_phys, l_phys, out=prod, where=(v_phys != 0.0) & (l_phys != 0.0))
+    conductivity_per_mode[physical_mode, :, :] = (
+        heat_capacity[physical_mode, np.newaxis, np.newaxis] * prod
+    )
     return conductivity_per_mode * 1e22
 
 
@@ -74,8 +78,106 @@ def mfp_matthiessen(gamma, velocity, length, physical_mode):
         gamma_alpha = gamma
         if length is not None and length[alpha] and length[alpha] != 0:
             gamma_alpha = gamma + 2 * np.abs(velocity[:, alpha]) / length[alpha]
-        lambd_0[physical_mode, alpha] = 1 / gamma_alpha[physical_mode] * velocity[physical_mode, alpha]
+        active = physical_mode & (velocity[:, alpha] != 0)
+        lambd_0[active, alpha] = velocity[active, alpha] / gamma_alpha[active]
     return lambd_0
+
+
+def _degenerate_bte_block(v_block, gamma_g, matthiessen_length):
+    """Return U(d)-invariant ``(mfp_rta, tau_eff, m_tilde, traceless_rta)`` for a degenerate block.
+
+    On a Matthiessen-bounded axis ``beta`` with operator
+    ``B_beta = (gamma_g I + 2 |V_beta| / L_beta)^{-1}``, this evaluates the
+    exact Schur complement of the block-averaged BTE in tau-preconditioned form
+    ``(I + diag(tau_eff) P S P) lam = mfp_rta``:
+
+        tau_eff[beta]        = Tr(B_beta) / d
+        mfp_rta[beta]        = Tr(B_beta V_beta) / d
+        m_tilde[alpha, beta] = Re(Tr(V_alpha B_beta)) / Tr(B_beta)
+        traceless_rta[a, b]  = Re(Tr(V_alpha B_beta (V_beta - m_eff_b I))) / d
+
+    so ``m_tilde[:, beta] * lam_g[beta] + traceless_rta[:, beta]`` reduces
+    identically to ``Re(Tr(V_alpha B_beta V_beta)) / d`` in RTA and to
+    ``m_alpha * lam_beta + T_{alpha,beta} / gamma_g`` on bulk axes.
+    """
+    d_g = v_block.shape[-1]
+    mfp_rta = np.zeros(3, dtype=np.float64)
+    tau_eff = np.zeros(3, dtype=np.float64)
+    m_tilde = np.zeros((3, 3), dtype=np.float64)
+    traceless_rta = np.zeros((3, 3), dtype=np.float64)
+    axis_norm = np.sqrt(
+        np.maximum(np.einsum("amn,anm->a", v_block, v_block).real, 0.0)
+    )
+    m_vec = np.einsum("amm->a", v_block).real / d_g
+    zero_gamma = abs(gamma_g) <= np.finfo(np.float64).tiny
+
+    for beta in range(3):
+        length_b = (
+            matthiessen_length[beta] if matthiessen_length is not None else None
+        )
+        v_tol = 1e-12 * axis_norm[beta]
+        if length_b and length_b != 0:
+            evals, evecs = np.linalg.eigh(v_block[beta])
+            rates_j = gamma_g + 2.0 * np.abs(evals) / length_b
+            nonzero = np.abs(evals) > v_tol
+            if not zero_gamma or np.all(nonzero):
+                inv_rates = 1.0 / rates_j
+                sum_inv = float(np.sum(inv_rates))
+                tau_eff[beta] = sum_inv / d_g
+                mfp_eigs = evals * inv_rates
+                mfp_rta[beta] = float(np.sum(mfp_eigs)) / d_g
+                b_mat = (evecs * inv_rates[np.newaxis, :]) @ evecs.conj().T
+                m_tilde[:, beta] = (
+                    np.einsum("amn,nm->a", v_block, b_mat).real / sum_inv
+                )
+                m_eff_b = m_tilde[beta, beta]
+                orth_eigs = (evals - m_eff_b) * inv_rates
+                lam_orth = (
+                    evecs * orth_eigs[np.newaxis, :]
+                ) @ evecs.conj().T
+                traceless_rta[:, beta] = (
+                    np.einsum("amn,nm->a", v_block, lam_orth).real / d_g
+                )
+            else:
+                mfp_eigs = np.zeros_like(evals)
+                mfp_eigs[nonzero] = evals[nonzero] / rates_j[nonzero]
+                lam_b = (evecs * mfp_eigs[np.newaxis, :]) @ evecs.conj().T
+                mfp_rta[beta] = float(np.sum(mfp_eigs)) / d_g
+                traceless_rta[:, beta] = (
+                    np.einsum("amn,nm->a", v_block, lam_b).real / d_g
+                )
+        else:
+            tr_v = float(m_vec[beta] * d_g)
+            tr_vv = np.einsum("amn,nm->a", v_block, v_block[beta]).real
+            if zero_gamma:
+                vv_tol = 1e-12 * axis_norm * axis_norm[beta]
+                mfp_rta[beta] = (
+                    0.0 if abs(tr_v) <= v_tol else np.sign(tr_v) * np.inf
+                )
+                traceless_rta[:, beta] = np.where(
+                    tr_vv > vv_tol,
+                    np.inf,
+                    np.where(tr_vv < -vv_tol, -np.inf, 0.0),
+                )
+            else:
+                tau_eff[beta] = 1.0 / gamma_g
+                mfp_rta[beta] = m_vec[beta] / gamma_g
+                m_tilde[:, beta] = m_vec
+                traceless_rta[:, beta] = (
+                    tr_vv / d_g - m_vec * m_vec[beta]
+                ) / gamma_g
+    return mfp_rta, tau_eff, m_tilde, traceless_rta
+
+
+def _average_scattering_matrix_degenerate(mat, phys_groups):
+    """Project ``mat -> P mat P`` in place across contiguous degenerate slices."""
+    if not phys_groups:
+        return mat
+    for start, stop in phys_groups:
+        mat[start:stop, :] = mat[start:stop, :].mean(axis=0, keepdims=True)
+    for start, stop in phys_groups:
+        mat[:, start:stop] = mat[:, start:stop].mean(axis=1, keepdims=True)
+    return mat
 
 
 def _delegate_to_phonons(attr_name, allow_override=False):
@@ -323,10 +425,69 @@ class Conductivity(Storable):
                 cond = self.calculate_conductivity_full()
             case 'rta' | 'sc' | 'inverse':
                 lambd = self.mean_free_path
+                heat_capacity = self.phonons.heat_capacity.reshape(self.n_phonons)
+                physical_mode = self.phonons.physical_mode.reshape(self.n_phonons)
                 conductivity_per_mode = calculate_conductivity_per_mode(
-                    self.phonons.heat_capacity.reshape((self.n_phonons)),
-                    self.phonons.velocity, lambd, self.phonons.physical_mode,
-                    self.n_phonons)
+                    heat_capacity,
+                    self.phonons.velocity,
+                    lambd,
+                    physical_mode,
+                    self.n_phonons,
+                )
+                if not self.phonons._is_amorphous:
+                    is_ballistic = (
+                        method == 'inverse'
+                        and self.finite_length_method == 'ballistic'
+                    )
+                    matthiessen_length = (
+                        self.length
+                        if (self.finite_length_method == 'ms' or is_ballistic)
+                        else None
+                    )
+                    phys_2d = physical_mode.reshape(
+                        (self.n_k_points, self.n_modes)
+                    )
+                    gamma_2d = (
+                        None
+                        if is_ballistic
+                        else self.phonons.bandwidth.reshape(
+                            (self.n_k_points, self.n_modes)
+                        )
+                    )
+                    c_2d = heat_capacity.reshape((self.n_k_points, self.n_modes))
+                    lambd_2d = lambd.reshape((self.n_k_points, self.n_modes, 3))
+                    cond_view = conductivity_per_mode.reshape(
+                        (self.n_k_points, self.n_modes, 3, 3)
+                    )
+                    for ik, group, v_block in self.phonons._degenerate_velocity_blocks:
+                        if not np.all(phys_2d[ik, group]):
+                            continue
+                        gamma_g = (
+                            0.0
+                            if is_ballistic
+                            else float(np.mean(gamma_2d[ik, group]))
+                        )
+                        _, _, m_tilde, traceless_rta = _degenerate_bte_block(
+                            v_block, gamma_g, matthiessen_length
+                        )
+                        lam_g = np.mean(lambd_2d[ik, group], axis=0)
+                        prod = np.zeros((3, 3), dtype=np.float64)
+                        np.multiply(
+                            m_tilde,
+                            lam_g[np.newaxis, :],
+                            out=prod,
+                            where=(m_tilde != 0.0) & (lam_g[np.newaxis, :] != 0.0),
+                        )
+                        cond_factor = prod + traceless_rta
+                        if is_ballistic:
+                            for beta in range(3):
+                                if matthiessen_length is None or not matthiessen_length[beta]:
+                                    cond_factor[:, beta] = 0.0
+                        cond_view[ik, group] = (
+                            c_2d[ik, group, np.newaxis, np.newaxis]
+                            * cond_factor[np.newaxis, :, :]
+                            * 1e22
+                        )
 
                 volume = np.abs(np.linalg.det(self.phonons.atoms.cell))
                 cond = conductivity_per_mode / (volume * self.n_k_points)
@@ -542,49 +703,141 @@ class Conductivity(Storable):
         diffusivity = 1 / 3 * 1 / 100 * contract('knaa->kn', diffusivity_with_axis)
         return conductivity_per_mode.reshape((self.n_phonons, 3, 3)) * 1e22, diffusivity
 
+    def _prepare_bte_system(self, matthiessen_length, include_bte_arrays=True):
+        """Return ``(lambd_0, tau_eff, v_diag, active_phys_slices)`` for BTE solves."""
+        phonons = self.phonons
+        n_phonons = self.n_phonons
+        n_k, n_m = phonons.n_k_points, phonons.n_modes
+        velocity = phonons.velocity.real.reshape((n_phonons, 3))
+        gamma = phonons.bandwidth.reshape(n_phonons)
+        physical_mode = phonons.physical_mode.reshape(n_phonons)
+
+        lambd_0 = mfp_matthiessen(gamma, velocity, matthiessen_length, physical_mode)
+        tau_eff = v_diag = None
+        if include_bte_arrays:
+            rate_eff = np.repeat(gamma[:, np.newaxis].astype(np.float64), 3, axis=1)
+            if matthiessen_length is not None:
+                for alpha in range(3):
+                    if matthiessen_length[alpha] and matthiessen_length[alpha] != 0:
+                        rate_eff[:, alpha] += (
+                            2.0 * np.abs(velocity[:, alpha]) / matthiessen_length[alpha]
+                        )
+            tau_eff = np.zeros_like(rate_eff)
+            valid_rate = physical_mode[:, np.newaxis] & (
+                np.abs(rate_eff) > np.finfo(np.float64).tiny
+            )
+            tau_eff[valid_rate] = 1.0 / rate_eff[valid_rate]
+            v_diag = velocity.astype(np.float64, copy=True)
+
+        deg_blocks = [] if phonons._is_amorphous else phonons._degenerate_velocity_blocks
+        if not deg_blocks:
+            return lambd_0, tau_eff, v_diag, []
+
+        phys_2d = physical_mode.reshape((n_k, n_m))
+        gamma_2d = gamma.reshape((n_k, n_m))
+        lambd_view = lambd_0.reshape((n_k, n_m, 3))
+        tau_view = None if tau_eff is None else tau_eff.reshape((n_k, n_m, 3))
+        v_diag_view = None if v_diag is None else v_diag.reshape((n_k, n_m, 3))
+        phys_pos = np.cumsum(physical_mode) - 1 if include_bte_arrays else None
+        active_phys_slices = []
+
+        for ik, group, v_block in deg_blocks:
+            if not np.all(phys_2d[ik, group]):
+                continue
+            gamma_g = float(np.mean(gamma_2d[ik, group]))
+            mfp_rta, tau_g, m_tilde, _ = _degenerate_bte_block(
+                v_block, gamma_g, matthiessen_length
+            )
+            lambd_view[ik, group] = mfp_rta
+            if include_bte_arrays:
+                tau_view[ik, group] = tau_g
+                v_diag_view[ik, group] = np.diag(m_tilde)
+                p_start = int(phys_pos[ik * n_m + group.start])
+                active_phys_slices.append(
+                    (p_start, p_start + (group.stop - group.start))
+                )
+
+        return lambd_0, tau_eff, v_diag, active_phys_slices
+
     def calculate_mfp_inverse(self):
         """
-        This method calculates the inverse of the mean free path for each phonon.
-        The matrix returns k vectors for each mode and has units of inverse Angstroms.
+        Calculate the mean free path for each phonon by direct linear solve of the BTE.
 
         Returns
         -------
         lambda : np array
-            (n_k_points, n_modes)
+            (n_phonons, 3) float64
         """
         length = self.length
         phonons = self.phonons
         finite_length_method = self.finite_length_method
         physical_mode = phonons.physical_mode.reshape(phonons.n_phonons)
         velocity = phonons.velocity.real.reshape((phonons.n_phonons, 3))
-        lambd = np.zeros_like(velocity, dtype=np.float32)  # Use float32 if precision allows
+        lambd = np.zeros((phonons.n_phonons, 3), dtype=np.float64)
 
         if finite_length_method == 'ballistic':
+            has_length = length is not None and any(
+                val is not None and val != 0 for val in length
+            )
+            if not has_length:
+                return lambd
             for alpha in range(3):
-                if (length[alpha] is not None) and (length[alpha] != 0):
-                    velocity_alpha = velocity[physical_mode, alpha]
-                    gamma_inv = np.zeros_like(velocity_alpha)
-                    nonzero_velocity = velocity_alpha != 0
-                    gamma_inv[nonzero_velocity] = length[alpha] / (2 * np.abs(velocity_alpha[nonzero_velocity]))
-                    lambd[physical_mode, alpha] = np.diag(gamma_inv).dot(velocity_alpha)
+                if length[alpha] is not None and length[alpha] != 0:
+                    active = physical_mode & (velocity[:, alpha] != 0)
+                    lambd[active, alpha] = (
+                        np.sign(velocity[active, alpha]) * (length[alpha] / 2.0)
+                    )
+            if not phonons._is_amorphous:
+                phys_2d = physical_mode.reshape((phonons.n_k_points, phonons.n_modes))
+                lambd_view = lambd.reshape((phonons.n_k_points, phonons.n_modes, 3))
+                for ik, group, v_block in phonons._degenerate_velocity_blocks:
+                    if not np.all(phys_2d[ik, group]):
+                        continue
+                    mfp_b, _, _, _ = _degenerate_bte_block(v_block, 0.0, length)
+                    for alpha in range(3):
+                        if length[alpha] is not None and length[alpha] != 0:
+                            lambd_view[ik, group, alpha] = mfp_b[alpha]
             return lambd
 
-        for alpha in range(3):
-            scattering_matrix = self.calculate_scattering_matrix(
-                is_including_diagonal=False,
-                is_rescaling_omega=True,
-                is_rescaling_population=False
-            )
+        matthiessen_length = length if finite_length_method == 'ms' else None
+        lambd_0, tau_eff, _, active_phys_slices = self._prepare_bte_system(
+            matthiessen_length
+        )
+        scattering_matrix = self.calculate_scattering_matrix(
+            is_including_diagonal=False,
+            is_rescaling_omega=True,
+            is_rescaling_population=False,
+        )
+        _average_scattering_matrix_degenerate(scattering_matrix, active_phys_slices)
 
-            gamma = phonons.bandwidth.reshape(phonons.n_phonons)
-
-            if finite_length_method == 'ms' and length is not None and length[alpha]:
-                gamma = gamma + 2 * np.abs(velocity[:, alpha]) / length[alpha]
-
-            np.add(scattering_matrix, np.diag(gamma[physical_mode]), out=scattering_matrix)
-            scattering_inverse = np.linalg.inv(scattering_matrix)
-            lambd[physical_mode, alpha] = scattering_inverse.dot(velocity[physical_mode, alpha])
-            del scattering_matrix, scattering_inverse, gamma
+        tau_phys = tau_eff[physical_mode]
+        rhs_phys = lambd_0[physical_mode]
+        has_ms_length = matthiessen_length is not None and any(
+            val is not None and val != 0 for val in matthiessen_length
+        )
+        all_finite = bool(np.all(np.isfinite(rhs_phys)))
+        if not has_ms_length and all_finite:
+            scattering_matrix *= tau_phys[:, 0:1]
+            np.fill_diagonal(scattering_matrix, scattering_matrix.diagonal() + 1.0)
+            lambd[physical_mode] = np.linalg.solve(scattering_matrix, rhs_phys)
+        else:
+            for alpha in range(3):
+                rhs_alpha = rhs_phys[:, alpha]
+                if all_finite:
+                    system = scattering_matrix * tau_phys[:, alpha:alpha + 1]
+                    np.fill_diagonal(system, system.diagonal() + 1.0)
+                    lambd[physical_mode, alpha] = np.linalg.solve(system, rhs_alpha)
+                else:
+                    fin = np.isfinite(rhs_alpha)
+                    out_alpha = rhs_alpha.copy()
+                    if np.any(fin):
+                        system = (
+                            scattering_matrix[np.ix_(fin, fin)]
+                            * tau_phys[fin, alpha:alpha + 1]
+                        )
+                        np.fill_diagonal(system, system.diagonal() + 1.0)
+                        out_alpha[fin] = np.linalg.solve(system, rhs_alpha[fin])
+                    lambd[physical_mode, alpha] = out_alpha
 
         return lambd
 
@@ -765,40 +1018,44 @@ class Conductivity(Storable):
         phonons = self.phonons
         if n_iterations is None:
             n_iterations = max_iterations_sc
-        velocity = phonons.velocity.real.reshape((phonons.n_k_points, phonons.n_modes, 3))
-        velocity = velocity.reshape((phonons.n_phonons, 3))
         physical_mode = phonons.physical_mode.reshape(phonons.n_phonons)
+        lambd_0, tau_eff, v_diag, active_phys_slices = self._prepare_bte_system(
+            matthiessen_length, include_bte_arrays=(n_iterations != 0)
+        )
         if n_iterations == 0:
-            gamma = phonons.bandwidth.reshape(phonons.n_phonons)
-            lambd_0 = mfp_matthiessen(gamma, velocity, matthiessen_length, physical_mode)
             return lambd_0
-        else:
-            scattering_matrix = -1 * self.calculate_scattering_matrix(is_including_diagonal=False,
-                                                                      is_rescaling_omega=True,
-                                                                      is_rescaling_population=False)
-            gamma = phonons.bandwidth.reshape(phonons.n_phonons)
-            lambd_0 = mfp_matthiessen(gamma, velocity, matthiessen_length, physical_mode)
-            gamma_eff = np.repeat(gamma[physical_mode, np.newaxis], 3, axis=1).astype(np.float64)
-            if matthiessen_length is not None:
-                for alpha in range(3):
-                    if matthiessen_length[alpha] and matthiessen_length[alpha] != 0:
-                        gamma_eff[:, alpha] += (
-                            2.0 * np.abs(velocity[physical_mode, alpha]) / matthiessen_length[alpha]
-                        )
-            lambd_n = np.zeros_like(lambd_0)
-            avg_conductivity = None
-            n_iteration = 0
-            for n_iteration in range(n_iterations):
-                conductivity_per_mode = calculate_conductivity_per_mode(
-                    phonons.heat_capacity.reshape((phonons.n_phonons)),
-                    velocity, lambd_n, physical_mode, phonons.n_phonons)
-                new_avg_conductivity = np.diag(np.sum(conductivity_per_mode, 0)).mean()
-                if avg_conductivity:
-                    if tolerance is not None:
-                        if np.abs(avg_conductivity - new_avg_conductivity) < tolerance:
-                            break
-                avg_conductivity = new_avg_conductivity
-                delta_lambd = scattering_matrix.dot(lambd_n[physical_mode, :]) / gamma_eff
-                lambd_n[physical_mode, :] = lambd_0[physical_mode, :] + delta_lambd[:, :]
-            logging.info('Number of self-consistent iterations: ' + str(n_iteration))
-            return lambd_n
+        scattering_matrix = -1 * self.calculate_scattering_matrix(
+            is_including_diagonal=False,
+            is_rescaling_omega=True,
+            is_rescaling_population=False,
+        )
+        _average_scattering_matrix_degenerate(scattering_matrix, active_phys_slices)
+        tau_phys = tau_eff[physical_mode]
+        rhs_phys = lambd_0[physical_mode]
+        finite_rhs = np.isfinite(rhs_phys)
+        all_finite = bool(np.all(finite_rhs))
+        c_phys = phonons.heat_capacity.reshape(phonons.n_phonons)[physical_mode]
+        v_diag_phys = v_diag[physical_mode]
+        lambd_n = np.zeros_like(lambd_0)
+        avg_conductivity = None
+        n_iteration = 0
+        for n_iteration in range(n_iterations):
+            lam_phys = lambd_n[physical_mode]
+            prod_mask = (v_diag_phys != 0.0) & (lam_phys != 0.0)
+            if not all_finite:
+                prod_mask &= finite_rhs
+            prod = np.zeros_like(v_diag_phys)
+            np.multiply(v_diag_phys, lam_phys, out=prod, where=prod_mask)
+            new_avg_conductivity = float(
+                np.sum(c_phys[:, np.newaxis] * prod) * 1e22 / 3.0
+            )
+            if avg_conductivity:
+                if tolerance is not None:
+                    if np.abs(avg_conductivity - new_avg_conductivity) < tolerance:
+                        break
+            avg_conductivity = new_avg_conductivity
+            lam_in = lam_phys if all_finite else np.where(finite_rhs, lam_phys, 0.0)
+            delta_lambd = scattering_matrix.dot(lam_in) * tau_phys
+            lambd_n[physical_mode, :] = rhs_phys + delta_lambd
+        logging.info('Number of self-consistent iterations: ' + str(n_iteration))
+        return lambd_n

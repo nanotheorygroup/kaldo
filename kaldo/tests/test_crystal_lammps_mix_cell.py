@@ -59,7 +59,7 @@ def test_sc_conductivity(phonons):
             .diagonal()
         )
     )
-    np.testing.assert_allclose(cond, 253.544245, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond, 260.813802, rtol=5e-3, atol=0.0)
 
 
 def test_qhgk_conductivity(phonons):
@@ -73,14 +73,14 @@ def test_rta_conductivity(phonons):
     cond = np.abs(
         np.mean(Conductivity(phonons=phonons, method="rta", storage="memory").conductivity.sum(axis=0).diagonal())
     )
-    np.testing.assert_allclose(cond, 219.174159, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond, 228.609174, rtol=5e-3, atol=0.0)
 
 
 def test_inverse_conductivity(phonons):
     cond = np.abs(
         np.mean(Conductivity(phonons=phonons, method="inverse", storage="memory").conductivity.sum(axis=0).diagonal())
     )
-    np.testing.assert_allclose(cond, 253.544246, rtol=5e-3, atol=0.0)
+    np.testing.assert_allclose(cond, 260.813802, rtol=5e-3, atol=0.0)
 
 
 def test_third_falls_back_to_replicated_atoms(tmp_path):

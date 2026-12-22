@@ -15,7 +15,6 @@ import numpy as np
 from hashlib import sha256
 from ase import units
 from ase import Atoms
-from opt_einsum import contract
 from kaldo.storable import FOLDER_NAME, lazy_property, Storable
 import tensorflow as tf
 from kaldo.helpers.logger import get_logger, log_size
@@ -37,6 +36,32 @@ from kaldo.controllers.nac import (
 logging = get_logger()
 
 MIN_N_MODES_TO_STORE = 1000
+DEGENERACY_TOLERANCE = 1e-6
+
+
+def degenerate_groups(frequencies, tolerance=DEGENERACY_TOLERANCE):
+    """Partition sorted mode frequencies into degenerate index slices.
+
+    Adjacent modes share a group when their frequency stays within
+    ``tolerance * max(abs(f_anchor), abs(f), 1.0)`` of the group's first mode,
+    matching the relative degeneracy scale in
+    :meth:`HarmonicWithQTemp._calculate_2d_heat_capacity`.
+    """
+    freq = np.asarray(frequencies, dtype=np.float64).reshape(-1)
+    n_modes = freq.size
+    if n_modes == 0:
+        return []
+    groups = []
+    start = 0
+    anchor = freq[0]
+    for i in range(1, n_modes):
+        scale = max(abs(anchor), abs(freq[i]), 1.0)
+        if abs(freq[i] - anchor) > tolerance * scale:
+            groups.append(slice(start, i))
+            start = i
+            anchor = freq[i]
+    groups.append(slice(start, n_modes))
+    return groups
 # DM conversion: 1 Ry/bohr²/amu in (rad/ps)² = (Ry_to_eV/Å²) × eV_to_10Jmol
 # = (units.Ry/units.Bohr²) × (units.mol/(10*units.J))
 # Used to convert kALDo-unit DM to phonopy-unit DM for cross-validation.
@@ -724,8 +749,31 @@ class HarmonicWithQ(Observable, Storable):
             dm_plus = _to_phonopy_dm(dm_all[2 + 2 * index])
             ddms.append((dm_plus - dm_minus) / (2 * NAC_VELOCITY_Q_LENGTH))
         gv_raw = self._project_nac_group_velocity_raw(ddms, eigenvectors, frequencies)
-        gv_scaled, _, _ = self._scale_nac_group_velocity_raw(gv_raw, frequencies)
-        return {"frequencies": frequencies, "gv_scaled": gv_scaled}
+        gv_scaled, scaling, cutoff_mask = self._scale_nac_group_velocity_raw(
+            gv_raw, frequencies
+        )
+        deg_blocks = []
+        for group in degenerate_groups(frequencies):
+            d_g = group.stop - group.start
+            if d_g <= 1:
+                continue
+            if not np.all(cutoff_mask[group]):
+                deg_blocks.append(
+                    (group, np.zeros((3, d_g, d_g), dtype=np.complex128))
+                )
+                continue
+            subspace = eigenvectors[:, group]
+            scale_g = float(np.mean(scaling[group]))
+            v_block = np.empty((3, d_g, d_g), dtype=np.complex128)
+            for axis, ddm in enumerate(ddms[1:]):
+                projected = subspace.conj().T @ ddm @ subspace
+                v_block[axis] = 0.5 * (projected + projected.conj().T) * scale_g
+            deg_blocks.append((group, v_block))
+        return {
+            "frequencies": frequencies,
+            "gv_scaled": gv_scaled,
+            "deg_blocks": deg_blocks,
+        }
 
     def _build_nac_static_data_runtime(self):
         """Return cached q-independent data for the active NAC convention."""
@@ -1012,26 +1060,61 @@ class HarmonicWithQ(Observable, Storable):
             sij = tf.tensordot(tf.math.conj(eigenvects), sij, (0, 1))
         return sij
 
-    def calculate_velocity(self):
+    def _calculate_velocity_and_deg_blocks(self):
+        """Return ``(velocity, deg_blocks)`` in a single pass.
+
+        ``velocity`` has shape ``(1, n_modes, 3)`` and matches
+        :meth:`calculate_velocity`. ``deg_blocks`` is a list of
+        ``(group_slice, v_block)`` pairs where ``v_block`` has shape
+        ``(3, d, d)`` for degenerate mode groups (``d > 1``) at crystalline
+        q-points, and ``[]`` for amorphous systems or non-degenerate q-points.
+        """
         if self.is_nac:
-            return self._calculate_nac_velocity_data()["gv_scaled"][np.newaxis, ...]
-        frequency = self.frequency[0]
-        velocity = np.zeros((self.n_modes, 3))
-        inverse_sqrt_freq = tf.cast(tf.convert_to_tensor(1 / np.sqrt(frequency)), tf.complex128)
-        if self.is_amorphous:
-            inverse_sqrt_freq = tf.cast(inverse_sqrt_freq, tf.float64)
-        for alpha in range(3):
-            if alpha == 0:
-                sij = self._sij_x
-            if alpha == 1:
-                sij = self._sij_y
-            if alpha == 2:
-                sij = self._sij_z
-            velocity_AF = 1 / (2 * np.pi) * contract('mn,m,n->mn', sij,
-                                                     inverse_sqrt_freq, inverse_sqrt_freq, backend='tensorflow') / 2
-            velocity_AF = tf.where(tf.math.is_nan(tf.math.real(velocity_AF)), 0., velocity_AF)
-            velocity[..., alpha] = contract('mm->m', velocity_AF.numpy().imag)
-        return velocity[np.newaxis, ...]
+            data = self._calculate_nac_velocity_data()
+            return data["gv_scaled"][np.newaxis, ...], data["deg_blocks"]
+
+        frequency = np.asarray(self.frequency[0], dtype=np.float64)
+        velocity = np.zeros((self.n_modes, 3), dtype=np.float64)
+        positive = frequency > 0.0
+        inv_freq = np.zeros(self.n_modes, dtype=np.float64)
+        inv_freq[positive] = 1.0 / (4.0 * np.pi * frequency[positive])
+
+        groups = (
+            []
+            if self.is_amorphous
+            else [g for g in degenerate_groups(frequency) if g.stop - g.start > 1]
+        )
+        deg_blocks = [
+            (
+                group,
+                np.zeros(
+                    (3, group.stop - group.start, group.stop - group.start),
+                    dtype=np.complex128,
+                ),
+            )
+            for group in groups
+        ]
+        scales = [
+            (-1.0j / (4.0 * np.pi * float(np.mean(frequency[group]))))
+            if np.all(positive[group])
+            else None
+            for group in groups
+        ]
+
+        for alpha, attr in enumerate(("_sij_x", "_sij_y", "_sij_z")):
+            sij_np = np.asarray(getattr(self, attr))
+            velocity[:, alpha] = np.diagonal(sij_np).imag * inv_freq
+            for (_, v_block), group, scale_g in zip(deg_blocks, groups, scales):
+                if scale_g is None:
+                    continue
+                blk = scale_g * sij_np[group, group]
+                v_block[alpha] = 0.5 * (blk + blk.conj().T)
+            del sij_np
+
+        return velocity[np.newaxis, ...], deg_blocks
+
+    def calculate_velocity(self):
+        return self._calculate_velocity_and_deg_blocks()[0]
 
     def _calculate_nac_eigensystem(self, only_eigenvals=False):
         """Diagonalize the full NAC-corrected dynamical matrix."""

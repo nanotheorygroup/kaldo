@@ -28,5 +28,5 @@ def phonons():
 def test_tdep_conductivity_300(phonons):
     phonons.temperature = 300
     cond = Conductivity(phonons=phonons, method="rta", storage="memory").conductivity.sum(axis=0).diagonal().mean()
-    expected_cond = 68.753938
+    expected_cond = 71.480170
     np.testing.assert_allclose(cond, expected_cond, rtol=5e-3, atol=0.0)
