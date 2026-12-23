@@ -1197,7 +1197,11 @@ def test_nac_full_polar_c_type_gauge_matrix_elements_and_transport(convention):
     """Full-strength polar MgO (Z* = +-2 e, 9.17 THz LO-TO splitting) matches L-type+atom-phase 3-phonon oracle (#363)."""
     import ase.units as units
     from kaldo.conductivity import Conductivity
-    from kaldo.controllers.anharmonic import GAMMA_TO_THZ, HBAR
+    from kaldo.controllers.anharmonic import (
+        GAMMA_TO_THZ,
+        HBAR,
+        calculate_adaptive_sigma_tdep,
+    )
     from kaldo.grid import QGrid
     from kaldo.observables.harmonic_with_q import degenerate_groups
     from kaldo.observables.secondorder import SecondOrder
@@ -1326,73 +1330,94 @@ def test_nac_full_polar_c_type_gauge_matrix_elements_and_transport(convention):
         )
 
     prefactor = np.pi * HBAR / 4.0 * GAMMA_TO_THZ / n_k
+    q_to_ik = {tuple(np.round(q % 1.0, 8)): ik for ik, q in enumerate(q_pts)}
+    nondeg = [
+        {g.start for g in degenerate_groups(ph.frequency[ik]) if g.stop - g.start == 1}
+        for ik in range(n_k)
+    ]
+    # Guaranteed lower bound on the 2 * 2pi * sigma_triplet TDEP energy window for ik > 0
+    # so candidate triples are selected independently of production sparse_potential output.
+    min_sigma_tdep = float(
+        np.min(calculate_adaptive_sigma_tdep(ph.velocity[1:], atoms.cell.array, ph.kpts))
+    )
+    d_om_cutoff = 1.9 * 2.0 * np.pi * np.sqrt(3.0) * min_sigma_tdep
+
     checked = {0: 0, 1: 0}
     max_bug_rel = 0.0
-    for ik in range(1, n_k):
-        nondeg_k = {
-            g.start for g in degenerate_groups(ph.frequency[ik]) if g.stop - g.start == 1
-        }
-        for mu in nondeg_k:
-            nu = ik * n_m + mu
-            for is_plus in (0, 1):
+    for is_plus in (0, 1):
+        sign = 1 if is_plus else -1
+        for ik in range(1, n_k):
+            if checked[is_plus] >= 15:
+                break
+            for mu in nondeg[ik]:
                 if checked[is_plus] >= 15:
-                    continue
+                    break
+                nu = ik * n_m + mu
                 st = sp_pot[nu][is_plus]
-                if st is None:
-                    continue
-                for (nup, nupp), val_kaldo in zip(st.indices.numpy(), st.values.numpy()):
-                    if val_kaldo <= 1e-12:
-                        continue
-                    ikp, mup = divmod(int(nup), n_m)
-                    ikpp, mupp = divmod(int(nupp), n_m)
-                    if ikp == 0 or ikpp == 0:
-                        continue
-                    gp = next(
-                        g for g in degenerate_groups(ph.frequency[ikp]) if g.start <= mup < g.stop
-                    )
-                    gpp = next(
-                        g for g in degenerate_groups(ph.frequency[ikpp]) if g.start <= mupp < g.stop
-                    )
-                    if (gp.stop - gp.start) != 1 or (gpp.stop - gpp.start) != 1:
-                        continue
-                    q1 = q_pts[ik]
-                    q2 = q_pts[ikp] if is_plus else -q_pts[ikp]
-                    q3 = -q_pts[ikpp]
-                    e1 = e_l_all[ik, :, mu]
-                    e2 = e_l_all[ikp, :, mup] if is_plus else e_l_all[ikp, :, mup].conj()
-                    e3 = e_l_all[ikpp, :, mupp].conj()
-                    u1 = np.repeat(np.exp(2j * np.pi * (r_frac @ q1)), 3)
-                    u2 = np.repeat(np.exp(2j * np.pi * (r_frac @ q2)), 3)
-                    u3 = np.repeat(np.exp(2j * np.pi * (r_frac @ q3)), 3)
-                    ph2 = np.exp(2j * np.pi * (R_list @ q2))
-                    ph3 = np.exp(2j * np.pi * (R_list @ q3))
-                    amp_exact = np.einsum(
-                        "irjsk,r,s,i,j,k->",
-                        v3_raw,
-                        ph2,
-                        ph3,
-                        u1 * e1 * inv_sqrt_m,
-                        u2 * e2 * inv_sqrt_m,
-                        u3 * e3 * inv_sqrt_m,
-                    )
-                    amp_l_bug = np.einsum(
-                        "irjsk,r,s,i,j,k->",
-                        v3_raw,
-                        ph2,
-                        ph3,
-                        e1 * inv_sqrt_m,
-                        e2 * inv_sqrt_m,
-                        e3 * inv_sqrt_m,
-                    )
-                    denom = omega[ik, mu] * omega[ikp, mup] * omega[ikpp, mupp]
-                    expected = prefactor * (abs(amp_exact) ** 2) / denom
-                    wrong_l = prefactor * (abs(amp_l_bug) ** 2) / denom
-                    np.testing.assert_allclose(val_kaldo, expected, rtol=1e-11, atol=1e-14)
-                    max_bug_rel = max(max_bug_rel, abs(wrong_l - expected) / expected)
-                    checked[is_plus] += 1
+                prod_map = (
+                    {}
+                    if st is None
+                    else {
+                        (int(a), int(b)): float(v)
+                        for (a, b), v in zip(st.indices.numpy(), st.values.numpy())
+                    }
+                )
+                for ikp in range(1, n_k):
                     if checked[is_plus] >= 15:
                         break
-    assert checked[0] > 0 and checked[1] > 0
+                    ikpp = q_to_ik[tuple(np.round((q_pts[ik] + sign * q_pts[ikp]) % 1.0, 8))]
+                    if ikpp == 0:
+                        continue
+                    for mup in nondeg[ikp]:
+                        for mupp in nondeg[ikpp]:
+                            if (
+                                abs(omega[ik, mu] + sign * omega[ikp, mup] - omega[ikpp, mupp])
+                                >= d_om_cutoff
+                            ):
+                                continue
+                            q1 = q_pts[ik]
+                            q2 = q_pts[ikp] if is_plus else -q_pts[ikp]
+                            q3 = -q_pts[ikpp]
+                            e1 = e_l_all[ik, :, mu]
+                            e2 = e_l_all[ikp, :, mup] if is_plus else e_l_all[ikp, :, mup].conj()
+                            e3 = e_l_all[ikpp, :, mupp].conj()
+                            u1 = np.repeat(np.exp(2j * np.pi * (r_frac @ q1)), 3)
+                            u2 = np.repeat(np.exp(2j * np.pi * (r_frac @ q2)), 3)
+                            u3 = np.repeat(np.exp(2j * np.pi * (r_frac @ q3)), 3)
+                            ph2 = np.exp(2j * np.pi * (R_list @ q2))
+                            ph3 = np.exp(2j * np.pi * (R_list @ q3))
+                            amp_exact = np.einsum(
+                                "irjsk,r,s,i,j,k->",
+                                v3_raw,
+                                ph2,
+                                ph3,
+                                u1 * e1 * inv_sqrt_m,
+                                u2 * e2 * inv_sqrt_m,
+                                u3 * e3 * inv_sqrt_m,
+                            )
+                            denom = omega[ik, mu] * omega[ikp, mup] * omega[ikpp, mupp]
+                            expected = prefactor * (abs(amp_exact) ** 2) / denom
+                            if expected <= 1e-12:
+                                continue
+                            amp_l_bug = np.einsum(
+                                "irjsk,r,s,i,j,k->",
+                                v3_raw,
+                                ph2,
+                                ph3,
+                                e1 * inv_sqrt_m,
+                                e2 * inv_sqrt_m,
+                                e3 * inv_sqrt_m,
+                            )
+                            wrong_l = prefactor * (abs(amp_l_bug) ** 2) / denom
+                            val_kaldo = prod_map.get((ikp * n_m + mup, ikpp * n_m + mupp), 0.0)
+                            np.testing.assert_allclose(val_kaldo, expected, rtol=1e-11, atol=1e-14)
+                            max_bug_rel = max(max_bug_rel, abs(wrong_l - expected) / expected)
+                            checked[is_plus] += 1
+                            if checked[is_plus] >= 15:
+                                break
+                        if checked[is_plus] >= 15:
+                            break
+    assert checked[0] >= 15 and checked[1] >= 15
     # Confirm the test discriminates strongly against the L-type gauge mismatch.
     assert max_bug_rel > 0.5
 
@@ -1408,4 +1433,9 @@ def test_nac_full_polar_c_type_gauge_matrix_elements_and_transport(convention):
         diag = np.diag(k)
         assert np.all(diag > 0.0)
         assert np.ptp(diag) / np.mean(diag) < 1e-6
+        np.testing.assert_allclose(k, k.T, rtol=1e-7, atol=1e-7 * np.mean(diag))
+        # Default nac_q_direction=(1, 0, 0) along b1=[-1, -1, 1] lowers O_h -> D_3d at the
+        # single Gamma grid point (weight 1/27), leaving small O(1/N_k) ~ 1e-3 off-diagonals.
+        off_diag = k - np.diag(diag)
+        np.testing.assert_allclose(off_diag, 0.0, rtol=0.0, atol=5e-3 * np.mean(diag))
     np.testing.assert_allclose(k_sc_ms, k_inv_ms, rtol=1e-8, atol=1e-6)
