@@ -795,13 +795,24 @@ class HarmonicWithQ(Observable, Storable):
         )
         return self._nac_precomputed["mapping"]
 
+    def _nac_l_to_c_matrix(self, matrix_l):
+        """Convert a Hermitian L-type operator at ``self.q_point`` to C-type gauge."""
+        scaled = self.atoms.get_scaled_positions(wrap=False)
+        atom_phases = np.exp(
+            2j * np.pi * (scaled @ np.asarray(self.q_point, dtype=float))
+        )
+        phase = np.repeat(atom_phases, 3)
+        matrix_c = (phase[:, np.newaxis] * matrix_l) * phase.conj()[np.newaxis, :]
+        return 0.5 * (matrix_c + matrix_c.conj().T)
+
     def _calculate_nac_dynamical_matrix(self, _static_data=None, _mapping=None):
-        """Construct the full polar dynamical matrix at ``self.q_point``."""
-        return self._calculate_nac_dynamical_matrices_for_qs(
+        """Construct the full polar dynamical matrix at ``self.q_point`` in C-type gauge."""
+        dyn_l = self._calculate_nac_dynamical_matrices_for_qs(
             np.array([self.q_point], dtype=float),
             _static_data,
             _mapping,
         )[0]
+        return self._nac_l_to_c_matrix(dyn_l)
 
     @lazy_property(label='<q_point>')
     def frequency(self):
@@ -972,18 +983,21 @@ class HarmonicWithQ(Observable, Storable):
         return participation_ratio
 
     def _calculate_nac_dynmat_derivatives(self, direction):
-        """Return one Cartesian derivative of the full polar dynamical matrix.
+        """Return one Cartesian derivative of the full polar dynamical matrix in C-type gauge.
 
-        The NAC kernel is evaluated by a centered finite difference in Cartesian
-        reciprocal space.  This differentiates the long-range correction and
-        the short-range IFC contribution in the same Fourier convention.
+        The NAC kernel is evaluated by a centered finite difference of the
+        L-type polar dynamical matrix in Cartesian reciprocal space so that
+        basis-vector displacements are differentiated properly, then rotated
+        into the C-type gauge matching :meth:`_calculate_nac_eigensystem`.
         """
         static_data = self._build_nac_static_data_runtime()
         mapping = self._build_nac_mapping_runtime(static_data)
         data = self._calculate_nac_velocity_direction_data(
             1 + direction, static_data, mapping
         )
-        return data["ddm_fd"] * (_PHONOPY_TO_KALDO_DM * units.Bohr)
+        return self._nac_l_to_c_matrix(
+            data["ddm_fd"] * (_PHONOPY_TO_KALDO_DM * units.Bohr)
+        )
 
     def calculate_dynmat_derivatives(self, direction):
         """Return the pair-aware Cartesian Fourier kernel for one direction."""
@@ -1117,7 +1131,7 @@ class HarmonicWithQ(Observable, Storable):
         return self._calculate_velocity_and_deg_blocks()[0]
 
     def _calculate_nac_eigensystem(self, only_eigenvals=False):
-        """Diagonalize the full NAC-corrected dynamical matrix."""
+        """Diagonalize the full NAC-corrected dynamical matrix in C-type gauge."""
         dyn_s = self._calculate_nac_dynamical_matrix()
         if only_eigenvals:
             return np.linalg.eigvalsh(dyn_s).real
