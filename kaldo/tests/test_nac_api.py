@@ -1200,7 +1200,7 @@ def test_nac_full_polar_c_type_gauge_matrix_elements_and_transport(convention):
     from kaldo.controllers.anharmonic import (
         GAMMA_TO_THZ,
         HBAR,
-        calculate_adaptive_sigma_tdep,
+        calculate_broadening_tdep,
     )
     from kaldo.grid import QGrid
     from kaldo.observables.harmonic_with_q import degenerate_groups
@@ -1335,12 +1335,16 @@ def test_nac_full_polar_c_type_gauge_matrix_elements_and_transport(convention):
         {g.start for g in degenerate_groups(ph.frequency[ik]) if g.stop - g.start == 1}
         for ik in range(n_k)
     ]
-    # Guaranteed lower bound on the 2 * 2pi * sigma_triplet TDEP energy window for ik > 0
-    # so candidate triples are selected independently of production sparse_potential output.
-    min_sigma_tdep = float(
-        np.min(calculate_adaptive_sigma_tdep(ph.velocity[1:], atoms.cell.array, ph.kpts))
+    # Compute production per-mode TDEP widths so candidate triples are selected inside
+    # the 2 * 2pi * sigma_triplet energy window independently of sparse_potential output.
+    sigma_mode = calculate_broadening_tdep(
+        ph.velocity,
+        ph.frequency,
+        ph.forceconstants.cell_inv,
+        n_k,
+        smearing_prefactor=ph.smearing_prefactor,
+        velocity_norm=ph._velocity_rms(),
     )
-    d_om_cutoff = 1.9 * 2.0 * np.pi * np.sqrt(3.0) * min_sigma_tdep
 
     checked = {0: 0, 1: 0}
     max_bug_rel = 0.0
@@ -1370,9 +1374,16 @@ def test_nac_full_polar_c_type_gauge_matrix_elements_and_transport(convention):
                         continue
                     for mup in nondeg[ikp]:
                         for mupp in nondeg[ikpp]:
+                            sigma_triplet = float(
+                                np.sqrt(
+                                    sigma_mode[ik, mu] ** 2
+                                    + sigma_mode[ikp, mup] ** 2
+                                    + sigma_mode[ikpp, mupp] ** 2
+                                )
+                            )
                             if (
                                 abs(omega[ik, mu] + sign * omega[ikp, mup] - omega[ikpp, mupp])
-                                >= d_om_cutoff
+                                >= 1.99 * 2.0 * np.pi * sigma_triplet
                             ):
                                 continue
                             q1 = q_pts[ik]
