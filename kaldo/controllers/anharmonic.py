@@ -147,10 +147,18 @@ def sparse_potential_mu(
     scaled_potential = tf.einsum("kjm,kjn->kmn", scaled_potential, third)
     scaled_potential = tf.gather_nd(scaled_potential, tf.stack([index_kp_vec, mup_vec, mupp_vec], axis=-1))
 
-    pot_times_dirac = tf.abs(scaled_potential) ** 2
-    pot_times_dirac = (tf.cast(pot_times_dirac, dtype=tf.float64) * np.pi * hbar/ 4 * GAMMA_TO_THZ / omega.flatten()[nu_single]
-                       / n_k_points)
-    pot_times_dirac = pot_times_dirac / tf.gather(omega.flatten(), nup_vec) / tf.gather(omega.flatten(), nupp_vec)
+    pot_times_dirac = tf.cast(tf.abs(scaled_potential) ** 2, dtype=tf.float64)
+    omega_flat = tf.cast(tf.reshape(omega, (-1,)), dtype=tf.float64)
+    w0 = omega_flat[nu_single]
+    w1 = tf.gather(omega_flat, nup_vec)
+    w2 = tf.gather(omega_flat, nupp_vec)
+    valid_w = (w0 > 0) & (w1 > 0) & (w2 > 0)
+    denom_w = tf.where(valid_w, w0 * w1 * w2, tf.ones_like(w1))
+    pot_times_dirac = tf.where(
+        valid_w,
+        pot_times_dirac * (np.pi * hbar / 4 * GAMMA_TO_THZ / n_k_points) / denom_w,
+        tf.zeros_like(w1),
+    )
 
     # Return as sparse tensor using the same indices as sparse_phase
     sparse_potential_tensor = tf.SparseTensor(
@@ -198,7 +206,8 @@ def calculate_dirac_delta_crystal(
     Returns:
         tuple: Dirac delta function and related indices
     """
-    if not physical_mode[index_k, mu]:
+    active_mode = np.asarray(physical_mode, dtype=bool) & (np.asarray(omega) > 0)
+    if not active_mode[index_k, mu]:
         return None
 
     if broadening_shape == "gauss":
@@ -217,8 +226,8 @@ def calculate_dirac_delta_crystal(
 
     condition = (
         (omegas_difference < default_delta_threshold * 2 * np.pi * sigma_tf)
-        & (physical_mode[:, :, np.newaxis])
-        & (physical_mode[index_kpp_full, np.newaxis, :])
+        & (active_mode[:, :, np.newaxis])
+        & (active_mode[index_kpp_full, np.newaxis, :])
     )
     interactions = tf.where(condition)
 
@@ -271,7 +280,8 @@ def calculate_dirac_delta_amorphous(
     Returns:
         tuple: Dirac delta function and related indices
     """
-    if not physical_mode[0, mu]:
+    active_mode = np.asarray(physical_mode, dtype=bool)[0] & (np.asarray(omega)[0] > 0)
+    if not active_mode[mu]:
         return None
 
     if broadening_shape == "triangle":
@@ -293,8 +303,8 @@ def calculate_dirac_delta_amorphous(
     omegas_difference = np.abs(omega[0, mu] + second_sign * omega[0, :, np.newaxis] - omega[0, np.newaxis, :])
     condition = (
         (omegas_difference < delta_threshold * 2 * np.pi * sigma_tf)
-        & (physical_mode[0, :, np.newaxis])
-        & (physical_mode[0, np.newaxis, :])
+        & (active_mode[:, np.newaxis])
+        & (active_mode[np.newaxis, :])
     )
     interactions = tf.where(condition)
 

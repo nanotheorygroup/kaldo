@@ -36,13 +36,15 @@ def _calculate_antiresonant_diffusivity(omega, sij_left, sij_right, diffusivity_
     physical_mode = physical_mode.astype(bool)
     valid = physical_mode & (omega > 0)
     mask = valid[:, np.newaxis] & valid[np.newaxis, :]
+    active = mask & (sigma > 0)
     w_n = omega[:, np.newaxis]
     w_m = omega[np.newaxis, :]
-    kernel = curve(w_n + w_m, sigma) * np.pi
-    kernel = np.where(mask & np.isfinite(kernel), kernel, 0.0)
-    w_prod = np.where(mask, w_n * w_m, 1.0)
+    sigma_safe = np.where(active, sigma, 1.0)
+    kernel = np.where(active, curve(w_n + w_m, sigma_safe) * np.pi, 0.0)
+    kernel = np.where(active & np.isfinite(kernel), kernel, 0.0)
+    w_prod = np.where(active, w_n * w_m, 1.0)
     # Velocity factor 1/(4 w_n w_m) times antiresonant prefactor (w_n - w_m)^2 / (4 w_n w_m)
-    kernel = np.where(mask, kernel * ((w_n - w_m) ** 2) / (16.0 * (w_prod ** 2)), 0.0)
+    kernel = np.where(active, kernel * ((w_n - w_m) ** 2) / (16.0 * (w_prod ** 2)), 0.0)
     return sij_left * kernel * sij_right
 
 
@@ -52,18 +54,17 @@ def calculate_diffusivity(omega, sij_left, sij_right, diffusivity_bandwidth, phy
     # TODO: cache this
     sigma = 2 * (diffusivity_bandwidth[:, np.newaxis] + diffusivity_bandwidth[np.newaxis, :])
     physical_mode = physical_mode.astype(bool)
+    valid = physical_mode & (omega > 0)
+    mask = valid[:, np.newaxis] & valid[np.newaxis, :]
+    active = mask & (sigma > 0)
     delta_energy = omega[:, np.newaxis] - omega[np.newaxis, :]
-    kernel = curve(delta_energy, sigma)
+    sigma_safe = np.where(active, sigma, 1.0)
+    kernel = np.where(active, curve(delta_energy, sigma_safe) * np.pi, 0.0)
     if diffusivity_threshold is not None:
         condition = (np.abs(delta_energy) < diffusivity_threshold * 2 * np.pi * diffusivity_bandwidth)
-        kernel[np.invert(condition)] = 0
-    kernel = kernel * np.pi
-    kernel[np.isnan(kernel)] = 0
-    mu_unphysical = np.argwhere(np.invert(physical_mode)).T
-    kernel[:, :] = kernel / omega[:, np.newaxis]
-    kernel[:, :] = kernel[:, :] / omega[np.newaxis, :] / 4
-    kernel[mu_unphysical, :] = 0
-    kernel[:, mu_unphysical] = 0
+        kernel = np.where(condition, kernel, 0.0)
+    w_prod = np.where(active, omega[:, np.newaxis] * omega[np.newaxis, :], 1.0)
+    kernel = np.where(active & np.isfinite(kernel), kernel / (4.0 * w_prod), 0.0)
     diffusivity = sij_left * kernel * sij_right
     if is_diffusivity_including_antiresonant:
         diffusivity = diffusivity + _calculate_antiresonant_diffusivity(
@@ -645,6 +646,8 @@ class Conductivity(Storable):
                 is_amorphous=phonons._is_amorphous,
                 is_nac=phonons.is_nac,
                 nac_bvk_supercell_matrix=phonons.nac_bvk_supercell_matrix,
+                min_frequency=getattr(phonons, "min_frequency", 0.0),
+                max_frequency=getattr(phonons, "max_frequency", None),
             )
             heat_capacity_2d = phonon.heat_capacity_2d
             heat_capacity_2d_anti = (

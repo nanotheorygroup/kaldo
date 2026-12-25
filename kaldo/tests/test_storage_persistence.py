@@ -273,6 +273,108 @@ def test_frequency_filter_bounds_isolate_storable_and_resume_caches(tmp_path):
     assert not np.array_equal(mask_capped, mask_default)
 
 
+def test_frequency_filter_bounds_isolate_thermal_and_per_q_caches(tmp_path, monkeypatch):
+    """Reusing one folder with different frequency cutoffs matches fresh folders for thermal & per-q disk caches (#343)."""
+    import kaldo.observables.harmonic_with_q as hwq_mod
+    from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp
+
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal",
+        supercell=[3, 3, 3],
+        format="eskm",
+        only_second=True,
+    )
+    shared = str(tmp_path / "shared_thermal")
+    cutoffs = [
+        dict(min_frequency=0.0, max_frequency=None),
+        dict(min_frequency=10.0, max_frequency=None),
+        dict(min_frequency=0.0, max_frequency=10.0),
+        dict(min_frequency=None, max_frequency=None),
+    ]
+    for idx, kw in enumerate(cutoffs):
+        fresh = str(tmp_path / f"fresh_thermal_{idx}")
+        ph_shared = Phonons(
+            forceconstants=fc,
+            kpts=[2, 2, 2],
+            temperature=300,
+            storage="formatted",
+            folder=shared,
+            **kw,
+        )
+        ph_fresh = Phonons(
+            forceconstants=fc,
+            kpts=[2, 2, 2],
+            temperature=300,
+            storage="formatted",
+            folder=fresh,
+            **kw,
+        )
+        np.testing.assert_array_equal(ph_shared.physical_mode, ph_fresh.physical_mode)
+        np.testing.assert_allclose(ph_shared.population, ph_fresh.population, rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(ph_shared.heat_capacity, ph_fresh.heat_capacity, rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(
+            ph_shared.heat_capacity_2d, ph_fresh.heat_capacity_2d, rtol=1e-12, atol=0.0
+        )
+
+    # Exercise actual per-q HarmonicWithQTemp disk persistence & reload across cutoffs.
+    monkeypatch.setattr(hwq_mod, "MIN_N_MODES_TO_STORE", 0)
+    q_pt = np.array([0.25, 0.25, 0.25])
+    lbl = "<temperature>/<statistics>/<q_point>"
+    hq_def = HarmonicWithQTemp(
+        q_point=q_pt, second=fc.second, temperature=300, is_classic=False, folder=shared, storage="formatted"
+    )
+    hq_high = HarmonicWithQTemp(
+        q_point=q_pt,
+        second=fc.second,
+        temperature=300,
+        is_classic=False,
+        folder=shared,
+        storage="formatted",
+        min_frequency=10.0,
+    )
+    hq_cap = HarmonicWithQTemp(
+        q_point=q_pt,
+        second=fc.second,
+        temperature=300,
+        is_classic=False,
+        folder=shared,
+        storage="formatted",
+        max_frequency=10.0,
+    )
+    assert hq_def.get_folder_from_label(lbl) == f"{shared}/single_q/0.25_0.25_0.25/300/quantum"
+    assert hq_high.get_folder_from_label(lbl) == f"{shared}/single_q/0.25_0.25_0.25/fmin_10.0/300/quantum"
+    assert hq_cap.get_folder_from_label(lbl) == f"{shared}/single_q/0.25_0.25_0.25/fmax_10.0/300/quantum"
+    cv_def, cv_high, cv_cap = hq_def.heat_capacity, hq_high.heat_capacity, hq_cap.heat_capacity
+    assert np.any(cv_def > 0) and np.sum(cv_high > 0) < np.sum(cv_def > 0)
+    assert np.sum(cv_cap > 0) < np.sum(cv_def > 0)
+
+    # Cold reload from disk for each cutoff must stay isolated and match the initial values.
+    hq_def_re = HarmonicWithQTemp(
+        q_point=q_pt, second=fc.second, temperature=300, is_classic=False, folder=shared, storage="formatted"
+    )
+    hq_high_re = HarmonicWithQTemp(
+        q_point=q_pt,
+        second=fc.second,
+        temperature=300,
+        is_classic=False,
+        folder=shared,
+        storage="formatted",
+        min_frequency=10.0,
+    )
+    hq_cap_re = HarmonicWithQTemp(
+        q_point=q_pt,
+        second=fc.second,
+        temperature=300,
+        is_classic=False,
+        folder=shared,
+        storage="formatted",
+        max_frequency=10.0,
+    )
+    np.testing.assert_allclose(hq_def_re.heat_capacity, cv_def, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(hq_high_re.heat_capacity, cv_high, rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(hq_cap_re.heat_capacity, cv_cap, rtol=1e-12, atol=0.0)
+
+
 def test_projection_resume_dir_separates_polar_nac_on_and_off(tmp_path):
     """Polar active NAC checkpoints live under /nac and never collide with nonpolar or /nac_off."""
     fc_polar = ForceConstants.from_folder(
