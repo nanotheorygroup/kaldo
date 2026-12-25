@@ -24,6 +24,19 @@ from kaldo.storable import lazy_property, Storable
 CLASSICAL_HBAR_SCALE = 1e-6
 
 
+def _active_thermal_modes(owner):
+    """Return boolean mask of positive physical modes within the frequency window."""
+    frequency = owner.frequency
+    active = owner.physical_mode.reshape(frequency.shape).astype(bool) & (frequency > 0)
+    min_frequency = getattr(owner, 'min_frequency', 0.0)
+    max_frequency = getattr(owner, 'max_frequency', None)
+    if min_frequency is not None:
+        active = active & (frequency >= min_frequency)
+    if max_frequency is not None:
+        active = active & (frequency <= max_frequency)
+    return active
+
+
 class HarmonicWithQTemp(hwq.HarmonicWithQ):
 
     # Define storage formats for temperature-dependent harmonic properties
@@ -35,10 +48,12 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         'heat_capacity_2d': 'formatted'
     }
 
-    def __init__(self, temperature, is_classic, *kargs, **kwargs):
+    def __init__(self, temperature, is_classic, *kargs, min_frequency=0., max_frequency=None, **kwargs):
         super().__init__(*kargs, **kwargs)
         self.temperature = temperature
         self.is_classic = is_classic
+        self.min_frequency = min_frequency
+        self.max_frequency = max_frequency
         self.hbar = units._hbar
         if self.is_classic:
             self.hbar = self.hbar * CLASSICAL_HBAR_SCALE
@@ -85,7 +100,8 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         frequencies = self.frequency.flatten()
         temperature = self.temperature * kelvintothz
         heat_capacity = self.heat_capacity.flatten()
-        physical_mode = self.physical_mode.flatten()
+        active = _active_thermal_modes(self).flatten()
+        active_2d = active[:, np.newaxis] & active[np.newaxis, :]
         f_be = self.population.flatten()
         c_v_omega = (f_be[:, np.newaxis] - f_be[np.newaxis, :])
         diff_omega = (frequencies[:, np.newaxis] - frequencies[np.newaxis, :])
@@ -95,23 +111,22 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         )
         mask_degeneracy = np.abs(diff_omega) <= 1e-6 * freq_scale
 
-        # value to do the division
-        diff_omega[mask_degeneracy] = 1
-        divide_omega = -1 / diff_omega
+        # Mask degenerate and excluded pairs before division.
+        diff_omega_safe = np.where(mask_degeneracy | ~active_2d, 1.0, diff_omega)
+        divide_omega = -1.0 / diff_omega_safe
         freq_sq = frequencies[:, np.newaxis] * frequencies[np.newaxis, :]
 
         # remember here f_n-f_m/ w_m-w_n index reversed
         c_v = freq_sq * c_v_omega * divide_omega
         c_v = kelvintojoule * c_v / temperature
 
-        #Degeneracy part: let us substitute the wrong elements
+        # Degeneracy part: substitute the analytic equal-frequency limit
         heat_capacity_deg_2d = (heat_capacity[:, np.newaxis]
                                 + heat_capacity[np.newaxis, :]) / 2
         c_v = np.where(mask_degeneracy, heat_capacity_deg_2d, c_v)
 
-        #Physical modes
-        c_v = c_v * physical_mode[:, np.newaxis] * physical_mode[np.newaxis, :]
-        return c_v
+        # Zero excluded modes cleanly on both axes
+        return np.where(active_2d, c_v, 0.0)
 
 
     def _calculate_2d_heat_capacity_antiresonant(self):
@@ -126,10 +141,9 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         kelvintothz = units.kB / units.J / (2 * np.pi * self.hbar) * 1e-12
         frequencies = self.frequency.flatten()
         temperature = self.temperature * kelvintothz
-        physical_mode = self.physical_mode.flatten().astype(bool)
         f_be = self.population.flatten()
 
-        valid = physical_mode & (frequencies > 0)
+        valid = _active_thermal_modes(self).flatten()
         mask = valid[:, np.newaxis] & valid[np.newaxis, :]
         sum_omega = frequencies[:, np.newaxis] + frequencies[np.newaxis, :]
         sum_omega_safe = np.where(mask, sum_omega, 1.0)
@@ -148,8 +162,8 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         kelvintothz = units.kB / units.J / (2 * np.pi * self.hbar) * 1e-12
         temp = self.temperature * kelvintothz
         population = np.zeros_like(frequency)
-        physical_mode = self.physical_mode.reshape(frequency.shape)
-        population[physical_mode] = 1. / (np.exp(frequency[physical_mode] / temp) - 1.)
+        active = _active_thermal_modes(self)
+        population[active] = 1. / (np.exp(frequency[active] / temp) - 1.)
         return population
 
 
@@ -158,9 +172,14 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
         c_v = np.zeros_like(frequency)
         kelvintothz = units.kB / units.J / (2 * np.pi * self.hbar) * 1e-12
         temperature = self.temperature * kelvintothz
-        physical_mode = self.physical_mode.reshape(frequency.shape)
+        active = _active_thermal_modes(self)
         kelvintojoule = units.kB / units.J
         f_be = self.population
-        c_v[physical_mode] = kelvintojoule * f_be[physical_mode] * (f_be[physical_mode] + 1) * self.frequency[
-            physical_mode] ** 2 / (temperature ** 2)
+        c_v[active] = (
+            kelvintojoule
+            * f_be[active]
+            * (f_be[active] + 1)
+            * frequency[active] ** 2
+            / (temperature ** 2)
+        )
         return c_v

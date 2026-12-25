@@ -938,8 +938,9 @@ class Phonons(Storable):
     @lazy_property(label='')
     def physical_mode(self):
         """
-        Calculate physical modes. Non physical modes are the first 3 modes of q=(0, 0, 0) and, if defined, all the
-        modes outside the frequency range min_frequency and max_frequency.
+        Calculate physical modes. Non-physical modes are the first 3 modes of q=(0, 0, 0)
+        (first 4 for ``is_nw=True``), any mode with nonpositive frequency (``<= 0``), and
+        all modes outside ``[min_frequency, max_frequency]``.
 
         Returns
         -------
@@ -966,6 +967,7 @@ class Phonons(Storable):
             )
 
             physical_mode[ik] = phonon.physical_mode
+        physical_mode[self.frequency <= 0] = False
         if self.min_frequency is not None:
             physical_mode[self.frequency < self.min_frequency] = False
         if self.max_frequency is not None:
@@ -1200,9 +1202,12 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                min_frequency=self.min_frequency,
+                max_frequency=self.max_frequency,
             )
             c_v[ik] = phonon.heat_capacity
-        return c_v
+        mask = self.physical_mode.reshape(c_v.shape)
+        return np.where(mask, c_v, 0.0)
 
 
     @lazy_property(label='<temperature>/<statistics>')
@@ -1236,10 +1241,13 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                min_frequency=self.min_frequency,
+                max_frequency=self.max_frequency,
             )
 
             heat_capacity_2d[ik] = phonon.heat_capacity_2d
-        return heat_capacity_2d
+        mask = self.physical_mode.reshape((self.n_k_points, self.n_modes))
+        return np.where(mask[:, :, np.newaxis] & mask[:, np.newaxis, :], heat_capacity_2d, 0.0)
 
 
     @lazy_property(label='<temperature>/<statistics>')
@@ -1276,10 +1284,13 @@ class Phonons(Storable):
                 is_nac=self.is_nac,
                 nac_bvk_supercell_matrix=self.nac_bvk_supercell_matrix,
                 nac_q_direction=self.nac_q_direction,
+                min_frequency=self.min_frequency,
+                max_frequency=self.max_frequency,
             )
 
             population[ik] = phonon.population
-        return population
+        mask = self.physical_mode.reshape(population.shape)
+        return np.where(mask, population, 0.0)
 
     @lazy_property(label='<temperature>/<statistics>')
     def free_energy(self):
@@ -1322,14 +1333,44 @@ class Phonons(Storable):
                 return np.zeros_like(self.frequency)
             return self.zero_point_harmonic_energy
 
-        # Check for imaginary frequencies (negative values)
-        has_imaginary = np.any(self.frequency < 0)
-        if has_imaginary:
-            n_imaginary = np.sum(self.frequency < 0)
+        # Distinguish tiny Gamma acoustic numerical roundoff from genuine unstable modes.
+        # Because frequencies are sorted ascending, an imaginary optical mode at Gamma sorts
+        # into the first n_acoustic slots and pushes a zero acoustic mode into [n_acoustic:].
+        q_points = self._reciprocal_grid.fractional_points
+        gamma_acoustic = np.zeros(self.frequency.shape, dtype=bool)
+        gamma_extra_nonpos = False
+        n_acoustic = 4 if self.is_nw else 3
+        roundoff_tol_thz = 1e-3
+        for ik, q_point in enumerate(q_points):
+            if (q_point == [0, 0, 0]).all():
+                gamma_acoustic[ik, :n_acoustic] = True
+                if np.any(self.frequency[ik, n_acoustic:] <= roundoff_tol_thz):
+                    gamma_extra_nonpos = True
+
+        neg_mask = self.frequency < 0
+        unstable_mask = neg_mask & ~gamma_acoustic
+        acoustic_neg = neg_mask & gamma_acoustic
+        if np.any(unstable_mask) or (np.any(acoustic_neg) and gamma_extra_nonpos):
+            n_neg = int(np.sum(neg_mask))
+            min_freq = float(np.min(self.frequency[neg_mask]))
             logging.warning(
-                f"Found {n_imaginary} modes with imaginary frequencies (negative values). "
+                f"Found {n_neg} modes with imaginary frequencies (min {min_freq:.3e} THz), "
+                f"including unstable modes outside the Gamma acoustic exclusions. "
                 f"These modes will be excluded from free energy calculation. "
                 f"This may indicate structural instability."
+            )
+        elif np.any(acoustic_neg & (self.frequency < -roundoff_tol_thz)):
+            min_acoustic = float(np.min(self.frequency[acoustic_neg]))
+            logging.warning(
+                f"Gamma acoustic modes have sizeable negative frequencies "
+                f"(min {min_acoustic:.3e} THz), which may indicate acoustic sum "
+                f"rule violation or structural instability. They remain excluded."
+            )
+        elif np.any(acoustic_neg):
+            min_acoustic = float(np.min(self.frequency[acoustic_neg]))
+            logging.info(
+                f"Excluded {int(np.sum(acoustic_neg))} Gamma acoustic modes with small "
+                f"negative numerical roundoff (min {min_acoustic:.3e} THz)."
             )
 
         physical = self.physical_mode.reshape(self.frequency.shape)
@@ -2032,9 +2073,18 @@ class Phonons(Storable):
                     "ij,in,jm->nm", third_nu_tf, evect_tf, evect_tf
                 )
                 coords = tf.stack((mup_vec, mupp_vec), axis=-1)
-                pot_times_dirac = tf.gather_nd(scaled_potential_tf, coords) ** 2
-                pot_times_dirac /= tf.gather(omega[0], mup_vec) * tf.gather(omega[0], mupp_vec)
-                pot_times_dirac *= np.pi * hbar / 4.0 * GAMMA_TO_THZ / omega.flatten()[nu_single]
+                omega_0 = tf.cast(omega[0], tf.float64)
+                w0 = omega_0[nu_single]
+                w1 = tf.gather(omega_0, mup_vec)
+                w2 = tf.gather(omega_0, mupp_vec)
+                valid_w = (w0 > 0) & (w1 > 0) & (w2 > 0)
+                denom_w = tf.where(valid_w, w0 * w1 * w2, tf.ones_like(w1))
+                raw_pot = tf.cast(tf.gather_nd(scaled_potential_tf, coords) ** 2, tf.float64)
+                pot_times_dirac = tf.where(
+                    valid_w,
+                    raw_pot * (np.pi * hbar / 4.0 * GAMMA_TO_THZ) / denom_w,
+                    tf.zeros_like(w1),
+                )
                 
                 # Convert to sparse tensor using the same indices as sparse_phase
                 sparse_potential_tensor = tf.SparseTensor(
