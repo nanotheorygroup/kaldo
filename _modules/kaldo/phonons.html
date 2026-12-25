@@ -1852,8 +1852,9 @@
     <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s1">&#39;&#39;</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">physical_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;</span>
-<span class="sd">        Calculate physical modes. Non physical modes are the first 3 modes of q=(0, 0, 0) and, if defined, all the</span>
-<span class="sd">        modes outside the frequency range min_frequency and max_frequency.</span>
+<span class="sd">        Calculate physical modes. Non-physical modes are the first 3 modes of q=(0, 0, 0)</span>
+<span class="sd">        (first 4 for ``is_nw=True``), any mode with nonpositive frequency (``&lt;= 0``), and</span>
+<span class="sd">        all modes outside ``[min_frequency, max_frequency]``.</span>
 
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
@@ -1880,6 +1881,7 @@
             <span class="p">)</span>
 
             <span class="n">physical_mode</span><span class="p">[</span><span class="n">ik</span><span class="p">]</span> <span class="o">=</span> <span class="n">phonon</span><span class="o">.</span><span class="n">physical_mode</span>
+        <span class="n">physical_mode</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">min_frequency</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">physical_mode</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">min_frequency</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_frequency</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -2114,9 +2116,12 @@
                 <span class="n">is_nac</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span><span class="p">,</span>
                 <span class="n">nac_bvk_supercell_matrix</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">nac_bvk_supercell_matrix</span><span class="p">,</span>
                 <span class="n">nac_q_direction</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">nac_q_direction</span><span class="p">,</span>
+                <span class="n">min_frequency</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">min_frequency</span><span class="p">,</span>
+                <span class="n">max_frequency</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">max_frequency</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="n">c_v</span><span class="p">[</span><span class="n">ik</span><span class="p">]</span> <span class="o">=</span> <span class="n">phonon</span><span class="o">.</span><span class="n">heat_capacity</span>
-        <span class="k">return</span> <span class="n">c_v</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">physical_mode</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">c_v</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">c_v</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
 
 
     <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;temperature&gt;/&lt;statistics&gt;&#39;</span><span class="p">)</span>
@@ -2150,10 +2155,13 @@
                 <span class="n">is_nac</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span><span class="p">,</span>
                 <span class="n">nac_bvk_supercell_matrix</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">nac_bvk_supercell_matrix</span><span class="p">,</span>
                 <span class="n">nac_q_direction</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">nac_q_direction</span><span class="p">,</span>
+                <span class="n">min_frequency</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">min_frequency</span><span class="p">,</span>
+                <span class="n">max_frequency</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">max_frequency</span><span class="p">,</span>
             <span class="p">)</span>
 
             <span class="n">heat_capacity_2d</span><span class="p">[</span><span class="n">ik</span><span class="p">]</span> <span class="o">=</span> <span class="n">phonon</span><span class="o">.</span><span class="n">heat_capacity_2d</span>
-        <span class="k">return</span> <span class="n">heat_capacity_2d</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">physical_mode</span><span class="o">.</span><span class="n">reshape</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_modes</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">[:,</span> <span class="p">:,</span> <span class="n">np</span><span class="o">.</span><span class="n">newaxis</span><span class="p">]</span> <span class="o">&amp;</span> <span class="n">mask</span><span class="p">[:,</span> <span class="n">np</span><span class="o">.</span><span class="n">newaxis</span><span class="p">,</span> <span class="p">:],</span> <span class="n">heat_capacity_2d</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
 
 
     <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;temperature&gt;/&lt;statistics&gt;&#39;</span><span class="p">)</span>
@@ -2190,10 +2198,13 @@
                 <span class="n">is_nac</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">is_nac</span><span class="p">,</span>
                 <span class="n">nac_bvk_supercell_matrix</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">nac_bvk_supercell_matrix</span><span class="p">,</span>
                 <span class="n">nac_q_direction</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">nac_q_direction</span><span class="p">,</span>
+                <span class="n">min_frequency</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">min_frequency</span><span class="p">,</span>
+                <span class="n">max_frequency</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">max_frequency</span><span class="p">,</span>
             <span class="p">)</span>
 
             <span class="n">population</span><span class="p">[</span><span class="n">ik</span><span class="p">]</span> <span class="o">=</span> <span class="n">phonon</span><span class="o">.</span><span class="n">population</span>
-        <span class="k">return</span> <span class="n">population</span>
+        <span class="n">mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">physical_mode</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">population</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">mask</span><span class="p">,</span> <span class="n">population</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
 
     <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;temperature&gt;/&lt;statistics&gt;&#39;</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">free_energy</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -2236,14 +2247,44 @@
                 <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="p">)</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">zero_point_harmonic_energy</span>
 
-        <span class="c1"># Check for imaginary frequencies (negative values)</span>
-        <span class="n">has_imaginary</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">has_imaginary</span><span class="p">:</span>
-            <span class="n">n_imaginary</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="c1"># Distinguish tiny Gamma acoustic numerical roundoff from genuine unstable modes.</span>
+        <span class="c1"># Because frequencies are sorted ascending, an imaginary optical mode at Gamma sorts</span>
+        <span class="c1"># into the first n_acoustic slots and pushes a zero acoustic mode into [n_acoustic:].</span>
+        <span class="n">q_points</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_reciprocal_grid</span><span class="o">.</span><span class="n">fractional_points</span>
+        <span class="n">gamma_acoustic</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+        <span class="n">gamma_extra_nonpos</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="n">n_acoustic</span> <span class="o">=</span> <span class="mi">4</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_nw</span> <span class="k">else</span> <span class="mi">3</span>
+        <span class="n">roundoff_tol_thz</span> <span class="o">=</span> <span class="mf">1e-3</span>
+        <span class="k">for</span> <span class="n">ik</span><span class="p">,</span> <span class="n">q_point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">q_points</span><span class="p">):</span>
+            <span class="k">if</span> <span class="p">(</span><span class="n">q_point</span> <span class="o">==</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
+                <span class="n">gamma_acoustic</span><span class="p">[</span><span class="n">ik</span><span class="p">,</span> <span class="p">:</span><span class="n">n_acoustic</span><span class="p">]</span> <span class="o">=</span> <span class="kc">True</span>
+                <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="p">[</span><span class="n">ik</span><span class="p">,</span> <span class="n">n_acoustic</span><span class="p">:]</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">):</span>
+                    <span class="n">gamma_extra_nonpos</span> <span class="o">=</span> <span class="kc">True</span>
+
+        <span class="n">neg_mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">frequency</span> <span class="o">&lt;</span> <span class="mi">0</span>
+        <span class="n">unstable_mask</span> <span class="o">=</span> <span class="n">neg_mask</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">gamma_acoustic</span>
+        <span class="n">acoustic_neg</span> <span class="o">=</span> <span class="n">neg_mask</span> <span class="o">&amp;</span> <span class="n">gamma_acoustic</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">unstable_mask</span><span class="p">)</span> <span class="ow">or</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">acoustic_neg</span><span class="p">)</span> <span class="ow">and</span> <span class="n">gamma_extra_nonpos</span><span class="p">):</span>
+            <span class="n">n_neg</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">neg_mask</span><span class="p">))</span>
+            <span class="n">min_freq</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="p">[</span><span class="n">neg_mask</span><span class="p">]))</span>
             <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">&quot;Found </span><span class="si">{</span><span class="n">n_imaginary</span><span class="si">}</span><span class="s2"> modes with imaginary frequencies (negative values). &quot;</span>
+                <span class="sa">f</span><span class="s2">&quot;Found </span><span class="si">{</span><span class="n">n_neg</span><span class="si">}</span><span class="s2"> modes with imaginary frequencies (min </span><span class="si">{</span><span class="n">min_freq</span><span class="si">:</span><span class="s2">.3e</span><span class="si">}</span><span class="s2"> THz), &quot;</span>
+                <span class="sa">f</span><span class="s2">&quot;including unstable modes outside the Gamma acoustic exclusions. &quot;</span>
                 <span class="sa">f</span><span class="s2">&quot;These modes will be excluded from free energy calculation. &quot;</span>
                 <span class="sa">f</span><span class="s2">&quot;This may indicate structural instability.&quot;</span>
+            <span class="p">)</span>
+        <span class="k">elif</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">acoustic_neg</span> <span class="o">&amp;</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span> <span class="o">&lt;</span> <span class="o">-</span><span class="n">roundoff_tol_thz</span><span class="p">)):</span>
+            <span class="n">min_acoustic</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="p">[</span><span class="n">acoustic_neg</span><span class="p">]))</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">&quot;Gamma acoustic modes have sizeable negative frequencies &quot;</span>
+                <span class="sa">f</span><span class="s2">&quot;(min </span><span class="si">{</span><span class="n">min_acoustic</span><span class="si">:</span><span class="s2">.3e</span><span class="si">}</span><span class="s2"> THz), which may indicate acoustic sum &quot;</span>
+                <span class="sa">f</span><span class="s2">&quot;rule violation or structural instability. They remain excluded.&quot;</span>
+            <span class="p">)</span>
+        <span class="k">elif</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">acoustic_neg</span><span class="p">):</span>
+            <span class="n">min_acoustic</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="p">[</span><span class="n">acoustic_neg</span><span class="p">]))</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">&quot;Excluded </span><span class="si">{</span><span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">acoustic_neg</span><span class="p">))</span><span class="si">}</span><span class="s2"> Gamma acoustic modes with small &quot;</span>
+                <span class="sa">f</span><span class="s2">&quot;negative numerical roundoff (min </span><span class="si">{</span><span class="n">min_acoustic</span><span class="si">:</span><span class="s2">.3e</span><span class="si">}</span><span class="s2"> THz).&quot;</span>
             <span class="p">)</span>
 
         <span class="n">physical</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">physical_mode</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">frequency</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
@@ -2949,9 +2990,18 @@
                     <span class="s2">&quot;ij,in,jm-&gt;nm&quot;</span><span class="p">,</span> <span class="n">third_nu_tf</span><span class="p">,</span> <span class="n">evect_tf</span><span class="p">,</span> <span class="n">evect_tf</span>
                 <span class="p">)</span>
                 <span class="n">coords</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">stack</span><span class="p">((</span><span class="n">mup_vec</span><span class="p">,</span> <span class="n">mupp_vec</span><span class="p">),</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-                <span class="n">pot_times_dirac</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">gather_nd</span><span class="p">(</span><span class="n">scaled_potential_tf</span><span class="p">,</span> <span class="n">coords</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span>
-                <span class="n">pot_times_dirac</span> <span class="o">/=</span> <span class="n">tf</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">omega</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">mup_vec</span><span class="p">)</span> <span class="o">*</span> <span class="n">tf</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">omega</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">mupp_vec</span><span class="p">)</span>
-                <span class="n">pot_times_dirac</span> <span class="o">*=</span> <span class="n">np</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="n">hbar</span> <span class="o">/</span> <span class="mf">4.0</span> <span class="o">*</span> <span class="n">GAMMA_TO_THZ</span> <span class="o">/</span> <span class="n">omega</span><span class="o">.</span><span class="n">flatten</span><span class="p">()[</span><span class="n">nu_single</span><span class="p">]</span>
+                <span class="n">omega_0</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">omega</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">tf</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+                <span class="n">w0</span> <span class="o">=</span> <span class="n">omega_0</span><span class="p">[</span><span class="n">nu_single</span><span class="p">]</span>
+                <span class="n">w1</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">omega_0</span><span class="p">,</span> <span class="n">mup_vec</span><span class="p">)</span>
+                <span class="n">w2</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">omega_0</span><span class="p">,</span> <span class="n">mupp_vec</span><span class="p">)</span>
+                <span class="n">valid_w</span> <span class="o">=</span> <span class="p">(</span><span class="n">w0</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">w1</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">w2</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+                <span class="n">denom_w</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid_w</span><span class="p">,</span> <span class="n">w0</span> <span class="o">*</span> <span class="n">w1</span> <span class="o">*</span> <span class="n">w2</span><span class="p">,</span> <span class="n">tf</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">w1</span><span class="p">))</span>
+                <span class="n">raw_pot</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">tf</span><span class="o">.</span><span class="n">gather_nd</span><span class="p">(</span><span class="n">scaled_potential_tf</span><span class="p">,</span> <span class="n">coords</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span><span class="p">,</span> <span class="n">tf</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span>
+                <span class="n">pot_times_dirac</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                    <span class="n">valid_w</span><span class="p">,</span>
+                    <span class="n">raw_pot</span> <span class="o">*</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="n">hbar</span> <span class="o">/</span> <span class="mf">4.0</span> <span class="o">*</span> <span class="n">GAMMA_TO_THZ</span><span class="p">)</span> <span class="o">/</span> <span class="n">denom_w</span><span class="p">,</span>
+                    <span class="n">tf</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">w1</span><span class="p">),</span>
+                <span class="p">)</span>
                 
                 <span class="c1"># Convert to sparse tensor using the same indices as sparse_phase</span>
                 <span class="n">sparse_potential_tensor</span> <span class="o">=</span> <span class="n">tf</span><span class="o">.</span><span class="n">SparseTensor</span><span class="p">(</span>

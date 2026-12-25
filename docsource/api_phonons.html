@@ -1147,7 +1147,7 @@
       <span aria-label="Python property" class="objinfo-icon objinfo-icon__alias" title="Python property">P</span>
     
     <span class="md-ellipsis">
-      <span title="kaldo.phonons.Phonons.physical_mode (Python property) — Calculate physical modes. Non physical modes are the first 3 modes of q=(0, 0, 0) and, if defined, all the modes outside the frequency range min_frequency and max_frequency."><span>physical_<wbr>mode</span></span>
+      <span title="kaldo.phonons.Phonons.physical_mode (Python property) — Calculate physical modes. Non-physical modes are the first 3 modes of q=(0, 0, 0) (first 4 for is_nw=True), any mode with nonpositive frequency (&lt;= 0), and all modes outside [min_frequency, max_frequency]."><span>physical_<wbr>mode</span></span>
     </span>
   </a>
   
@@ -2529,7 +2529,7 @@
       <span aria-label="Python property" class="objinfo-icon objinfo-icon__alias" title="Python property">P</span>
     
     <span class="md-ellipsis">
-      <span title="kaldo.phonons.Phonons.physical_mode (Python property) — Calculate physical modes. Non physical modes are the first 3 modes of q=(0, 0, 0) and, if defined, all the modes outside the frequency range min_frequency and max_frequency."><span>physical_<wbr>mode</span></span>
+      <span title="kaldo.phonons.Phonons.physical_mode (Python property) — Calculate physical modes. Non-physical modes are the first 3 modes of q=(0, 0, 0) (first 4 for is_nw=True), any mode with nonpositive frequency (&lt;= 0), and all modes outside [min_frequency, max_frequency]."><span>physical_<wbr>mode</span></span>
     </span>
   </a>
   
@@ -3387,7 +3387,7 @@ cases the <a class="reference internal" href="introduction.html"><span class="do
 <p class="rubric">Attributes</p>
 <table class="autosummary longtable docutils data align-default">
 <tbody>
-<tr class="row-odd"><td><p><a class="reference internal" href="#kaldo.phonons.Phonons.physical_mode" title="kaldo.phonons.Phonons.physical_mode (Python property) — Calculate physical modes. Non physical modes are the first 3 modes of q=(0, 0, 0) and, if defined, all the modes outside the frequency range min_frequency and max_frequency."><code class="xref py py-obj docutils literal notranslate"><span class="pre">Phonons.physical_mode</span></code></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#kaldo.phonons.Phonons.physical_mode" title="kaldo.phonons.Phonons.physical_mode (Python property) — Calculate physical modes. Non-physical modes are the first 3 modes of q=(0, 0, 0) (first 4 for is_nw=True), any mode with nonpositive frequency (&lt;= 0), and all modes outside [min_frequency, max_frequency]."><code class="xref py py-obj docutils literal notranslate"><span class="pre">Phonons.physical_mode</span></code></a></p></td>
 <td><p>Calculate physical modes.</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="#kaldo.phonons.Phonons.participation_ratio" title="kaldo.phonons.Phonons.participation_ratio (Python property) — Calculates the participation ratio of each normal mode. Participation ratio's represent the fraction of atoms that are displaced meaning a value of 1 corresponds to translation. Defined by equations in DOI: 10.1103/PhysRevB.53.11469"><code class="xref py py-obj docutils literal notranslate"><span class="pre">Phonons.participation_ratio</span></code></a></p></td>
@@ -3645,8 +3645,9 @@ per-mode invariance.</p></li>
 <dl class="py property objdesc">
 <dt class="sig sig-object highlight py" id="kaldo.phonons.Phonons.physical_mode">
 <em class="property"><span class="pre">property</span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">physical_mode</span></span><span class="p"> <span class="pre">:</span> </span><span class="desctype"><span class="pre">Any</span></span><a class="headerlink" href="#kaldo.phonons.Phonons.physical_mode" title="Link to this definition">¶</a></dt>
-<dd><p>Calculate physical modes. Non physical modes are the first 3 modes of q=(0, 0, 0) and, if defined, all the
-modes outside the frequency range min_frequency and max_frequency.</p>
+<dd><p>Calculate physical modes. Non-physical modes are the first 3 modes of q=(0, 0, 0)
+(first 4 for <code class="docutils literal notranslate"><span class="pre">is_nw=True</span></code>), any mode with nonpositive frequency (<code class="docutils literal notranslate"><span class="pre">&lt;=</span> <span class="pre">0</span></code>), and
+all modes outside <code class="docutils literal notranslate"><span class="pre">[min_frequency,</span> <span class="pre">max_frequency]</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd" id="kaldo.phonons.Phonons.physical_mode-returns">Returns<span class="colon">:</span><a class="headerlink" href="#kaldo.phonons.Phonons.physical_mode-returns" title="Permalink to this headline">¶</a></dt>
 <dd class="field-odd"><p><strong>physical_mode</strong> – bool</p>
