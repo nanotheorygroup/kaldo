@@ -1344,7 +1344,7 @@ class Phonons(Storable):
         for ik, q_point in enumerate(q_points):
             if (q_point == [0, 0, 0]).all():
                 gamma_acoustic[ik, :n_acoustic] = True
-                if np.any(self.frequency[ik, n_acoustic:] <= roundoff_tol_thz):
+                if np.any(self.frequency[ik, n_acoustic:] <= 0.0):
                     gamma_extra_nonpos = True
 
         neg_mask = self.frequency < 0

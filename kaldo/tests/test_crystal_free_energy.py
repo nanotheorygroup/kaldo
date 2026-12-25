@@ -341,14 +341,19 @@ def test_free_energy_warning_distinguishes_gamma_acoustic_roundoff_from_unstable
     """Tiny negative Gamma acoustic roundoff does not warn as structural instability; real unstable modes do (#343)."""
     import logging
 
-    # Case 1: Only tiny negative roundoff (-1e-6 THz) on Gamma acoustic mode 0.
-    fc_roundoff = _make_signed_frequency_fc([-1e-6, 0.0, 1e-6, 3.0, 5.0, 8.0])
-    ph_ok = Phonons(forceconstants=fc_roundoff, kpts=[1, 1, 1], temperature=300.0, storage="memory")
-    with caplog.at_level(logging.WARNING, logger="kaldo"):
-        caplog.clear()
-        fe_ok = ph_ok.free_energy
-    assert np.all(np.isfinite(fe_ok))
-    assert not any("structural instability" in rec.message for rec in caplog.records)
+    # Case 1: Only tiny negative roundoff (-1e-6 THz) on Gamma acoustic mode 0,
+    # including when a strictly positive ultra-soft optical mode (5e-4 THz) is present.
+    for spectrum in (
+        [-1e-6, 0.0, 1e-6, 3.0, 5.0, 8.0],
+        [-1e-6, 0.0, 1e-6, 5e-4, 5.0, 8.0],
+    ):
+        fc_roundoff = _make_signed_frequency_fc(spectrum)
+        ph_ok = Phonons(forceconstants=fc_roundoff, kpts=[1, 1, 1], temperature=300.0, storage="memory")
+        with caplog.at_level(logging.WARNING, logger="kaldo"):
+            caplog.clear()
+            fe_ok = ph_ok.free_energy
+        assert np.all(np.isfinite(fe_ok))
+        assert not any("structural instability" in rec.message for rec in caplog.records)
 
     # Case 2: Small imaginary optical mode (-5e-4 THz) at Gamma pushes a zero acoustic mode into [3:] -> must warn.
     fc_opt_soft = _make_signed_frequency_fc([-5e-4, 0.0, 0.0, 0.0, 5.0, 10.0])
