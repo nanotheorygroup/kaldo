@@ -62,7 +62,7 @@ def compute_isotopic_bw(phonons,default_delta_threshold=3):
         logging.info('Using triangular diffusivity_shape')
         curve = triangular_delta
     else:
-        logging.error('broadening_shape not implemented')
+        raise ValueError(f"broadening_shape={phonons.broadening_shape!r} not implemented")
 
     if phonons.broadening_shape == 'triangle':
         delta_threshold = 1

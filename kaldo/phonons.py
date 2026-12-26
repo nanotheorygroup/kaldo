@@ -1448,7 +1448,7 @@ class Phonons(Storable):
         return gamma
 
 
-    @lazy_property(label='<third_bandwidth>')
+    @lazy_property(label='<third_bandwidth>/<broadening_shape>')
     def isotopic_bandwidth(self):
         """ 
         Calculate the isotopic bandwidth with Tamura perturbative formula.
@@ -1461,7 +1461,7 @@ class Phonons(Storable):
         """
         if self._is_amorphous:
             logging.warning('isotopic scattering not implemented for amorphous systems')
-            return np.zeros(self.n_k_points, self.n_modes)
+            return np.zeros((self.n_k_points, self.n_modes))
         else:
             if self.g_factor is not None:
                 isotopic_bw=isotopic.compute_isotopic_bw(self)
