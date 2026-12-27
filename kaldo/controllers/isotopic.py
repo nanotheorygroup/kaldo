@@ -8,6 +8,7 @@ from kaldo.helpers.tools import timeit
 from opt_einsum import contract
 from urllib import request
 from kaldo.helpers.logger import get_logger, log_size
+from kaldo.controllers.anharmonic import calculate_broadening_tdep
 from kaldo.controllers.dirac_kernel import gaussian_delta, triangular_delta, lorentz_delta
 from ase.data import chemical_symbols
 from ase.data.isotopes import parse_isotope_data
@@ -46,6 +47,15 @@ def compute_isotopic_bw(phonons,default_delta_threshold=3):
     eigvectors=eigvectors.reshape([n_k_points,n_atoms,3,n_modes])
     if phonons.third_bandwidth:
         sigmas = phonons.third_bandwidth*np.ones_like(omegas)
+    elif getattr(phonons, 'broadening_kernel', 'shengbte') == 'tdep':
+        sigmas = calculate_broadening_tdep(
+            phonons.velocity,
+            phonons.frequency,
+            phonons.forceconstants.cell_inv,
+            n_k_points,
+            smearing_prefactor=getattr(phonons, 'smearing_prefactor', 1.0),
+            velocity_norm=phonons._velocity_rms(),
+        )
     else:
         velocity=phonons.velocity
         cellinv = phonons.forceconstants.cell_inv
@@ -95,13 +105,11 @@ def compute_isotopic_bw(phonons,default_delta_threshold=3):
 
 
 def calculate_base_sigma(velocity, cellinv, k_size):
-    #sigma: array (nk,nmodes)
-    #local adaptive broadening from Shengbte
-    # we want the last index of velocity (the coordinate index to dot from the right to rlattice vec
-    delta_k =np.dot( cellinv, 1/ k_size)
-    base_sigma = (contract('knx,x->kn',velocity,delta_k))**2
-    base_sigma = np.sqrt(base_sigma/6 )
-    return base_sigma
+    # sigma: array (nk, nmodes), local adaptive broadening from ShengBTE:
+    # sqrt(sum_j (v . (b_j / N_j))^2 / 6), where columns of cellinv are b_j (without 2*pi).
+    delta_k = cellinv / np.asarray(k_size, dtype=np.float64)[np.newaxis, :]
+    proj = contract('knx,xj->knj', velocity, delta_k)
+    return np.sqrt(np.sum(proj ** 2, axis=-1) / 6.0)
 
 
 def refine_sigma(base_sigma):
