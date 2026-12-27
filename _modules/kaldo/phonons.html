@@ -2362,7 +2362,7 @@
         <span class="k">return</span> <span class="n">gamma</span>
 
 
-    <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;third_bandwidth&gt;&#39;</span><span class="p">)</span>
+    <span class="nd">@lazy_property</span><span class="p">(</span><span class="n">label</span><span class="o">=</span><span class="s1">&#39;&lt;third_bandwidth&gt;/&lt;broadening_shape&gt;&#39;</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">isotopic_bandwidth</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot; </span>
 <span class="sd">        Calculate the isotopic bandwidth with Tamura perturbative formula.</span>
@@ -2375,7 +2375,7 @@
 <span class="sd">        &quot;&quot;&quot;</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_amorphous</span><span class="p">:</span>
             <span class="n">logging</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span><span class="s1">&#39;isotopic scattering not implemented for amorphous systems&#39;</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_modes</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">n_k_points</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">n_modes</span><span class="p">))</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">g_factor</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="n">isotopic_bw</span><span class="o">=</span><span class="n">isotopic</span><span class="o">.</span><span class="n">compute_isotopic_bw</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
