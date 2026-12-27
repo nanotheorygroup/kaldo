@@ -1448,7 +1448,7 @@ class Phonons(Storable):
         return gamma
 
 
-    @lazy_property(label='<third_bandwidth>/<broadening_shape>')
+    @lazy_property(label='<third_bandwidth>/<broadening_shape>/<broadening_kernel>')
     def isotopic_bandwidth(self):
         """ 
         Calculate the isotopic bandwidth with Tamura perturbative formula.
