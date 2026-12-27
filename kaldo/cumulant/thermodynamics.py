@@ -181,6 +181,8 @@ def cumulant_thermo(
     calculator=None,
     verbose: bool = True,
     n_workers: int | None = 1,
+    q2_batch_size: int | None = None,
+    v0_batch_size: int | None = None,
 ) -> CumulantResult:
     """
     Full cumulant thermodynamics on TDEP IFC inputs.
@@ -244,13 +246,22 @@ def cumulant_thermo(
     n_workers : int or None
         Process-pool size for Phase-1 frequencies (full harmonic q-mesh),
         analytic F1/F2 (outer IBZ q1 loop), and Phase-5 sampling (one
-        LAMMPS / calculator per process). ``1`` (default) is serial; ``>1``
+        LAMMPS / calculator per process). Also limits the threads for the
+        subsequent bootstrap. ``1`` (default) is serial; ``>1``
         that many processes; ``None`` uses all CPUs. This is the only
         parallelism control for ``cumulant_thermo``; V2/V3/V4 contractions
         stay in-process. See :func:`kaldo.cumulant.free_energy.F1_vectorized`.
         When ``n_workers > 1`` and ``calculator=`` is used, pass a picklable
         instance or a no-arg factory (same rule as finite-difference
         ``n_workers``).
+    q2_batch_size : int or None
+        Maximum q2 points per batch for both analytic corrections. None
+        uses the kernel defaults (64), subject to the workspace budget.
+    v0_batch_size : int or None
+        Configurations per worker evaluated together for V2, V3 and V4.
+        None uses up to 64, with direct contractions for fewer than 128
+        draws or fewer than 32 per worker. Use 1 to force direct evaluation.
+        This leaves the sample count and number of calculator calls unchanged.
 
     Returns
     -------
@@ -258,10 +269,12 @@ def cumulant_thermo(
     """
 
     from ase import Atoms
-    from kaldo.cumulant.free_energy import _check_n_workers
+    from ._polynomial import batch_width, prepare_polynomials
+    from kaldo.cumulant.free_energy import _check_n_workers, _validate_q2_batch_size
     from kaldo.parallel import is_parallel, get_executor, validate_parallel_calculator
 
     _check_n_workers(n_workers)
+    q2_batch_size = _validate_q2_batch_size(q2_batch_size)
     if nconf < 1:
         raise ValueError(f"nconf must be >= 1, got {nconf}")
 
@@ -276,6 +289,7 @@ def cumulant_thermo(
     # configuration stays serial (no pool, no jumped stream), while the
     # harmonic and F1/F2 pools still honor n_workers.
     phase5_parallel = is_parallel(n_workers) and nconf >= 2
+    width = batch_width(v0_batch_size, nconf, n_workers or os.cpu_count() or 1)
     # Fail fast: the calculator is first touched in Phase 5, hours after the
     # harmonic and F1/F2 phases on production meshes.
     if calculator is not None and phase5_parallel:
@@ -343,6 +357,7 @@ def cumulant_thermo(
         kmesh=tuple(free_energy_mesh), T_K=temperature,
         use_q_symmetry=use_q_symmetry, is_classic=is_classic,
         n_workers=n_workers,
+        q2_batch_size=q2_batch_size,
     )
     if verbose:
         logging.info(f"  F1={res1['F1']:+.4e}  U1={res1['U1']:+.4e}  "
@@ -359,6 +374,7 @@ def cumulant_thermo(
         kmesh=tuple(free_energy_mesh), T_K=temperature, sigma_THz=None,
         use_q_symmetry=use_q_symmetry, is_classic=is_classic,
         n_workers=n_workers,
+        q2_batch_size=q2_batch_size,
     )
     if verbose:
         logging.info(f"  F2={res2['F2']:+.4e}  U2={res2['U2']:+.4e}  "
@@ -411,11 +427,15 @@ def cumulant_thermo(
     if verbose:
         logging.info(f"Phase 5: Built sampler ...")
 
-    # Serial keeps contractors in-process. Parallel workers rebuild from
-    # the TDEP folder so we do not pickle phi4.
+    # Prepare one polynomial table for all workers. Small parallel jobs
+    # keep the direct path and load their own IFCs from the TDEP folder.
     contractors = None
-    if not phase5_parallel:
+    polynomials = None
+    if not phase5_parallel or width > 1:
         contractors = SCContractors.from_tdep_folder(tdep_folder, include_fourth=True)
+        if width > 1:
+            polynomials = prepare_polynomials(contractors)
+            contractors = None
         if verbose:
             logging.info("Phase 5: Build contractors ...")
 
@@ -471,6 +491,7 @@ def cumulant_thermo(
         V, V2, V3, V4, V2_tilde, dV2_tilde_dT = run_phase5_loop(
             nconf, sampler, contractors, energy_eval,
             verbose=verbose, logger=logging,
+            polynomials=polynomials, batch_size=width,
         )
         # The per-PID LAMMPS log is a debug aid: keep it on failure, close
         # the handle and remove it after a clean run so the temp directory
@@ -491,6 +512,7 @@ def cumulant_thermo(
         )
         progress = None
         progress_shm_cleaned = False
+        tables = None
 
         def _cleanup_progress_shm():
             nonlocal progress, progress_shm_cleaned
@@ -502,11 +524,24 @@ def cumulant_thermo(
                 progress_shm.close()
             finally:
                 progress_shm.unlink()
+                if tables is not None:
+                    tables.cleanup()
 
         try:
             progress = np.ndarray(progress_shape, dtype=np.int64, buffer=progress_shm.buf)
             progress.fill(0)
+            # Read-only file mappings avoid pickling the tables or imposing
+            # a large /dev/shm requirement on spawned workers.
+            paths = {}
+            if polynomials is not None:
+                from tempfile import TemporaryDirectory
+                tables = TemporaryDirectory()
+                for key, values in polynomials.items():
+                    paths[key] = str(Path(tables.name) / (key + ".npy"))
+                    np.save(paths[key], values)
+                polynomials = None
             base = dict(
+                polynomial_paths=paths, batch_size=width,
                 sampler=sampler,
                 tdep_folder=str(Path(tdep_folder)),
                 include_fourth=True,
@@ -586,7 +621,7 @@ def cumulant_thermo(
     point, se = bootstrap_corrections(
         V, V2, V3, V4, V_ref, temperature, n_sc,
         n_boot=nboot, seed=seed + 1, verbose=False,
-        dV_ref_dT=dV_ref_dT,
+        dV_ref_dT=dV_ref_dT, n_workers=n_workers,
     )
     if verbose:
         logging.info(f"F0={point['F0']:+.4e} +- {se['F0']:.2e}  "

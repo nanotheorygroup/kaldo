@@ -25,12 +25,61 @@ def _have_ne_fixture():
            (NE_IFC / "infile.ucposcar").exists()
 
 
+@pytest.mark.parametrize("mesh", [(3, 3, 3), (4, 4, 2)])
+def test_cumulant_ibz_matches_phonons(mesh):
+    """Preserve C-order indices, time reversal and orbit sizes on a polar cell."""
+    from ase.build import bulk
+    from kaldo.cumulant.free_energy import _q1_sampling
+    from kaldo.phonons import _get_ir_kgrid_data
+
+    atoms = bulk("GaN", "wurtzite", a=3.19, c=5.19)
+    expected, _, reps, _ = _get_ir_kgrid_data(atoms, list(mesh), grid_type="C")
+    points, weights, mapping = _q1_sampling(atoms, mesh, True)
+    np.testing.assert_array_equal(mapping, expected)
+    np.testing.assert_array_equal(points, reps)
+    assert weights == {i: np.count_nonzero(expected == i) for i in reps}
+
+
+def test_cumulants_skip_rotation_tables(ne_fc, monkeypatch):
+    """F2 uses symmetry for adaptive widths even when q1 runs over the full mesh."""
+    import kaldo.phonons
+
+    def unexpected_rotation_tables(*args, **kwargs):
+        raise AssertionError("Cumulants only need the IBZ map")
+
+    monkeypatch.setattr(kaldo.phonons, "_get_ir_kgrid_data", unexpected_rotation_tables)
+    args = dict(fc=ne_fc, masses_amu=ne_fc.atoms.get_masses(), kmesh=(3, 3, 3), T_K=REF_T_K)
+    for evaluator in (F1_from_fc, F2_from_fc):
+        reduced = evaluator(**args, use_q_symmetry=True)
+        full = evaluator(**args, use_q_symmetry=False)
+        for key in reduced:
+            np.testing.assert_allclose(reduced[key], full[key], rtol=1e-9, atol=1e-12)
+
+
+def test_batched_modes_match_single_points_across_batch_boundary():
+    """A complex two-atom dynamical matrix exercises both Cartesian axes."""
+    from kaldo.cumulant.free_energy import _mesh_eigens, dynmat_and_eigs
+
+    rng = np.random.default_rng(76)
+    positions = rng.random((2, 3))
+    masses = np.array([1.0, 2.0])
+    neighbors = [
+        [(j, positions[j] + rng.normal(size=3), None, rng.normal(size=(3, 3)))
+         for j in range(2)] for _ in range(2)
+    ]
+    cart = rng.normal(size=(515, 3))
+    omega, vectors = _mesh_eigens(neighbors, positions, masses, cart)
+    for iq in (0, 511, 512, 514):
+        w, v = dynmat_and_eigs(neighbors, positions, masses, cart[iq])
+        np.testing.assert_allclose(omega[iq], w, rtol=1e-12)
+        # Compare eigenvectors up to an arbitrary complex phase.
+        np.testing.assert_allclose(np.abs(v.conj().T @ vectors[iq]), np.eye(6), atol=1e-12)
+
+
 def test_quartet_mode_contraction_matches_scatter():
     """Direct quartet-space Psi4 matches the original real-space scatter."""
     from kaldo.cumulant.free_energy import (
-        _build_psi4_modes_quartet,
-        _build_psi4_modes_quartet_batch,
-        _prepare_psi4_q1,
+        _contract_psi4, _sum_psi4_q2,
         build_psi4_realspace_v,
     )
 
@@ -56,29 +105,33 @@ def test_quartet_mode_contraction_matches_scatter():
     A = build_psi4_realspace_v(qd, q1, q2)
     tmp = np.einsum("kab,abcd->kcd", M1, A)
     expected = np.einsum("kcd,lcd->kl", tmp, M2)
-    left_q1 = _prepare_psi4_q1(qd, M1, q1)
-    actual = _build_psi4_modes_quartet(qd, left_q1, M2, q2)
 
+    def contract(blocks, points, batch, tile):
+        right = _sum_psi4_q2(qd, blocks, points, batch, tile)
+        return _contract_psi4(qd["a1"], qd["a2"], qd["lv2c"], right, M1, q1, tile)
+
+    actual = contract(M2[None], q2[None], 1, n_quartets)
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
     q2_batch = rng.standard_normal((4, 3))
     M2_batch = rng.standard_normal((4, nb, nb, nb)) \
         + 1j * rng.standard_normal((4, nb, nb, nb))
     expected_batch = np.stack([
-        _build_psi4_modes_quartet(qd, left_q1, M2_batch[i], q2_batch[i])
-        for i in range(len(q2_batch))
+        np.einsum("kab,abcd,lcd->kl", M1, build_psi4_realspace_v(qd, q1, q), block)
+        for q, block in zip(q2_batch, M2_batch)
     ])
-    actual_batch = _build_psi4_modes_quartet_batch(
-        qd, left_q1, M2_batch, q2_batch,
-    )
-    np.testing.assert_allclose(actual_batch, expected_batch, rtol=1e-12, atol=1e-12)
+    for q, block, ref in zip(q2_batch, M2_batch, expected_batch):
+        np.testing.assert_allclose(contract(block[None], q[None], 1, 3), ref,
+                                   rtol=1e-12, atol=1e-12)
+    for batch in (1, 3, 4):
+        np.testing.assert_allclose(contract(M2_batch, q2_batch, batch, 3),
+                                   expected_batch.sum(axis=0), rtol=1e-12, atol=1e-12)
 
 
 def test_triplet_mode_contraction_matches_scatter():
     """Direct triplet-space Psi3 matches the original real-space scatter."""
     from kaldo.cumulant.free_energy import (
-        _build_psi3_modes_triplet_batch,
-        _prepare_psi3_q1,
+        _prepare_psi3, _psi3_batch_tiled,
         build_psi3_realspace,
     )
 
@@ -110,8 +163,9 @@ def test_triplet_mode_contraction_matches_scatter():
         T2 = np.einsum("kbc,bl->klc", T1, np.conj(e2[ib]))
         expected.append(np.einsum("klc,cm->klm", T2, np.conj(e3[ib])))
 
-    left_q1 = _prepare_psi3_q1(td, e1)
-    actual = _build_psi3_modes_triplet_batch(td, left_q1, e2, e3, q2, q3)
+    actual = _psi3_batch_tiled(td, _prepare_psi3(td), e1, e2, e3, q2, q3, n_triplets)
+    tiled = _psi3_batch_tiled(td, None, e1, e2, e3, q2, q3, term_tile=3)
+    np.testing.assert_allclose(tiled, np.asarray(expected), rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(actual, np.asarray(expected), rtol=1e-12, atol=1e-12)
 
 
@@ -273,7 +327,7 @@ def _synthetic_triplet_table(cancel, seed=3):
 def test_psi3_term_tiling_preserves_complex_interference():
     """Tiles sum the complex amplitude before squaring: a cancelling pair stays zero."""
     from kaldo.cumulant.free_energy import (
-        _TD_ARRAY_KEYS, _build_psi3_modes_triplet_batch, _prepare_psi3_q1,
+        _TD_ARRAY_KEYS, _prepare_psi3,
         _psi3_batch_tiled, _slice_terms,
     )
 
@@ -286,22 +340,18 @@ def test_psi3_term_tiling_preserves_complex_interference():
     q2 = rng.standard_normal((1, 3))
     q3 = rng.standard_normal((1, 3))
 
-    left = _prepare_psi3_q1(TD, e1)
-    untiled = _build_psi3_modes_triplet_batch(TD, left, e2, e3, q2, q3)
+    untiled = _psi3_batch_tiled(TD, _prepare_psi3(TD), e1, e2, e3, q2, q3, term_tile=2)
     tiled = _psi3_batch_tiled(TD, None, e1, e2, e3, q2, q3, term_tile=1)
-    # Tile sums cancel bitwise (a + (-a)); the untiled einsum leaves only
-    # contraction-order float noise.
     assert np.max(np.abs(tiled)) == 0.0  # exact complex cancellation survives tiling
     np.testing.assert_allclose(tiled, untiled, rtol=0.0, atol=1e-13)
     # One term alone is far from zero, so squaring per tile would not cancel.
-    one = _build_psi3_modes_triplet_batch(
-        _slice_terms(TD, _TD_ARRAY_KEYS, slice(0, 1)), left[:1], e2, e3, q2, q3,
+    one = _psi3_batch_tiled(
+        _slice_terms(TD, _TD_ARRAY_KEYS, slice(0, 1)), None, e1, e2, e3, q2, q3, term_tile=1,
     )
     assert np.max(np.abs(one)) > 0.0
 
     TD_mix = _synthetic_triplet_table(cancel=False)
-    left_mix = _prepare_psi3_q1(TD_mix, e1)
-    untiled_mix = _build_psi3_modes_triplet_batch(TD_mix, left_mix, e2, e3, q2, q3)
+    untiled_mix = _psi3_batch_tiled(TD_mix, _prepare_psi3(TD_mix), e1, e2, e3, q2, q3, term_tile=2)
     tiled_mix = _psi3_batch_tiled(TD_mix, None, e1, e2, e3, q2, q3, term_tile=1)
     np.testing.assert_allclose(tiled_mix, untiled_mix, rtol=1e-14, atol=1e-14)
 
@@ -309,8 +359,7 @@ def test_psi3_term_tiling_preserves_complex_interference():
 def test_psi4_term_tiling_is_exact():
     """The quartet kernel is linear in the term axis; a cancelling pair stays zero."""
     from kaldo.cumulant.free_energy import (
-        _QD_ARRAY_KEYS, _build_psi4_modes_quartet_batch, _prepare_psi4_q1,
-        _psi4_batch_tiled, _slice_terms,
+        _contract_psi4, _sum_psi4_q2,
     )
 
     rng = np.random.default_rng(11)
@@ -333,14 +382,16 @@ def test_psi4_term_tiling_is_exact():
     q1 = rng.standard_normal(3)
     q2 = rng.standard_normal((1, 3))
 
-    left = _prepare_psi4_q1(QD, M1, q1)
-    untiled = _build_psi4_modes_quartet_batch(QD, left, M2, q2)
-    tiled = _psi4_batch_tiled(QD, None, M1, q1, M2, q2, term_tile=1)
+    def contract(n, tile):
+        right = _sum_psi4_q2(QD, M2, q2, batch=1, term_tile=tile)
+        return _contract_psi4(QD["a1"][:n], QD["a2"][:n], QD["lv2c"][:n],
+                              right[:n], M1, q1, tile)
+
+    untiled = contract(2, 2)
+    tiled = contract(2, 1)
     assert np.array_equal(tiled, untiled)
     assert np.max(np.abs(tiled)) == 0.0
-    one = _build_psi4_modes_quartet_batch(
-        _slice_terms(QD, _QD_ARRAY_KEYS, slice(0, 1)), left[:1], M2, q2,
-    )
+    one = contract(1, 1)
     assert np.max(np.abs(one)) > 0.0
 
 
@@ -364,8 +415,8 @@ def test_tiny_workspace_budget_forces_term_tiling(ne_fc, monkeypatch):
     n_terms, m = TD["a1"].shape[0], int(TD["nb"])
     target_terms = 64
     assert n_terms > target_terms  # the tiling below must split the term axis with a remainder tile
-    prep = 16 * 9 * m
-    per_b_term = 48 * m * m + 144 * m + 16
+    prep = fe._IFC3_COLUMN_BYTES
+    per_b_term = fe._IFC3_PHASE_BYTES
     per_tile_term = max(3 * prep, prep + per_b_term)
     # Target sized so the headroom-adjusted budget admits about target_terms
     # per tile: usable = 0.9 * target - 512 KiB.
@@ -374,13 +425,13 @@ def test_tiny_workspace_budget_forces_term_tiling(ne_fc, monkeypatch):
     usable = int(0.9 * budget) - 512 * 1024
     tile_cap = (usable - 169 * m ** 3) // per_tile_term
     seen_tiles = []
-    orig_prepare = fe._prepare_psi3_q1
+    orig_prepare = fe._prepare_psi3
 
-    def _spy(TD_t, e1):
+    def _spy(TD_t):
         seen_tiles.append(int(TD_t["a1"].shape[0]))
-        return orig_prepare(TD_t, e1)
+        return orig_prepare(TD_t)
 
-    monkeypatch.setattr(fe, "_prepare_psi3_q1", _spy)
+    monkeypatch.setattr(fe, "_prepare_psi3", _spy)
     tiled = F2_from_fc(
         ne_fc, masses_amu=masses, kmesh=tile_mesh, T_K=REF_T_K,
         sigma_THz=None, use_q_symmetry=True, is_classic=False, n_workers=1,
@@ -391,7 +442,7 @@ def test_tiny_workspace_budget_forces_term_tiling(ne_fc, monkeypatch):
             err_msg=f"term tiling drifted from the default batch on {key}",
         )
     # The preparation really ran per tile and every tile respected the plan.
-    assert seen_tiles, "term tiling never reached the q1 preparation"
+    assert seen_tiles, "term tiling never reached the sparse projection"
     assert max(seen_tiles) <= tile_cap
     assert max(seen_tiles) < n_terms
     assert len(set(seen_tiles)) >= 2  # verifies both full tiles and remainder tile ran
@@ -423,9 +474,9 @@ def test_tiled_kernel_traced_peak_under_budget(monkeypatch, n_terms, m, target_b
 
     monkeypatch.setattr(fe, "_Q2_WORKSPACE_BYTES", target_bytes)
     q2_batch, term_tile = fe._plan_q2_batches(
-        None, 8, n_terms,
-        prep_per_term_bytes=16 * 9 * m,
-        per_b_term_bytes=48 * m * m + 144 * m + 16,
+        None, fe._F2_Q2_BATCH_SIZE, n_terms,
+        prep_per_term_bytes=fe._IFC3_COLUMN_BYTES,
+        per_b_term_bytes=fe._IFC3_PHASE_BYTES,
         per_b_free_bytes=169 * m ** 3,
     )
     assert q2_batch == 1 and term_tile < n_terms  # tiling must be active

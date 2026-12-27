@@ -216,17 +216,29 @@ def _replica_lookup_table(mapping) -> dict:
 def _wrap_sums_to_replica_ids(R_sums: np.ndarray, mapping, lut, *, _cache=None) -> np.ndarray:
     """Vectorized wrap of (..., 3) integer lattice vectors to replica ids.
 
-    Uses ``kaldo.grid.wrap_lattice_vector_to_replica`` per row, with a
-    Python-level memoization on the unique input rows. The kaldo helper
-    handles both the sc-fractional ``[0,1)`` form and norm-minimal form
-    of the replica table; we just spare the cost of calling it for
-    duplicate inputs (every R_i + R_partner sum repeats heavily).
+    Resolve unique classes in bulk, falling back to the general kALDo
+    lookup for tables with several representatives of the same class.
     """
     from kaldo.grid import wrap_lattice_vector_to_replica
     table = mapping["replica_table"]; M = mapping["M"]
     flat = R_sums.reshape(-1, 3).astype(int)
     # Unique rows then map back.
     uniq, inv = np.unique(flat, axis=0, return_inverse=True)
+    # A supercell table normally contains exactly one vector per lattice
+    # class. Use the same fractional wrap for the table and all sums, even
+    # when the stored representatives are norm-minimal. Ambiguous classes
+    # still need the exact-match priority of the general lookup below.
+    inverse = np.linalg.inv(M)
+
+    def canonical(vectors):
+        shifts = np.floor(vectors @ inverse + 1e-4)
+        return np.rint(vectors - shifts @ M).astype(np.int64)
+
+    classes = {tuple(r): i for i, r in enumerate(canonical(table))}
+    if len(classes) == len(table):
+        ids = np.array([classes.get(tuple(r), -1) for r in canonical(uniq)], dtype=np.int64)
+        if np.all(ids >= 0):
+            return ids[inv].reshape(R_sums.shape[:-1])
     cache = _cache if _cache is not None else {}
     out_unique = np.empty(uniq.shape[0], dtype=np.int64)
     for i, r in enumerate(uniq):

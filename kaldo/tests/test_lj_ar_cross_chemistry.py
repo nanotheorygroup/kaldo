@@ -55,6 +55,23 @@ def ar_fc():
 
 
 @pytest.mark.skipif(not _have_ar_fixture(), reason="LJ Ar 80K_4UC fixture unavailable")
+def test_lj_ar_80K_V0_matches_reference():
+    """Compare 1,000 independent draws with the 100,000-draw Julia offset."""
+    from ase.calculators.lj import LennardJones
+    from kaldo.cumulant.thermodynamics import cumulant_thermo
+
+    result = cumulant_thermo(
+        str(AR_IFC), SUPERCELL, temperature=REF_T_K, is_classic=True,
+        calculator=LennardJones(epsilon=0.010423, sigma=3.4, rc=8.5),
+        nconf=1000, nboot=32, seed=987654, verbose=False,
+        harmonic_mesh=(2, 2, 2), free_energy_mesh=(2, 2, 2),
+    )
+    # The reference SE is 0.15 micro-eV/atom at 100k. Allow about six
+    # standard errors at 1k, rounded up to 10 micro-eV/atom.
+    np.testing.assert_allclose(result.F_0, -0.07914232, atol=1e-5, rtol=0)
+
+
+@pytest.mark.skipif(not _have_ar_fixture(), reason="LJ Ar 80K_4UC fixture unavailable")
 def test_lj_ar_80K_harmonic_matches_reference(ar_fc):
     """Classical F_H/U_H/S_H/Cv_H at 30^3 vs Argon_80K_4UC_Classical_Reference."""
     harm = _harmonic_thermo(ar_fc, HARMONIC_MESH, REF_T_K, is_classic=True)

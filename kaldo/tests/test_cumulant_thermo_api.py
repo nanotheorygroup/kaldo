@@ -117,7 +117,7 @@ def test_cumulant_freqs_match_phonons_on_snf_si():
     not (AR_IFC / "infile.forceconstant").exists(),
     reason="LJ Ar cumulant fixture missing",
 )
-def test_cumulant_thermo_end_to_end_with_ase_calculator():
+def test_cumulant_thermo_end_to_end_with_ase_calculator(monkeypatch):
     """Full pipeline (harmonic + F1 + F2 + Phase-5 sampling + bootstrap) on
     the vendored LJ Ar fixture, with ase's LennardJones standing in for
     LAMMPS via the calculator= path. First CI-runnable end-to-end drive of
@@ -129,6 +129,13 @@ def test_cumulant_thermo_end_to_end_with_ase_calculator():
     """
     import numpy as np
     from ase.calculators.lj import LennardJones
+    import kaldo.cumulant.free_energy as fe
+    from unittest.mock import Mock
+
+    f1 = Mock(wraps=fe.F1_from_fc)
+    f2 = Mock(wraps=fe.F2_from_fc)
+    monkeypatch.setattr(fe, "F1_from_fc", f1)
+    monkeypatch.setattr(fe, "F2_from_fc", f2)
 
     from kaldo.cumulant import cumulant_thermo
 
@@ -137,8 +144,10 @@ def test_cumulant_thermo_end_to_end_with_ase_calculator():
         calculator=LennardJones(epsilon=0.0104, sigma=3.4, rc=8.5),
         nconf=10, nboot=20,
         harmonic_mesh=(30, 30, 30), free_energy_mesh=(5, 5, 5),
-        use_q_symmetry=True, verbose=False,
+        use_q_symmetry=True, verbose=False, q2_batch_size=7,
     )
+    assert f1.call_args.kwargs["q2_batch_size"] == 7
+    assert f2.call_args.kwargs["q2_batch_size"] == 7
 
     for name in ("F_H", "F_0", "F_1", "F_2", "F_total",
                  "U_total", "S_total", "Cv_total", "F_total_SE"):

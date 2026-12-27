@@ -116,7 +116,7 @@ def build_energy_eval(spec):
 
 
 def run_phase5_loop(nconf, sampler, contractors, energy_eval, verbose=False, logger=None,
-                    progress=None, progress_index=None):
+                    progress=None, progress_index=None, polynomials=None, batch_size=1):
     """Serial Phase-5 loop over ``nconf`` draws. Used by n_workers=1 and by each worker."""
     V = np.zeros(nconf)
     V2 = np.zeros(nconf)
@@ -127,12 +127,22 @@ def run_phase5_loop(nconf, sampler, contractors, energy_eval, verbose=False, log
     import time
     t0 = time.time()
     progress_every = max(1, min(10, nconf // 100))
+    if polynomials is not None:
+        from ._polynomial import evaluate_batch
+        displacements = np.empty((3 * sampler.n_sc, batch_size))
     for n in range(nconf):
         u, z = sampler.draw_with_z()
         V[n] = energy_eval.energy(u)
-        V2[n] = contractors.V2(u)
-        V3[n] = contractors.V3(u)
-        V4[n] = contractors.V4(u)
+        if polynomials is None:
+            V2[n] = contractors.V2(u)
+            V3[n] = contractors.V3(u)
+            V4[n] = contractors.V4(u)
+        else:
+            r = n % batch_size
+            displacements[:, r] = u.ravel()
+            if r + 1 == batch_size or n + 1 == nconf:
+                rows = slice(n - r, n + 1)
+                evaluate_batch(polynomials, displacements, (V2[rows], V3[rows], V4[rows]))
         V2_tilde[n], dV2_tilde_dT[n] = sampler.V2_tilde_and_dT_from_z(z)
         if progress is not None and ((n + 1) % progress_every == 0 or n + 1 == nconf):
             progress[progress_index, 0] = n + 1
@@ -166,7 +176,9 @@ def eval_u_chunk(spec):
 
 def run_phase5_chunk(spec):
     """Process-pool entry: jumped RNG, own LAMMPS, serial contractors."""
-    contractors = _load_contractors(spec)
+    paths = spec.get("polynomial_paths")
+    polynomials = {k: np.load(p, mmap_mode="r") for k, p in paths.items()} if paths else None
+    contractors = None if paths else _load_contractors(spec)
     sampler = spec["sampler"]
     # worker_id + 1: jumped(0) is the identity, so worker 0 would otherwise
     # draw the exact serial stream and pooling a serial and a parallel run
@@ -187,6 +199,7 @@ def run_phase5_chunk(spec):
         result = run_phase5_loop(
             int(spec["n_local"]), sampler, contractors, energy_eval,
             progress=progress, progress_index=int(spec["worker_id"]),
+            polynomials=polynomials, batch_size=spec.get("batch_size", 1),
         )
         close_calc_and_remove_log(energy_eval.atoms.calc, energy_eval.lammps_log_path)
         return result

@@ -138,6 +138,10 @@ class SCSampler:
             self._mode_weight_dT_over_w[large] = 0.0
             self._mode_weight[large] = 0.0
 
+        # The modal energy coefficients are constant across all draws.
+        self._coeffs = self._mode_weight * (0.5 * self.omega ** 2 * self.var_per_mode)
+        self._dcoeffs = self._mode_weight_dT_over_w * self._coeffs
+
     def draw_with_z(self):
         """Return ``(u_Ang, z)`` with ``u`` shape (n_sc, 3) in Angstroms."""
         nb = 3 * self.n_sc
@@ -184,13 +188,7 @@ class SCSampler:
         (LDT ``dcoeffs = _mode_weight_dT * c``), needed for the quantum Cv
         estimator. Classical: identically zero.
         """
-        ok = self.ok
-        z = np.asarray(z)
-        base = np.where(ok, 0.5 * self.omega ** 2 * self.var_per_mode, 0.0)
-        coeffs = self._mode_weight * base
-        # dcoeffs = [(1/w) ∂w/∂T] * c = (∂w/∂T) * base
-        dcoeffs = self._mode_weight_dT_over_w * coeffs
-        z2 = z ** 2
-        v2t = float((coeffs * z2).sum() * HARTREE_TO_EV)
-        dv2t = float((dcoeffs * z2).sum() * HARTREE_TO_EV)
+        z2 = np.asarray(z) ** 2
+        v2t = float((self._coeffs * z2).sum() * HARTREE_TO_EV)
+        dv2t = float((self._dcoeffs * z2).sum() * HARTREE_TO_EV)
         return v2t, dv2t
