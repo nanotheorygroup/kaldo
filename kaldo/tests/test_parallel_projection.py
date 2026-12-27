@@ -6,7 +6,7 @@ identical sparse_phase and sparse_potential tensors as the serial path.
 
 import numpy as np
 import pytest
-import tensorflow as tf
+from kaldo.controllers.anharmonic import SparseTensor
 from kaldo.forceconstants import ForceConstants
 from kaldo.phonons import Phonons
 
@@ -118,12 +118,12 @@ def test_n_workers_zero_raises():
 
 def test_sparse_worker_and_storage_payload_round_trip():
     """Workers and NumPy persistence share one lossless sparse boundary."""
-    phase = tf.SparseTensor(
+    phase = SparseTensor(
         indices=[[0, 1], [2, 0]],
         values=[1.25, -0.5],
         dense_shape=[3, 2],
     )
-    potential = tf.SparseTensor(
+    potential = SparseTensor(
         indices=phase.indices,
         values=[0.75, 2.5],
         dense_shape=phase.dense_shape,

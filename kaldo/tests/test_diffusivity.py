@@ -7,7 +7,6 @@ from kaldo.forceconstants import ForceConstants
 import numpy as np
 from kaldo.phonons import Phonons
 from kaldo.conductivity import Conductivity
-import tensorflow as tf
 import pytest
 
 

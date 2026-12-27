@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
-import tensorflow as tf
+import torch
 from ase import Atoms
 
 from kaldo.grid import SupercellGrid, TranslationSupport
@@ -17,8 +17,8 @@ def _one_atom_second_with_unstable_mode():
     second = SimpleNamespace(
         atoms=atoms,
         supercell=np.array([1, 1, 1]),
-        dynmat=tf.constant(
-            omega2.reshape(1, 1, 3, 1, 1, 3), dtype=tf.complex128
+        dynmat=torch.tensor(
+            omega2.reshape(1, 1, 3, 1, 1, 3), dtype=torch.complex128
         ),
         translation_support=TranslationSupport.periodic(supercell_grid),
     )

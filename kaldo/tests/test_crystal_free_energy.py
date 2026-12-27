@@ -240,7 +240,7 @@ def test_phonons_mesh_thermal_window_and_gamma_exclusions(is_nw):
 
 def test_transport_zero_and_negative_frequencies_masked_before_division():
     """Velocity, diffusivity, Dirac-delta selection, and sparse_potential mask omega <= 0 before division (#343)."""
-    import tensorflow as tf
+    import torch
     from kaldo.conductivity import calculate_diffusivity
     from kaldo.controllers import anharmonic as aha
     from kaldo.controllers.dirac_kernel import lorentz_delta
@@ -273,8 +273,8 @@ def test_transport_zero_and_negative_frequencies_masked_before_division():
     # 3. calculate_dirac_delta_crystal / amorphous & sparse_potential_mu guard omega <= 0.
     omega_2d = np.array([[0.0, -2.0, 2.0, 4.0]], dtype=np.float64)
     phys_2d = np.ones((1, 4), dtype=bool)
-    sigma_tf = tf.constant(1.0, dtype=tf.float64)
-    index_kpp = tf.constant([0], dtype=tf.int32)
+    sigma_tf = torch.tensor(1.0, dtype=torch.float64)
+    index_kpp = torch.tensor([0], dtype=torch.long)
     assert (
         aha.calculate_dirac_delta_crystal(
             omega_2d, phys_2d, sigma_tf, "gauss", index_kpp, 0, 0, 1, 1, 4
@@ -304,14 +304,14 @@ def test_transport_zero_and_negative_frequencies_masked_before_division():
     )
 
     # Direct sparse_potential_mu call with a synthetic index hitting omega == 0 masks before division.
-    fake_phase = tf.SparseTensor(
-        indices=tf.constant([[0, 2], [2, 3]], dtype=tf.int64),
-        values=tf.constant([1.0, 1.0], dtype=tf.float64),
+    fake_phase = aha.SparseTensor(
+        indices=torch.tensor([[0, 2], [2, 3]], dtype=torch.int64),
+        values=torch.tensor([1.0, 1.0], dtype=torch.float64),
         dense_shape=[4, 4],
     )
-    eye_evec = tf.cast(tf.eye(4)[tf.newaxis, :, :], tf.complex128)
-    chi = tf.ones((1, 1), dtype=tf.complex128)
-    third_dense = tf.ones((4, 4, 4), dtype=tf.complex128)
+    eye_evec = torch.eye(4, dtype=torch.complex128).unsqueeze(0)
+    chi = torch.ones((1, 1), dtype=torch.complex128)
+    third_dense = torch.ones((4, 4, 4), dtype=torch.complex128)
     sp_pot = aha.sparse_potential_mu(
         nu_single=2,
         evect_tf=eye_evec,

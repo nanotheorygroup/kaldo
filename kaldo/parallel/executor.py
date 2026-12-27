@@ -39,7 +39,7 @@ def _default_mp_context():
     parent is tainted; even if it isn't, kaldo's own modules import TF on
     demand inside ``Phonons``, so the worker will be tainted too.
     """
-    if 'tensorflow' in sys.modules:
+    if 'torch' in sys.modules or 'tensorflow' in sys.modules:
         return multiprocessing.get_context('spawn')
     try:
         import torch  # lazy: don't force-import torch for non-ML users

@@ -31,7 +31,7 @@ from kaldo.observables.harmonic_with_q import (
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
-import tensorflow as tf
+import torch
 import kaldo.controllers.isotopic as isotopic
 from concurrent.futures import as_completed
 from kaldo.parallel import dispatch_with_resume, get_executor
@@ -240,92 +240,124 @@ def _compute_kpoint_projection(
     corresponding IFC3 matrix elements.
 
     All arguments are NumPy objects or scalars so this function can run in a
-    process worker. TensorFlow tensors are local to the worker and are
-    converted back to ``(indices, values, dense_shape)`` payloads before the
-    process boundary. The result contains one ``(phase, potential)`` pair per
-    initial branch, each with decay and absorption entries (or ``None`` when
-    no physical triplet survives the energy window).
+    process worker. PyTorch tensors are local to the worker and are converted
+    back to ``(indices, values, dense_shape)`` payloads before the process
+    boundary. The result contains one ``(phase, potential)`` pair per initial
+    branch, each with decay and absorption entries (or ``None`` when no
+    physical triplet survives the energy window).
     """
-    # Reconstruct TF tensors from numpy
-    evect_tf = tf.cast(tf.convert_to_tensor(evect_np), dtype=tf.complex128)
-    second_minus = tf.math.conj(evect_tf)
-    _chi_k = tf.cast(tf.convert_to_tensor(chi_k_np), dtype=tf.complex128)
-    second_minus_chi = tf.math.conj(_chi_k)
-    velocity_tf = tf.convert_to_tensor(velocity_np)
-    sigma_mode_tf = (
-        tf.constant(sigma_mode_np, dtype=tf.float64)
-        if sigma_mode_np is not None else None
-    )
-
-    if is_sparse:
-        coords, data, shape = third_sparse_data
-        third_tf = tf.SparseTensor(
-            tf.cast(coords, dtype=tf.int64), data, shape
+    device = aha.get_torch_device()
+    with torch.inference_mode():
+        evect_t = torch.as_tensor(evect_np, dtype=torch.complex128, device=device)
+        second_minus = evect_t.conj()
+        chi_k_t = torch.as_tensor(chi_k_np, dtype=torch.complex128, device=device)
+        second_minus_chi = chi_k_t.conj()
+        velocity_t = torch.as_tensor(velocity_np, dtype=torch.float64, device=device)
+        omega_t = torch.as_tensor(omega, dtype=torch.float64, device=device)
+        sigma_mode_t = (
+            torch.as_tensor(sigma_mode_np, dtype=torch.float64, device=device)
+            if sigma_mode_np is not None else None
         )
-        # The coordinate rows were permuted from the source COO axis order;
-        # TensorFlow sparse ops require canonical row-major index ordering.
-        third_tf = tf.sparse.reorder(third_tf)
-    else:
-        third_tf = tf.convert_to_tensor(third_sparse_data)
-    third_tf = tf.cast(third_tf, dtype=tf.complex128)
 
-    results = []
-    for mu in range(n_modes):
-        nu_single = index_k * n_modes + mu
-        if not physical_mode[index_k, mu]:
-            results.append(([None, None], [None, None]))
-            continue
+        if is_sparse:
+            rows, cols, data, shape = third_sparse_data
+            third_t = aha.build_csr_tensor(rows, cols, data, shape, device)
+        else:
+            third_t = torch.as_tensor(third_sparse_data, dtype=torch.complex128, device=device)
 
-        phase_list = []
-        potential_list = []
+        # Precompute channel-only quantities once across all mu at this q point.
+        channel_cache = []
         for is_plus in (0, 1):
-            index_kpp_full = tf.cast(kpoint_maps[(index_k, is_plus)], dtype=tf.int32)
-            if third_bandwidth:
-                sigma_tf = tf.constant(third_bandwidth, dtype=tf.float64)
-            elif broadening_kernel == "tdep":
-                sigma_tf = aha.combine_sigma_triplet_tdep(
-                    sigma_mode_tf, int(index_k), int(mu), index_kpp_full
-                )
-            else:
-                sigma_tf = aha.calculate_broadening_shengbte(
-                    velocity_tf, cell_inv, kpts, index_kpp_full
-                )
-
-            dirac_delta_result = aha.calculate_dirac_delta_crystal(
-                omega, physical_mode, sigma_tf, broadening_shape,
-                index_kpp_full, index_k, mu, is_plus, n_k_points, n_modes,
+            index_kpp_full = torch.as_tensor(
+                kpoint_maps[(index_k, is_plus)], dtype=torch.long, device=device
             )
-            if not dirac_delta_result:
-                phase_list.append(None)
-                potential_list.append(None)
+            second, second_chi = (
+                (evect_t, chi_k_t) if is_plus else (second_minus, second_minus_chi)
+            )
+            second_T = second.transpose(1, 2).contiguous()
+            third_ev = evect_t[index_kpp_full].conj()
+            third_chi = chi_k_t[index_kpp_full].conj()
+            chi_prod = (second_chi.unsqueeze(2) * third_chi.unsqueeze(1)).reshape(
+                n_k_points, n_translations * n_translations
+            )
+            if third_bandwidth:
+                sigma_shared = torch.tensor(third_bandwidth, dtype=torch.float64, device=device)
+            elif broadening_kernel == "tdep":
+                sigma_shared = None
+            else:
+                sigma_shared = aha.calculate_broadening_shengbte(
+                    velocity_t, cell_inv, kpts, index_kpp_full
+                )
+            channel_cache.append((index_kpp_full, second_T, third_ev, chi_prod, sigma_shared))
+
+        results = []
+        for mu in range(n_modes):
+            nu_single = index_k * n_modes + mu
+            if not physical_mode[index_k, mu]:
+                results.append(([None, None], [None, None]))
                 continue
 
-            potential_result = aha.sparse_potential_mu(
-                nu_single,
-                evect_tf,
-                dirac_delta_result,
-                index_k,
-                mu,
-                n_k_points,
-                n_modes,
-                is_plus,
-                is_sparse,
-                index_kpp_full,
-                _chi_k,
-                second_minus,
-                second_minus_chi,
-                third_tf,
-                n_translations,
-                omega,
-                hbar,
-            )
-            # TensorFlow objects do not cross the process boundary. Reuse
-            # Phonons' persistence payload so workers and storage agree on one
-            # sparse representation.
-            phase_list.append(Phonons._sparse_tensor_to_numpy(dirac_delta_result))
-            potential_list.append(Phonons._sparse_tensor_to_numpy(potential_result))
+            # Contract the initial mode leg once and share across decay/absorption.
+            # Sparse crystal rows are pre-permuted into (t1, t2, m1, m2) order.
+            if is_sparse:
+                third_nu = aha.spmm_real_complex(
+                    third_t, evect_t[index_k, :, mu:mu + 1]
+                ).reshape(n_translations * n_translations, n_modes * n_modes)
+            else:
+                third_nu = (
+                    torch.tensordot(evect_t[index_k, :, mu], third_t, dims=([0], [0]))
+                    .reshape(n_translations, n_modes, n_translations, n_modes)
+                    .permute(0, 2, 1, 3)
+                    .reshape(n_translations * n_translations, n_modes * n_modes)
+                )
 
-        results.append((phase_list, potential_list))
+            phase_list = []
+            potential_list = []
+            for is_plus in (0, 1):
+                index_kpp_full, second_T, third_ev, chi_prod, sigma_shared = channel_cache[is_plus]
+                if sigma_shared is not None:
+                    sigma_t = sigma_shared
+                else:
+                    sigma_t = aha.combine_sigma_triplet_tdep(
+                        sigma_mode_t, int(index_k), int(mu), index_kpp_full
+                    )
+
+                dirac_delta_result = aha.calculate_dirac_delta_crystal(
+                    omega_t, physical_mode, sigma_t, broadening_shape,
+                    index_kpp_full, index_k, mu, is_plus, n_k_points, n_modes,
+                )
+                if not dirac_delta_result:
+                    phase_list.append(None)
+                    potential_list.append(None)
+                    continue
+
+                potential_result = aha.sparse_potential_mu(
+                    nu_single,
+                    evect_t,
+                    dirac_delta_result,
+                    index_k,
+                    mu,
+                    n_k_points,
+                    n_modes,
+                    is_plus,
+                    is_sparse,
+                    index_kpp_full,
+                    chi_k_t,
+                    second_minus,
+                    second_minus_chi,
+                    third_t,
+                    n_translations,
+                    omega_t,
+                    hbar,
+                    third_nu=third_nu,
+                    chi_prod=chi_prod,
+                    second_T=second_T,
+                    third_ev=third_ev,
+                )
+                phase_list.append(Phonons._sparse_tensor_to_numpy(dirac_delta_result))
+                potential_list.append(Phonons._sparse_tensor_to_numpy(potential_result))
+
+            results.append((phase_list, potential_list))
     return results
 
 
@@ -1571,7 +1603,7 @@ class Phonons(Storable):
 
     @staticmethod
     def _sparse_tensor_to_numpy(sparse_tensor):
-        """Convert one TensorFlow sparse tensor to a picklable payload.
+        """Convert one sparse interaction tensor to a picklable payload.
 
         Parallel projection workers and NumPy persistence share this
         ``(indices, values, dense_shape)`` boundary. Keeping it on
@@ -1588,11 +1620,11 @@ class Phonons(Storable):
 
     @staticmethod
     def _numpy_to_sparse_tensor(data):
-        """Reconstruct one TensorFlow sparse tensor from a worker payload."""
+        """Reconstruct one sparse interaction tensor from a worker payload."""
         if data is None:
             return None
         indices, values, dense_shape = data
-        return tf.SparseTensor(
+        return aha.SparseTensor(
             indices=indices,
             values=values,
             dense_shape=dense_shape,
@@ -2008,8 +2040,7 @@ class Phonons(Storable):
         """
         frequency = self.frequency
         omega = 2 * np.pi * frequency
-        rescaled_eigenvectors = self._rescaled_eigenvectors.astype(float)
-        evect_tf = tf.convert_to_tensor(rescaled_eigenvectors[0])
+        rescaled_eigenvectors = self._rescaled_eigenvectors.astype(np.float64)
 
         third = self.forceconstants.third
         # Sum the independently translated j and k legs because q'=q''=0.
@@ -2020,79 +2051,86 @@ class Phonons(Storable):
             from sparse import COO
 
             gamma_third = COO.from_numpy(np.asarray(gamma_third))
+        n_modes = self.n_modes
         coords = gamma_third.coords
-        coords = np.vstack([coords[1], coords[2], coords[0]])
-        coords = tf.cast(coords.T, dtype=tf.int64)
-        data = gamma_third.data
-        third_tf = tf.SparseTensor(
-            coords,
-            data,
-            (self.n_modes, self.n_modes, self.n_modes),
-        )
-        # Same canonical-ordering requirement as the crystal projection above.
-        third_tf = tf.sparse.reorder(third_tf)
-        third_tf = tf.sparse.reshape(third_tf, (self.n_modes**2, self.n_modes))
-        physical_mode = self.physical_mode.reshape((self.n_k_points, self.n_modes))
+        third_rows = coords[1].astype(np.int64) * n_modes + coords[2].astype(np.int64)
+        third_cols = coords[0].astype(np.int64)
+        third_data = np.asarray(gamma_third.data, dtype=np.float64)
+
+        device = aha.get_torch_device()
+        physical_mode = self.physical_mode.reshape((self.n_k_points, n_modes))
         logging.info("Projection started")
         hbar = units._hbar
-        sigma_tf = tf.constant(self.third_bandwidth, dtype=tf.float64)
-        n_modes = self.n_modes
         broadening_shape = self.broadening_shape
         n_phonons = self.n_phonons
-        sparse_phase = []
-        sparse_potential = []
-        for nu_single in range(self.n_phonons):
-            if nu_single % 200 == 0:
-                logging.info("calculating third " + f"{nu_single}" + ": " + \
-                             f"{100 * nu_single / self.n_phonons:.2f}%")
+        prefactor = np.pi * hbar / 4.0 * GAMMA_TO_THZ
 
-            sparse_phase.append([])
-            sparse_potential.append([])
-            for is_plus in (0, 1):
+        sparse_phase = [[None, None] for _ in range(n_phonons)]
+        sparse_potential = [[None, None] for _ in range(n_phonons)]
+        active_modes = [
+            nu for nu in range(n_phonons)
+            if physical_mode[0, nu] and omega[0, nu] > 0
+        ]
+        # Cap block scratch (third_blk + scaled_blk) at ~256 MB.
+        block_size = max(1, min(32, int((256 * 1024 ** 2) // max(1, 2 * n_modes * n_modes * 8))))
 
-                # ps_and_gamma = np.zeros(2)
-                if not physical_mode[0, nu_single]:
-                    sparse_phase[nu_single].extend([None, None])
-                    sparse_potential[nu_single].extend([None, None])
-                    continue
+        with torch.inference_mode():
+            evect_t = torch.as_tensor(rescaled_eigenvectors[0], dtype=torch.float64, device=device)
+            evect_T = evect_t.T.contiguous()
+            omega_t = torch.as_tensor(omega, dtype=torch.float64, device=device)
+            omega_0 = omega_t[0]
+            sigma_t = torch.tensor(self.third_bandwidth, dtype=torch.float64, device=device)
+            third_csr = aha.build_csr_tensor(
+                third_rows, third_cols, third_data, (n_modes * n_modes, n_modes), device
+            )
 
-                dirac_delta_result = aha.calculate_dirac_delta_amorphous(is_plus, nu_single, omega, physical_mode, sigma_tf,
-                                                                     broadening_shape, n_phonons)
-                if not dirac_delta_result:
-                    sparse_phase[nu_single].append(None)
-                    sparse_potential[nu_single].append(None)
-                    continue
-                sparse_phase[nu_single].append(dirac_delta_result)
-                mup_vec, mupp_vec = tf.unstack(dirac_delta_result.indices, axis=1)
+            next_log = 0
+            for start in range(0, len(active_modes), block_size):
+                batch_modes = active_modes[start:start + block_size]
+                if batch_modes[0] >= next_log:
+                    logging.info(
+                        "calculating third " + f"{batch_modes[0]}" + ": "
+                        + f"{100 * batch_modes[0] / n_phonons:.2f}%"
+                    )
+                    next_log = ((batch_modes[0] // 200) + 1) * 200
 
-                third_nu_tf = tf.sparse.sparse_dense_matmul(
-                    third_tf, tf.reshape(evect_tf[:, nu_single], (n_modes, 1))
+                batch_len = len(batch_modes)
+                idx_m = torch.as_tensor(batch_modes, dtype=torch.long, device=device)
+                third_blk = (
+                    torch.sparse.mm(third_csr, evect_t[:, idx_m])
+                    .T.reshape(batch_len, n_modes, n_modes)
                 )
-                third_nu_tf = tf.reshape(third_nu_tf, (n_modes, n_modes))
-                scaled_potential_tf = tf.einsum(
-                    "ij,in,jm->nm", third_nu_tf, evect_tf, evect_tf
-                )
-                coords = tf.stack((mup_vec, mupp_vec), axis=-1)
-                omega_0 = tf.cast(omega[0], tf.float64)
-                w0 = omega_0[nu_single]
-                w1 = tf.gather(omega_0, mup_vec)
-                w2 = tf.gather(omega_0, mupp_vec)
-                valid_w = (w0 > 0) & (w1 > 0) & (w2 > 0)
-                denom_w = tf.where(valid_w, w0 * w1 * w2, tf.ones_like(w1))
-                raw_pot = tf.cast(tf.gather_nd(scaled_potential_tf, coords) ** 2, tf.float64)
-                pot_times_dirac = tf.where(
-                    valid_w,
-                    raw_pot * (np.pi * hbar / 4.0 * GAMMA_TO_THZ) / denom_w,
-                    tf.zeros_like(w1),
-                )
-                
-                # Convert to sparse tensor using the same indices as sparse_phase
-                sparse_potential_tensor = tf.SparseTensor(
-                    indices=dirac_delta_result.indices,
-                    values=pot_times_dirac,
-                    dense_shape=dirac_delta_result.dense_shape
-                )
-                sparse_potential[nu_single].append(sparse_potential_tensor)
+                scaled_blk = torch.matmul(torch.matmul(evect_T, third_blk), evect_t)
+
+                for bi, nu_single in enumerate(batch_modes):
+                    scaled_pot = scaled_blk[bi]
+                    w0 = omega_0[nu_single]
+                    for is_plus in (0, 1):
+                        dirac_delta_result = aha.calculate_dirac_delta_amorphous(
+                            is_plus, nu_single, omega_t, physical_mode, sigma_t,
+                            broadening_shape, n_phonons,
+                        )
+                        if not dirac_delta_result:
+                            continue
+                        sparse_phase[nu_single][is_plus] = dirac_delta_result
+                        idx_dev = dirac_delta_result.indices.to(device=device, dtype=torch.long)
+                        mup_vec = idx_dev[:, 0]
+                        mupp_vec = idx_dev[:, 1]
+                        w1 = omega_0[mup_vec]
+                        w2 = omega_0[mupp_vec]
+                        valid_w = (w0 > 0) & (w1 > 0) & (w2 > 0)
+                        denom_w = torch.where(valid_w, w0 * w1 * w2, torch.ones_like(w1))
+                        raw_pot = scaled_pot[mup_vec, mupp_vec].square()
+                        pot_times_dirac = torch.where(
+                            valid_w,
+                            raw_pot * prefactor / denom_w,
+                            torch.zeros_like(w1),
+                        )
+                        sparse_potential[nu_single][is_plus] = aha.SparseTensor(
+                            indices=dirac_delta_result.indices,
+                            values=pot_times_dirac.cpu(),
+                            dense_shape=dirac_delta_result.dense_shape,
+                        )
         return sparse_phase, sparse_potential
 
 
@@ -2122,17 +2160,21 @@ class Phonons(Storable):
         n_translations = interpolation.support.size
         try:
             sparse_third = interpolation.value.reshape((self.n_modes, -1))
-            sparse_coords = tf.stack(
-                [sparse_third.coords[1], sparse_third.coords[0]], -1
-            )
-            sparse_coords = tf.cast(sparse_coords, dtype=tf.int64)
+            rows = np.asarray(sparse_third.coords[1], dtype=np.int64)
+            cols = np.asarray(sparse_third.coords[0], dtype=np.int64)
+            # Pre-permute row index (t1, m1, t2, m2) -> (t1, t2, m1, m2) once so
+            # worker SpMM outputs land directly in (n_trans^2, n_modes^2) order.
+            m2 = rows % self.n_modes
+            rem = rows // self.n_modes
+            t2 = rem % n_translations
+            rem = rem // n_translations
+            m1 = rem % self.n_modes
+            t1 = rem // self.n_modes
+            perm_rows = ((t1 * n_translations + t2) * self.n_modes + m1) * self.n_modes + m2
             third_sparse_data = (
-                sparse_coords.numpy(),
-                (
-                    sparse_third.data.astype(np.complex128)
-                    if sparse_third.data.dtype != np.complex128
-                    else sparse_third.data
-                ),
+                perm_rows,
+                cols,
+                np.asarray(sparse_third.data, dtype=np.float64),
                 ((self.n_modes * n_translations) ** 2, self.n_modes),
             )
             is_sparse = True

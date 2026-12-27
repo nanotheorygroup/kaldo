@@ -4,13 +4,13 @@ This file is the single source of truth for AI coding agents and contributors wo
 
 ## Project overview
 
-κALDo (`kaldo`) is a Python package for computing vibrational, elastic, and thermal transport properties of crystalline, disordered, and amorphous materials. It implements the Boltzmann Transport Equation (BTE) for crystals and the Quasi-Harmonic Green-Kubo (QHGK) method for disordered systems, with CPU and TensorFlow-GPU code paths. It interfaces with ab initio codes (Quantum ESPRESSO, VASP), MD packages (LAMMPS), ML potentials (NEP, MACE, MatterSim, Orb, DeepMD via ASE), and external phonon codes (ShengBTE, phono3py, hiPhive, TDEP).
+κALDo (`kaldo`) is a Python package for computing vibrational, elastic, and thermal transport properties of crystalline, disordered, and amorphous materials. It implements the Boltzmann Transport Equation (BTE) for crystals and the Quasi-Harmonic Green-Kubo (QHGK) method for disordered systems, with CPU and PyTorch-GPU code paths. It interfaces with ab initio codes (Quantum ESPRESSO, VASP), MD packages (LAMMPS), ML potentials (NEP, MACE, MatterSim, Orb, DeepMD via ASE), and external phonon codes (ShengBTE, phono3py, hiPhive, TDEP).
 
 ## Tech stack
 
 - Python 3.10+
 - `numpy`, `scipy`, `ase`, `sparse`, `opt_einsum`, `h5py`, `pandas`, `scikit-learn`, `seekpath`, `hiphive`
-- TensorFlow >= 2.13 (hard dependency per `requirements.txt`; GPU acceleration with CPU fallback)
+- PyTorch >= 2.1 (hard dependency per `requirements.txt`; CUDA GPU acceleration with CPU fallback)
 - `pytest` + `pytest-cov` for tests; `codecov` for coverage upload
 
 ## Common commands
@@ -52,7 +52,7 @@ kALDo's `Storable` output tree (`formatted`, `numpy`, `hdf5`) is a **human-inspe
 - **Linting/formatting**: `flake8` and `yapf` are the configured tools. Don't introduce `ruff`/`black` without an explicit decision — it would touch every file.
 - **Testing**: tests live under `kaldo/tests/`, named `test_*.py`. Use `tmp_path` for filesystem isolation. Reference materials sit in subdirectories alongside the test files (e.g., `kaldo/tests/si-crystal/`). Use `np.testing.assert_allclose` with explicit `rtol`/`atol` chosen for the physics. Do not silently edit, delete, skip, or loosen tolerances in pre-existing tests to make a change pass; if an existing test must change, call it out explicitly to the maintainer with the reason.
 - **Numerical code**: prefer `np.einsum` / `opt_einsum.contract` over chained `np.dot`/`np.tensordot`. Be explicit about dtype (`float64` vs `float32`). Don't compare floats with `==`.
-- **TensorFlow & GPU dispatch**: TensorFlow is a required dependency — top-level `import tensorflow as tf` is the project convention (do not wrap it in `try/except` pretending it is optional). GPU paths must still run cleanly on CPU-only machines.
+- **PyTorch & GPU dispatch**: PyTorch is a required dependency — top-level `import torch` is the project convention (do not wrap it in `try/except` pretending it is optional). GPU paths must still run cleanly on CPU-only machines and never route `float64`/`complex128` to Apple MPS.
 - **API hygiene & error handling**:
   - Do not add silent `**kwargs` sinks to public constructors — validate arguments explicitly (or emit `FutureWarning` when deprecating legacy callers).
   - Do not mutate object state as a hidden side effect of reading a `@property` getter.
@@ -65,7 +65,7 @@ kALDo's `Storable` output tree (`formatted`, `numpy`, `hdf5`) is a **human-inspe
 This is a research library used by external groups for thermal-transport calculations. Changes should keep that scope. Avoid:
 
 - Adding heavyweight new frameworks unless `requirements.txt` already pulls them.
-- Introducing a new compute paradigm or low-level acceleration library (multithreading, multiprocessing/multicore pools, shared memory, Numba, Cython, ctypes/cffi, C/C++/Rust/CUDA extensions, JAX, PyTorch, CuPy, Dask, Ray) without explicit maintainer approval.
+- Introducing a new compute paradigm or low-level acceleration library (multithreading, multiprocessing/multicore pools, shared memory, Numba, Cython, ctypes/cffi, C/C++/Rust/CUDA extensions, JAX, TensorFlow, CuPy, Dask, Ray) without explicit maintainer approval.
 - Breaking the CPU code path in pursuit of a GPU optimization.
 - Restructuring directories or changing public API names without a clear reason and migration note in the docs.
 - Reformatting unrelated files in the same PR as a logic change.

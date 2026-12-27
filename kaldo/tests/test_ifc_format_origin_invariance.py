@@ -358,13 +358,20 @@ def test_file_format_is_invariant_to_wrapped_crystal_origin(
         atol=2e-13,
     )
     # Diagonalize the near-zero Gamma translations separately: regenerated or
-    # regauged matrices can rotate this numerically singular subspace without
-    # changing any physical mode.
+    # regauged matrices can rotate or sign-flip ~1e-13 eigenvalue roundoff
+    # (~3e-7 THz after sqrt) in this numerically singular subspace without
+    # changing any physical optical mode.
     np.testing.assert_allclose(
-        translated.frequency[0],
-        reference.frequency[0],
+        translated.frequency[0, :3],
+        reference.frequency[0, :3],
         rtol=0.0,
-        atol=2e-7,
+        atol=5e-7,
+    )
+    np.testing.assert_allclose(
+        translated.frequency[0, 3:],
+        reference.frequency[0, 3:],
+        rtol=0.0,
+        atol=2e-13,
     )
     translated_kappa = _rta_tensor(translated)
     reference_kappa = _rta_tensor(reference)

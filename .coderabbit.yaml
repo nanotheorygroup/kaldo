@@ -51,12 +51,12 @@ reviews:
         merge.
     - path: "kaldo/**/*.py"
       instructions: >
-        Numerical & TensorFlow conventions: flag float comparisons with `==`
+        Numerical & PyTorch conventions: flag float comparisons with `==`
         (use `np.isclose` / `np.allclose`), silent dtype downgrades from
         float64 to float32, and chained np.dot/np.tensordot where np.einsum /
-        opt_einsum.contract would be clearer. TensorFlow is a hard dependency
-        in kaldo — top-level `import tensorflow as tf` is the project
-        convention; do not flag it or suggest deferred imports.
+        opt_einsum.contract would be clearer. PyTorch is a hard dependency
+        in kaldo — top-level `import torch` is the project convention; do not
+        flag it or suggest deferred imports.
         Design & hygiene: apply DRY (extract duplicated logic) and YAGNI (flag
         speculative abstractions, unused parameters, overloaded boolean `is_*`
         flags accepting string modes, and defensive machinery added for
@@ -72,7 +72,7 @@ reviews:
         BLOCKER — Compute paradigm: flag any new multithreading,
         multiprocessing/multicore pools, shared memory, Numba, Cython,
         ctypes/cffi, C/C++/Rust/CUDA/OpenMP extensions, or new compute
-        frameworks (JAX, PyTorch, CuPy, Dask, Ray) for explicit maintainer
+        frameworks (JAX, TensorFlow, CuPy, Dask, Ray) for explicit maintainer
         sign-off.
     - path: "kaldo/{storable,phonons,conductivity,forceconstants,quasiharmonic}.py"
       instructions: >
@@ -110,7 +110,7 @@ reviews:
       instructions: >
         BLOCKER — Flag any newly added compute, parallelism, or low-level
         acceleration dependency (such as numba, cython, cffi, pybind11, joblib,
-        ray, jax, torch, cupy, dask, mpi4py, petsc4py, slepc4py) for explicit
+        ray, jax, tensorflow, cupy, dask, mpi4py, petsc4py, slepc4py) for explicit
         maintainer approval.
     - path: "examples/**"
       instructions: >
@@ -169,9 +169,9 @@ reviews:
           `ray`), MPI/distributed solvers (`mpi4py`, `petsc4py`, `slepc4py`),
           JIT or compiled extensions (`numba`, `cython`, `cffi`, `ctypes`,
           `pybind11`, C/C++/Rust/CUDA/OpenMP code), or new array/compute
-          frameworks (`jax`, `torch`, `cupy`, `dask`) — without explicit
+          frameworks (`jax`, `tensorflow`, `cupy`, `dask`) — without explicit
           maintainer approval. Standard NumPy, SciPy, opt_einsum, and existing
-          TensorFlow usage is allowed.
+          PyTorch usage is allowed.
   tools:
     ruff:
       enabled: false

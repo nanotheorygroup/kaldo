@@ -16,7 +16,7 @@ from hashlib import sha256
 from ase import units
 from ase import Atoms
 from kaldo.storable import FOLDER_NAME, lazy_property, Storable
-import tensorflow as tf
+import torch
 from kaldo.helpers.logger import get_logger, log_size
 from kaldo.controllers.nac import (
     normalize_bvk_supercell_matrix,
@@ -37,6 +37,19 @@ logging = get_logger()
 
 MIN_N_MODES_TO_STORE = 1000
 DEGENERACY_TOLERANCE = 1e-6
+_GPU_HARMONIC_MIN_MODES = 128
+
+
+def _torch_device(n_modes):
+    """Select CUDA for large harmonic matrices and CPU otherwise.
+
+    Small crystalline dynamical matrices (for example 6x6 in silicon) are
+    several times faster on CPU because GPU kernel launch overhead dominates.
+    Apple MPS does not support float64/complex128, so only CUDA is used.
+    """
+    if n_modes >= _GPU_HARMONIC_MIN_MODES and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
 
 
 def degenerate_groups(frequencies, tolerance=DEGENERACY_TOLERANCE):
@@ -973,14 +986,13 @@ class HarmonicWithQ(Observable, Storable):
 
     def calculate_participation_ratio(self):
         n_atoms = self.n_modes // 3
-        eigenvectors = self._eigensystem[1:, :]
-        eigenvectors = tf.transpose(eigenvectors)
-        eigenvectors = np.reshape(eigenvectors, (self.n_modes, n_atoms, 3))
-        conjugate = tf.math.conj(eigenvectors)
-        participation_ratio = tf.math.reduce_sum(eigenvectors*conjugate, axis=2)
-        participation_ratio = tf.math.square(participation_ratio)
-        participation_ratio = tf.math.reciprocal(tf.math.reduce_sum(participation_ratio, axis=1) * n_atoms)
-        return participation_ratio
+        with torch.inference_mode():
+            eigenvectors = torch.as_tensor(self._eigensystem[1:, :]).T.reshape(
+                self.n_modes, n_atoms, 3
+            )
+            atom_weight = (eigenvectors.abs() ** 2).sum(dim=2)
+            participation_ratio = (atom_weight.square().sum(dim=1) * n_atoms).reciprocal()
+        return participation_ratio.cpu().numpy()
 
     def _calculate_nac_dynmat_derivatives(self, direction):
         """Return one Cartesian derivative of the full polar dynamical matrix in C-type gauge.
@@ -1016,7 +1028,7 @@ class HarmonicWithQ(Observable, Storable):
             # discard that identically-zero imaginary storage component before
             # the real-valued velocity contraction.
             derivative = derivative.real
-        return tf.convert_to_tensor(derivative)
+        return derivative
 
     def calculate_sij(self, direction):
         """Project a dynamical-matrix derivative into the phonon eigenbasis.
@@ -1057,22 +1069,30 @@ class HarmonicWithQ(Observable, Storable):
             logging.info('Flux operators for q = ' + str(q_point) + ', direction = ' + str(direction))
             dir = ['_x', '_y', '_z']
             log_size(shape, type, name='sij' + dir[direction])
-        if self.is_amorphous and (self.q_point == np.array([0, 0, 0])).all():
-            # TensorFlow's Hermitian eigensolver keeps a complex dtype because
-            # the common Fourier container is complex.  In this Gamma-only
-            # amorphous branch both the IFC matrix and its eigenvectors are
-            # physically real; restore that contract before the real-valued
-            # Allen--Feldman flux projection.
-            eigenvects = tf.math.real(eigenvects)
-            dynmat_derivatives = tf.math.real(dynmat_derivatives)
-            sij = tf.tensordot(eigenvects, dynmat_derivatives, (0, 1))
-            sij = tf.tensordot(eigenvects, sij, (0, 1))
-        else:
-            eigenvects = tf.cast(eigenvects, tf.complex128)
-            dynmat_derivatives = tf.cast(dynmat_derivatives, tf.complex128)
-            sij = tf.tensordot(eigenvects, dynmat_derivatives, (0, 1))
-            sij = tf.tensordot(tf.math.conj(eigenvects), sij, (0, 1))
-        return sij
+        device = _torch_device(self.n_modes)
+        with torch.inference_mode():
+            if self.is_amorphous and (self.q_point == np.array([0, 0, 0])).all():
+                # In this Gamma-only amorphous branch both the IFC matrix and
+                # its eigenvectors are physically real; keep the real-valued
+                # Allen--Feldman flux projection.
+                eigenvects = torch.as_tensor(eigenvects, device=device)
+                if eigenvects.is_complex():
+                    eigenvects = eigenvects.real
+                eigenvects = eigenvects.to(dtype=torch.float64)
+                dynmat_derivatives = torch.as_tensor(dynmat_derivatives, device=device)
+                if dynmat_derivatives.is_complex():
+                    dynmat_derivatives = dynmat_derivatives.real
+                dynmat_derivatives = dynmat_derivatives.to(dtype=torch.float64)
+                sij = eigenvects.T @ (dynmat_derivatives @ eigenvects)
+            else:
+                eigenvects = torch.as_tensor(
+                    eigenvects, dtype=torch.complex128, device=device
+                )
+                dynmat_derivatives = torch.as_tensor(
+                    dynmat_derivatives, dtype=torch.complex128, device=device
+                )
+                sij = eigenvects.mH @ (dynmat_derivatives @ eigenvects)
+        return sij.cpu().numpy()
 
     def _calculate_velocity_and_deg_blocks(self):
         """Return ``(velocity, deg_blocks)`` in a single pass.
@@ -1146,21 +1166,25 @@ class HarmonicWithQ(Observable, Storable):
             # Every image phase is one at Gamma, so the matrix is exactly
             # real; keep the historical float64 artifact.
             dynamical = dynamical.real
-        return tf.convert_to_tensor(dynamical)
+        return dynamical
 
     def calculate_eigensystem(self, only_eigenvals):
         """Return eigenvalues, optionally together with column eigenvectors."""
         if self.is_nac:
             return self._calculate_nac_eigensystem(only_eigenvals=only_eigenvals)
-        dyn_s = self._dynmat_fourier
-
-        if only_eigenvals:
-            esystem = tf.linalg.eigvalsh(dyn_s)
-        else:
-            log_size(self._dynmat_fourier.shape, type=complex, name='eigensystem')
-            esystem = tf.linalg.eigh(dyn_s)
-            esystem = tf.concat(axis=0, values=(esystem[0][tf.newaxis, :], esystem[1]))
-        return esystem
+        device = _torch_device(self.n_modes)
+        with torch.inference_mode():
+            dyn_s = torch.as_tensor(self._dynmat_fourier, device=device)
+            if only_eigenvals:
+                esystem = torch.linalg.eigvalsh(dyn_s)
+            else:
+                log_size(self._dynmat_fourier.shape, type=complex, name='eigensystem')
+                eigenvals, eigenvects = torch.linalg.eigh(dyn_s)
+                esystem = torch.cat(
+                    (eigenvals.to(dtype=eigenvects.dtype).unsqueeze(0), eigenvects),
+                    dim=0,
+                )
+        return esystem.cpu().numpy()
 
     def phonon_mode_frames(self, mode_index, amplitude=0.1, time_step=0.01, n_steps=100):
         """

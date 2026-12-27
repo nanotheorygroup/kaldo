@@ -182,7 +182,7 @@ def test_broadening_tdep_returns_thz_matching_cumulant_rad_s():
 
 def test_broadening_tdep_dirac_delta_crystal_seam():
     """TDEP BTE sigma passes through combine_sigma_triplet_tdep and calculate_dirac_delta_crystal once."""
-    import tensorflow as tf
+    import torch
 
     a = 5.43
     cell_inv = np.eye(3, dtype=np.float64) / a
@@ -201,9 +201,9 @@ def test_broadening_tdep_dirac_delta_crystal_seam():
     )
     index_k = 4
     index_kpp_np = (index_k - np.arange(n_k_points, dtype=np.int32)) % n_k_points
-    index_kpp_full = tf.constant(index_kpp_np)
+    index_kpp_full = torch.tensor(index_kpp_np, dtype=torch.long)
     sigma_triplet_thz = aha.combine_sigma_triplet_tdep(
-        tf.constant(sigma_mode_thz, dtype=tf.float64), index_k, 0, index_kpp_full
+        torch.tensor(sigma_mode_thz, dtype=torch.float64), index_k, 0, index_kpp_full
     )
 
     physical_mode = np.ones((n_k_points, n_modes), dtype=bool)

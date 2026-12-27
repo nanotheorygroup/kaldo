@@ -40,7 +40,7 @@ The QHGK formalism uniquely extends thermal transport predictions beyond crystal
 - **Anharmonicity quantification** (σ_A score)
 
 ### Performance & Scalability
-- **GPU acceleration** via TensorFlow (5-10× speedup for N > 50 atoms)
+- **GPU acceleration** via PyTorch (with automatic CPU fallback)
 - **Sparse tensor operations** for memory efficiency
 - **Multiple storage backends**: formatted text, NumPy, HDF5, memory-only
 - **Scales to 10,000+ atom systems** for QHGK calculations
