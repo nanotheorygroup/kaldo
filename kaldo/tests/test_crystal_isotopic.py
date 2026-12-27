@@ -258,3 +258,16 @@ def test_isotopic_bandwidth_tdep_kernel_cubic_isotropy_and_cache_isolation(tmp_p
             (omegas[cond] ** 2) * gaussian_delta(delta_w[cond], 2 * np.pi * sigma) * g_mode / ph_td_sp.n_k_points
         )
         np.testing.assert_allclose(bw_td_sp[ik_ref, mu_ref], expected_bw, rtol=1e-12, atol=0.0)
+
+    # A 1x1x1 crystalline mesh has zero inter-q spacing, yielding zero TDEP widths -> must raise ValueError.
+    ph_1x1x1 = Phonons(
+        forceconstants=fc,
+        kpts=[1, 1, 1],
+        temperature=300,
+        include_isotopes=True,
+        broadening_kernel="tdep",
+        g_factor=g_fac,
+        storage="memory",
+    )
+    with pytest.raises(ValueError, match="nonpositive widths"):
+        _ = ph_1x1x1.isotopic_bandwidth

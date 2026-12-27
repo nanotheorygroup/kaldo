@@ -56,6 +56,12 @@ def compute_isotopic_bw(phonons,default_delta_threshold=3):
             smearing_prefactor=getattr(phonons, 'smearing_prefactor', 1.0),
             velocity_norm=phonons._velocity_rms(),
         )
+        if np.any(sigmas[physical_mode] <= 0):
+            raise ValueError(
+                "Adaptive TDEP isotopic broadening produced nonpositive widths on physical modes "
+                "(e.g. for a 1x1x1 q-mesh with zero inter-q spacing); use a denser q-mesh or set "
+                "an explicit third_bandwidth."
+            )
     else:
         velocity=phonons.velocity
         cellinv = phonons.forceconstants.cell_inv
