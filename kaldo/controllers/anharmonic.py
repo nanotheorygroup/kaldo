@@ -65,6 +65,14 @@ def get_torch_device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def _resolve_device(*values):
+    """Return the device of the first tensor argument, else ``get_torch_device()``."""
+    for value in values:
+        if isinstance(value, torch.Tensor):
+            return value.device
+    return get_torch_device()
+
+
 def build_csr_tensor(rows, cols, data, shape, device):
     """Build a canonical sorted float64 CSR tensor on ``device``."""
     mat = sp.coo_matrix((data, (rows, cols)), shape=shape, dtype=np.float64).tocsr()
@@ -191,8 +199,8 @@ def sparse_potential_mu(
         supplied by ``sparse_phase``.
     """
     with torch.inference_mode():
-        evect_t = torch.as_tensor(evect_tf, dtype=torch.complex128)
-        device = evect_t.device
+        device = _resolve_device(evect_tf)
+        evect_t = torch.as_tensor(evect_tf, dtype=torch.complex128, device=device)
 
         idx_t = torch.as_tensor(sparse_phase.indices, dtype=torch.long, device=device)
         nup_vec = idx_t[:, 0]
@@ -310,8 +318,8 @@ def calculate_dirac_delta_crystal(
         raise ValueError("Broadening function not implemented")
 
     with torch.inference_mode():
-        sigma_t = torch.as_tensor(sigma_tf, dtype=torch.float64)
-        device = sigma_t.device
+        device = _resolve_device(sigma_tf, omega)
+        sigma_t = torch.as_tensor(sigma_tf, dtype=torch.float64, device=device)
         omega_t = torch.as_tensor(omega, dtype=torch.float64, device=device)
         active_t = torch.as_tensor(active_mode, dtype=torch.bool, device=device)
         kpp_t = torch.as_tensor(index_kpp_full, dtype=torch.long, device=device)
@@ -392,8 +400,8 @@ def calculate_dirac_delta_amorphous(
 
 
     with torch.inference_mode():
-        sigma_t = torch.as_tensor(sigma_tf, dtype=torch.float64)
-        device = sigma_t.device
+        device = _resolve_device(sigma_tf, omega)
+        sigma_t = torch.as_tensor(sigma_tf, dtype=torch.float64, device=device)
         omega_0 = torch.as_tensor(omega[0], dtype=torch.float64, device=device)
         active_t = torch.as_tensor(active_mode, dtype=torch.bool, device=device)
 
@@ -472,8 +480,8 @@ def calculate_broadening_shengbte(velocity_tf, cell_inv, k_size, index_kpp_vec):
     **185**, 1747-1758 (2014). doi:10.1016/j.cpc.2014.02.015
     """
     with torch.inference_mode():
-        vel_t = torch.as_tensor(velocity_tf, dtype=torch.float64)
-        device = vel_t.device
+        device = _resolve_device(velocity_tf)
+        vel_t = torch.as_tensor(velocity_tf, dtype=torch.float64, device=device)
         kpp_t = torch.as_tensor(index_kpp_vec, dtype=torch.long, device=device)
         delta_k_t = torch.as_tensor(np.asarray(cell_inv) / np.asarray(k_size), dtype=torch.float64, device=device)
         v_proj = torch.matmul(vel_t, delta_k_t.T)
@@ -708,8 +716,8 @@ def combine_sigma_triplet_tdep(sigma_mode, index_k, mu, index_kpp_full):
         torch.Tensor, shape (n_k, n_m, n_m): triplet σ indexed by (q', μ', μ'').
     """
     with torch.inference_mode():
-        sigma_t = torch.as_tensor(sigma_mode, dtype=torch.float64)
-        device = sigma_t.device
+        device = _resolve_device(sigma_mode)
+        sigma_t = torch.as_tensor(sigma_mode, dtype=torch.float64, device=device)
         kpp_t = torch.as_tensor(index_kpp_full, dtype=torch.long, device=device)
         sig1_sq = sigma_t[index_k, mu].square()
         sig2_sq = sigma_t.square().unsqueeze(2)
