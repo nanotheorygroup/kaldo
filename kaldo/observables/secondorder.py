@@ -959,6 +959,6 @@ class SecondOrder(ForceConstant, Storable):
         log_size(shape, float, name="dynmat")
         dynmat = self.value * 1 / np.sqrt(mass[np.newaxis, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis])
         dynmat /= np.sqrt(mass[np.newaxis, np.newaxis, np.newaxis, np.newaxis, :, np.newaxis])
-        return torch.as_tensor(dynmat * evtotenjovermol, dtype=torch.float64)
+        return torch.as_tensor(dynmat * evtotenjovermol, dtype=torch.float64, device="cpu")
 
 
