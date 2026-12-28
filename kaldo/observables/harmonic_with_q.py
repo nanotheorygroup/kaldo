@@ -987,9 +987,9 @@ class HarmonicWithQ(Observable, Storable):
     def calculate_participation_ratio(self):
         n_atoms = self.n_modes // 3
         with torch.inference_mode():
-            eigenvectors = torch.as_tensor(self._eigensystem[1:, :]).T.reshape(
-                self.n_modes, n_atoms, 3
-            )
+            eigenvectors = torch.as_tensor(
+                self._eigensystem[1:, :], device="cpu"
+            ).T.reshape(self.n_modes, n_atoms, 3)
             atom_weight = (eigenvectors.abs() ** 2).sum(dim=2)
             participation_ratio = (atom_weight.square().sum(dim=1) * n_atoms).reciprocal()
         return participation_ratio.cpu().numpy()

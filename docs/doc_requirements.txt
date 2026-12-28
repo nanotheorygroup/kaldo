@@ -11,7 +11,7 @@ scipy
 ase
 sparse
 seekpath
-tensorflow
+torch
 opt_einsum
 scikit-learn
 h5py

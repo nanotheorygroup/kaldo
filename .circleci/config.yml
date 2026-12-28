@@ -37,6 +37,9 @@ jobs:
     steps:
       - checkout
       - run:
+          name: Ensure PyTorch is installed
+          command: python -c "import torch" || pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch
+      - run:
           name: Build docs
           command: cd docs/ && make html
       - run:
