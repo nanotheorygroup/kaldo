@@ -9,6 +9,7 @@ import torch
 
 import kaldo.controllers.amorphous_processes as processes
 import kaldo.controllers.amorphous_projection as projection
+import kaldo.controllers.anharmonic as anharmonic
 from kaldo.controllers.amorphous_projection import stream_amorphous_ps_and_gamma
 from kaldo.controllers.anharmonic import GAMMA_TO_THZ, HBAR
 from kaldo.controllers.dirac_kernel import gaussian_delta, lorentz_delta, triangular_delta
@@ -231,5 +232,52 @@ def test_balanced_linewidths_at_very_low_temperature_are_refused(has_stored_trip
 def test_card_and_processor_agree(glass, monkeypatch):
     population = _populations(glass.omega, "quantum")
     on_card = _project(glass, population)
-    monkeypatch.setattr("kaldo.controllers.amorphous_projection.get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(projection, "glass_devices", lambda n_modes: [torch.device("cpu")])
     np.testing.assert_allclose(on_card, _project(glass, population), rtol=1e-12)
+
+
+# Devices that share the work. A card named twice shows whether two shares disturb each other.
+SHARED = pytest.mark.parametrize("names", [
+    ["cpu"] * 2, ["cpu"] * 3, ["cpu"] * 40,
+    pytest.param(["cuda:0"] * 2, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA card")),
+    pytest.param(["cuda:0", "cuda:1"],
+                 marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA cards")),
+], ids=lambda names: f"{len(names)}-{names[-1]}")
+
+
+@SHARED
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("is_symmetric", [True, False])
+def test_several_devices_give_the_result_of_one(glass, monkeypatch, names, precision, is_symmetric):
+    if not is_symmetric:
+        glass.ifc3[1, 2, 3] += 0.5
+    devices = [torch.device(name) for name in names]
+    monkeypatch.setattr(processes, "_GROUP", 3)  # more groups than most of the lists have devices
+    monkeypatch.setattr(processes, "_BLOCKS_PER_TURN", 1)
+    monkeypatch.setattr(processes, "_ATOMS_PER_BLOCK", 2)
+    population = _populations(glass.omega, "quantum")
+
+    def project(devices):
+        monkeypatch.setattr(projection, "glass_devices", lambda n_modes: devices)
+        third = SimpleNamespace(gamma_contracted_value=lambda: sparse.COO.from_numpy(glass.ifc3))
+        return projection.glass_ps_and_gamma(third, glass.eigenvectors, glass.omega, np.ones(N_MODES, dtype=bool),
+                                             [population, 2 * population], [1, 1], glass.sigma, "gauss", precision)
+
+    np.testing.assert_allclose(project(devices), project(devices[:1]), rtol=1e-12 if precision == "fp64" else 1e-5)
+
+
+@pytest.mark.parametrize("n_modes, models, free, expected", [
+    (4095, "AAAA", (40, 40, 40, 40), [1]),  # too small to share, and the usual card stays the usual one
+    (4096, "AAAA", (40, 40, 40, 40), [1, 0]),
+    (9000, "AAAA", (40, 40, 40, 40), [1, 0, 2, 3]),
+    (9000, "AAAA", (40, 40, 10, 33), [1, 0, 3]),  # one card is busy
+    (9000, "AAAA", (40, 5, 40, 40), [0, 2, 3]),  # the usual card is busy
+    (9000, "ABAB", (40, 40, 80, 40), [1, 3]),  # two models
+])
+def test_which_cards_share_a_glass(monkeypatch, n_modes, models, free, expected):
+    monkeypatch.setattr(anharmonic, "free_memory_bytes", lambda device: 1e9 * free[device.index])
+    for name, answer in dict(is_available=lambda: True, device_count=lambda: 4, current_device=lambda: 1,
+                             get_device_name=lambda card: models[card]).items():
+        monkeypatch.setattr(torch.cuda, name, answer)
+    devices = anharmonic.glass_devices(n_modes)
+    assert [1 if device.index is None else device.index for device in devices] == expected

@@ -9,6 +9,7 @@ import kaldo.observables.harmonic_with_q_temp as hwqwt
 from kaldo.conductivity import _calculate_antiresonant_diffusivity, calculate_diffusivity
 from kaldo.controllers.anharmonic import free_host_memory_bytes
 from kaldo.controllers.dirac_kernel import gaussian_delta, lorentz_delta, triangular_delta
+from kaldo.tests.test_amorphous_processes import SHARED
 
 N_MODES = 40
 TEMPERATURE = 300.0
@@ -97,19 +98,31 @@ def test_without_force_constants_nothing_conducts():
         np.testing.assert_array_equal(result, 0)
 
 
+@SHARED
 @pytest.mark.parametrize("asymmetry", [0, 1e-9])
-def test_stored_flux_gives_the_same_sums(asymmetry, monkeypatch):
+def test_several_devices_give_the_result_of_one(names, asymmetry, monkeypatch):
+    monkeypatch.setattr(amorphous_qhgk, "_MOST_ROWS_SHARED", 5)
+    glass, devices = _Glass(is_classic=False, asymmetry=asymmetry), [torch.device(name) for name in names]
+    alone = _sum_over_pairs(glass, "lorentz", devices[0])
+    for result, reference in zip(_sum_over_pairs(glass, "lorentz", devices[0], devices=devices), alone):
+        np.testing.assert_allclose(result, reference, rtol=1e-12, atol=1e-13 * np.abs(reference).max())
+
+
+@SHARED
+@pytest.mark.parametrize("asymmetry", [0, 1e-9])
+def test_stored_flux_gives_the_same_sums(names, asymmetry, monkeypatch):
     calls, rows = [], amorphous_qhgk.FluxOperators.rows
     monkeypatch.setattr(amorphous_qhgk.FluxOperators, "rows", lambda *args: calls.append(args[1:]) or rows(*args))
-    monkeypatch.setattr(amorphous_qhgk, "_CPU_ROWS", 7)
-    store = amorphous_qhgk.FluxStore()
+    monkeypatch.setattr(amorphous_qhgk, "_MOST_ROWS_SHARED", 7)
+    devices, store = [torch.device(name) for name in names], amorphous_qhgk.FluxStore()
+    options = dict(device=devices[0], devices=devices)
     first, second = _Glass(is_classic=False, asymmetry=asymmetry), _Glass(is_classic=True, asymmetry=asymmetry)
-    expected = [_sum_over_pairs(glass, "lorentz") for glass in (first, second)]
+    expected = [_sum_over_pairs(glass, "lorentz", **options) for glass in (first, second)]
     calls.clear()
-    np.testing.assert_array_equal(_sum_over_pairs(first, "lorentz", store=store), expected[0])
+    np.testing.assert_array_equal(_sum_over_pairs(first, "lorentz", store=store, **options), expected[0])
     assert len(calls) == len(store.blocks) == -(-N_MODES // 7)
-    monkeypatch.setattr(amorphous_qhgk, "_CPU_ROWS", 9)  # as if more memory were free now
-    np.testing.assert_allclose(_sum_over_pairs(second, "lorentz", store=store), expected[1], rtol=1e-12,
+    monkeypatch.setattr(amorphous_qhgk, "_MOST_ROWS_SHARED", 9)  # as if more memory were free now
+    np.testing.assert_allclose(_sum_over_pairs(second, "lorentz", store=store, **options), expected[1], rtol=1e-12,
                                atol=1e-13 * np.abs(expected[1]).max())
     assert len(calls) == len(store.blocks)
 

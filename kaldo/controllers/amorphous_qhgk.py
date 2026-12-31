@@ -27,6 +27,7 @@ from kaldo.observables.harmonic_with_q_temp import EQUAL_FREQUENCY_TOLERANCE
 
 _ARRAYS_PER_ROW = 20  # arrays over the columns that exist at the same time for each row, rounded up
 _MOST_ROWS = 1024
+_MOST_ROWS_SHARED = 256  # on several cards; later rows have fewer pairs, and small blocks share them evenly
 _CPU_ROWS = 64
 _USABLE_SHARE = 0.7
 _KELVIN_TO_JOULE = units.kB / units.J
@@ -70,6 +71,13 @@ class FluxOperators(NamedTuple):
         sums = values + torch.where((keys[found] == exchanged)[:, None], values[found], 0.0)
         return cls(transposed, eigenvectors, bool(sums.abs().max() <= _SYMMETRY_TOLERANCE * values.abs().max()))
 
+    def to(self, device):
+        """Return the same on ``device``; what is there already is not copied."""
+        derivatives = [
+            csr_tensor(x.crow_indices().to(device), x.col_indices().to(device), x.values().to(device), x.shape)
+            for x in self.transposed_derivatives]
+        return FluxOperators(derivatives, self.eigenvectors.to(device), self.is_antisymmetric)
+
     def rows(self, part, first_column):
         """Return ``S[n, m]`` along x, y and z for ``n`` in the slice ``part`` and ``m >= first_column``."""
         left, right = self.eigenvectors[:, part], self.eigenvectors[:, first_column:]
@@ -100,7 +108,8 @@ class FluxStore:
         return self.is_half == is_half and self.rows_per_block <= rows_per_block
 
 
-def sum_over_pairs(flux, modes, temperature, curve, threshold=None, with_antiresonant=False, store=None):
+def sum_over_pairs(flux, modes, temperature, curve, threshold=None, with_antiresonant=False, devices=None,
+                   store=None):
     """Return the conductivity times the volume, and the diffusivity, of each vibration.
 
     Parameters
@@ -115,6 +124,8 @@ def sum_over_pairs(flux, modes, temperature, curve, threshold=None, with_antires
         Leave out pairs whose frequencies differ by more than ``threshold`` bandwidths of ``m``.
     with_antiresonant : bool
         Add the terms with ``omega_n + omega_m``.
+    devices : list of torch.device, optional
+        They share the blocks of rows. The default is the device of ``flux``.
     store : FluxStore, optional
         Keeps the rows of ``flux`` for the next sum, see there.
 
@@ -122,16 +133,24 @@ def sum_over_pairs(flux, modes, temperature, curve, threshold=None, with_antires
     -------
     conductivity, diffusivity : two (n_modes, 3, 3) float64 arrays
     """
-    n_modes, device = len(modes.frequency), flux.eigenvectors.device
+    n_modes = len(modes.frequency)
+    devices = devices or [flux.eigenvectors.device]
     is_half_enough = flux.is_antisymmetric and threshold is None  # the threshold is not the same for (m, n)
-    columns = PairModes(*(torch.as_tensor(np.asarray(values), device=device) for values in modes))
-    sums = torch.zeros((2, n_modes, 3, 3), dtype=torch.float64, device=device)
-    step = _rows_at_a_time(n_modes, device)
+    shares = []
+    for device in devices:
+        columns = PairModes(*(torch.as_tensor(np.asarray(values), device=device) for values in modes))
+        sums = torch.zeros((2, n_modes, 3, 3), dtype=torch.float64, device=device)
+        shares.append((flux.to(device), columns, sums))
+    step = min(_rows_at_a_time(n_modes, device, devices.count(device)) for device in devices)
+    if len(devices) > 1:
+        step = min(step, _MOST_ROWS_SHARED)
     if store and not store.suits(n_modes, step, is_half_enough):
         store = None
     if store:
         step = store.rows_per_block
-    for start in range(0, n_modes, step):
+    calculated = {}
+    for number, start in enumerate(range(0, n_modes, step)):
+        flux, columns, sums = shares[number % len(shares)]
         part = slice(start, min(start + step, n_modes))
         first_column = start if is_half_enough else 0
         rows, others = PairModes(*(x[part, None] for x in columns)), PairModes(*(x[first_column:] for x in columns))
@@ -139,11 +158,9 @@ def sum_over_pairs(flux, modes, temperature, curve, threshold=None, with_antires
         if with_antiresonant:
             weights += _antiresonant_weights(rows, others, temperature, curve)
         if store and start in store.blocks:
-            operators = [rows_along.to(device) for rows_along in store.blocks[start]]
+            operators = [rows_along.to(sums.device) for rows_along in store.blocks[start]]
         else:
-            operators = flux.rows(part, first_column)
-            if store:
-                store.blocks[start] = [rows_along.cpu() for rows_along in operators]
+            operators = calculated[start] = flux.rows(part, first_column)
         for a in range(3):
             for b in range(a, 3):
                 terms = weights * (operators[a] * operators[b])
@@ -151,15 +168,19 @@ def sum_over_pairs(flux, modes, temperature, curve, threshold=None, with_antires
                 if is_half_enough:  # the same terms for the later rows
                     sums[:, part.stop:, a, b] += terms[:, :, part.stop - start:].sum(dim=1)
                 sums[:, :, b, a] = sums[:, :, a, b]
-    conductivity, diffusivity = sums.cpu().numpy()
+        if number % len(shares) == len(shares) - 1 or part.stop == n_modes:  # every card has work; now wait for them
+            if store:
+                store.blocks.update({first: [x.cpu() for x in block] for first, block in calculated.items()})
+            calculated = {}
+    conductivity, diffusivity = sum(sums.cpu().numpy() for _, _, sums in shares)
     return conductivity, diffusivity
 
 
-def _rows_at_a_time(n_modes, device):
+def _rows_at_a_time(n_modes, device, n_shares=1):
     if device.type != "cuda":
         return _CPU_ROWS
     row_bytes = _ARRAYS_PER_ROW * 8 * n_modes
-    return int(np.clip(_USABLE_SHARE * free_memory_bytes(device) // row_bytes, 1, _MOST_ROWS))
+    return int(np.clip(_USABLE_SHARE * free_memory_bytes(device) / n_shares // row_bytes, 1, _MOST_ROWS))
 
 
 def _resonant_weights(n, m, temperature, curve, threshold):

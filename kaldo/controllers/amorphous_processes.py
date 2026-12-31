@@ -46,8 +46,13 @@ Three sizes divide the work: ``_GROUP`` vibrations ``a`` share the first two pro
 energy windows; and each window belongs to ``_ROWS`` neighbouring vibrations ``b``.
 
 The last two steps may run in single precision. The rest is FP64, so small contributions still add up correctly.
+
+The groups are independent, so several cards can share them. Each card holds all vibrations and force constants and has
+its own sums, which are added at the end. A card works through its calls by itself. One thread hands them out, a few
+hundred to each card in turn, and nothing in between may wait for a card.
 """
 
+from itertools import zip_longest
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -67,6 +72,8 @@ _ATOMS_PER_BLOCK = 16
 _GROUP = 64  # vibrations a that share the products with the force constants
 _BATCH = 8  # vibrations a that share the energy windows
 _ROWS = 64  # vibrations b that share one energy window
+_BLOCKS_PER_TURN = 32  # blocks of atoms multiplied before the next card gets work
+_WINDOWS_PER_TURN = 32  # one product each for every a of a batch; an L40S took 256 products without waiting, not 448
 _MAX_PROCESSES = 2**23  # processes summed at a time, 8 bytes each in several temporary arrays
 _FEWEST_COLUMNS = 256  # vibrations c held at a time; fewer make the products slow
 _USABLE_SHARE = 0.7  # of the free memory; the rest is for smaller arrays and the workspace of the libraries
@@ -130,6 +137,14 @@ class PackedIfc3(NamedTuple):
     matrix: torch.Tensor
     blocks: list
     asymmetry: float
+
+    def to(self, device):
+        """Return the same on ``device``; what is there already is not copied."""
+        matrix = csr_tensor(self.matrix.crow_indices().to(device), self.matrix.col_indices().to(device),
+                            self.matrix.values().to(device), self.matrix.shape)
+        blocks = [AtomBlock(*(x.to(device) if isinstance(x, torch.Tensor) else x for x in block))
+                  for block in self.blocks]
+        return self._replace(matrix=matrix, blocks=blocks)
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +250,7 @@ def _atom_blocks(pairs, n_modes):
 # ---------------------------------------------------------------------------
 # Projection
 # ---------------------------------------------------------------------------
-def project_processes(triplets, vibrations, populations, broadening, dtype, device, with_four_passes=True):
+def project_processes(triplets, vibrations, populations, broadening, dtype, devices, with_four_passes=True):
     """Return the phase space and the linewidths of every vibration for several sets of populations.
 
     Parameters
@@ -250,7 +265,8 @@ def project_processes(triplets, vibrations, populations, broadening, dtype, devi
     dtype : torch.dtype
         Number format of the products with ``e[j, b]`` and ``e[k, c]``. Everything else is FP64, above all the squares
         and the sums.
-    device : torch.device
+    devices : list of torch.device
+        They share the work. A device may be named more than once.
     with_four_passes : bool
         False gives up on IFC3 that need four passes.
 
@@ -261,67 +277,118 @@ def project_processes(triplets, vibrations, populations, broadening, dtype, devi
     """
     *indices, data = triplets
     n_modes = len(vibrations.eigenvectors)
-    ifc3 = pack_ifc3(*indices, data, n_modes, device)
+    ifc3 = pack_ifc3(*indices, data, n_modes, devices[0])
     if ifc3.asymmetry <= SYMMETRY_TOLERANCES[dtype]:
         if ifc3.asymmetry > SYMMETRY_TOLERANCES[torch.float64]:
             logging.info(f"The third-order force constants change by {ifc3.asymmetry:.1e} (relative) when their "
                          "atoms are exchanged. As an approximation, 'fp32' neglects that; 'fp64' does not.")
-        return _project_pass(ifc3, _ONE_PASS, vibrations, populations, broadening, dtype)
+        return _project_pass(ifc3, _ONE_PASS, vibrations, populations, broadening, dtype, devices)
     logging.info(f"The third-order force constants change by {ifc3.asymmetry:.1e} (relative) when their atoms are "
                  f"exchanged, so {'four passes are' if with_four_passes else 'the streaming loop is'} used. "
                  "Symmetric ones can be several times faster.")
     if not with_four_passes:
         return None
-    total = _project_pass(ifc3, _FOUR_PASSES[0], vibrations, populations, broadening, dtype)
+    total = _project_pass(ifc3, _FOUR_PASSES[0], vibrations, populations, broadening, dtype, devices)
     for next_pass in _FOUR_PASSES[1:]:
         ifc3 = None  # frees the memory before the next copy
-        ifc3 = pack_ifc3(*(indices[index] for index in next_pass.indices), data, n_modes, device)
-        total += _project_pass(ifc3, next_pass, vibrations, populations, broadening, dtype)
+        ifc3 = pack_ifc3(*(indices[index] for index in next_pass.indices), data, n_modes, devices[0])
+        total += _project_pass(ifc3, next_pass, vibrations, populations, broadening, dtype, devices)
     return total
 
 
-def _project_pass(ifc3, this_pass, vibrations, populations, broadening, dtype):
+def _project_pass(ifc3, this_pass, vibrations, populations, broadening, dtype, devices):
     """Return the part of :func:`project_processes` that the :class:`Pass` ``this_pass`` gives."""
-    device = ifc3.matrix.device
     omega = vibrations.omega
     reach = broadening.threshold * (1 + 1e-6) + 1e-12  # the windows are a little too large, never too small
     n_central = np.searchsorted(omega, (omega[-1] + reach) / 2, side="right")  # a <= b, so 2 omega_a <= omega_c
     with torch.inference_mode():
         on_host = torch.from_numpy(vibrations.eigenvectors[ifc3.coordinates])
-        eigenvectors = on_host.to(device=device, dtype=dtype)
-        reducer = _ProcessSum(omega, populations, broadening, this_pass, device)
-        group, n_columns = _choose_sizes(ifc3, len(omega), dtype, device)
-        logging.info(f"Glass projection ({device.type}): {n_central} of {len(omega)} vibrations calculate, "
+        eigenvectors = on_host.to(device=devices[0], dtype=dtype)
+        shares = [_Share(ifc3.to(device), eigenvectors.to(device),
+                         _ProcessSum(omega, populations, broadening, this_pass, device)) for device in devices]
+        sizes = [_choose_sizes(share.ifc3, len(omega), dtype, device, devices.count(device))
+                 for share, device in zip(shares, devices)]
+        group, n_columns = (min(size) for size in zip(*sizes))
+        logging.info(f"Glass projection ({devices[0].type}): {n_central} of {len(omega)} vibrations calculate, "
                      f"{group} at a time, {n_columns} columns")
-        scratch = torch.empty(len(eigenvectors) * group * n_columns, dtype=dtype, device=device)
-        for start in range(0, n_central, group):
-            central = slice(start, min(start + group, n_central))
-            values = _contract_first(ifc3.matrix, on_host[:, central].to(device))
-            first_column = np.searchsorted(omega, 2 * omega[start] - reach)
-            for left in range(first_column, len(omega), n_columns):
-                columns = slice(left, min(left + n_columns, len(omega)))
-                contracted = _contract_blocks(ifc3.blocks, values, eigenvectors[:, columns], scratch)
-                for a in _slices(central, _BATCH):
-                    windows = _energy_windows(omega, a, columns, reach)
-                    for part in _split_windows(windows, a):
-                        local = slice(a.start - start, a.stop - start)
-                        couplings = _couplings(eigenvectors, contracted[:, local], part, left)
-                        reducer.add(couplings, a, part)
-        return reducer.result()
+        groups = _slices(slice(0, n_central), group)
+        turns = [_project_groups(share, groups[number::len(shares)], on_host, omega, reach, n_columns)
+                 for number, share in enumerate(shares)]
+        for _ in zip_longest(*turns):
+            pass
+        return sum(share.reducer.result() for share in shares)
 
 
-def _choose_sizes(ifc3, n_active, dtype, device):
-    """Return how many vibrations ``a`` and ``c`` are held at a time, from the memory left beside the inputs."""
+class _Share(NamedTuple):
+    """What one card holds: everything it needs, and its own sums."""
+    ifc3: PackedIfc3
+    eigenvectors: torch.Tensor
+    reducer: "_ProcessSum"
+
+
+def _project_groups(share, groups, on_host, omega, reach, n_columns):
+    """Add the processes of the ``groups`` of vibrations ``a`` to the sums of ``share``.
+
+    This is a generator without values. It stops whenever another card can get work.
+    """
+    ifc3, eigenvectors, reducer = share
+    if not groups:
+        return
+    largest_group = groups[0].stop - groups[0].start
+    scratch = eigenvectors.new_empty(len(eigenvectors) * largest_group * n_columns)
+    for central in groups:
+        values = _contract_first(ifc3.matrix, _send(on_host[:, central], eigenvectors.device))
+        dense_blocks = []
+        for blocks in _parts(ifc3.blocks, _BLOCKS_PER_TURN):
+            dense_blocks += [_dense_block(block, values, eigenvectors.dtype) for block in blocks]
+            yield
+        first_column = np.searchsorted(omega, 2 * omega[central.start] - reach)
+        for columns in _slices(slice(first_column, len(omega)), n_columns):
+            right = eigenvectors[:, columns]
+            contracted = scratch[:len(right) * values.shape[1] * right.shape[1]].view(len(right), values.shape[1], -1)
+            for blocks in _parts(list(zip(ifc3.blocks, dense_blocks)), _BLOCKS_PER_TURN):
+                _contract_blocks(blocks, right, contracted)
+                yield
+            for a in _slices(central, _BATCH):
+                for part in _split_windows(_energy_windows(omega, a, columns, reach), a):
+                    local = slice(a.start - central.start, a.stop - central.start)
+                    couplings = _no_couplings(eigenvectors, a.stop - a.start, part)
+                    for blocks in _parts(range(len(part.b_start)), _WINDOWS_PER_TURN):
+                        _write_couplings(couplings, blocks, eigenvectors, contracted[:, local], part, columns.start)
+                        yield
+                    reducer.add(couplings, a, part)
+                    yield
+
+
+def _send(array, device):
+    """Return the tensor ``array`` of the host on ``device``, without waiting for the work given to the card before."""
+    if device.type != "cuda":
+        return array.to(device)
+    pinned = array.contiguous().pin_memory()  # always a new copy, which PyTorch keeps until the card has read it
+    return pinned.to(device, non_blocking=True)
+
+
+def _choose_sizes(ifc3, n_active, dtype, device, n_shares=1):
+    """Return how many vibrations ``a`` and ``c`` are held at a time, from the memory left beside the inputs.
+
+    ``n_shares`` parts of the work use the memory of ``device`` at the same time.
+    """
     n_pairs, n_modes = ifc3.matrix.shape
-    free = free_memory_bytes(device) if device.type == "cuda" else _CPU_SCRATCH_BYTES
+    free = (free_memory_bytes(device) if device.type == "cuda" else _CPU_SCRATCH_BYTES) / n_shares
+    dense_entries = sum((block.rows.stop - block.rows.start) * len(block.columns) for block in ifc3.blocks)
     for group in (_GROUP, _GROUP // 2, _GROUP // 4, _BATCH):
         for_values = 2 * 8 * n_pairs * group
-        largest_block = dtype.itemsize * 3 * _ATOMS_PER_BLOCK * group * n_modes
-        for_columns = _USABLE_SHARE * free - for_values - largest_block
+        for_blocks = dtype.itemsize * dense_entries * group
+        for_columns = _USABLE_SHARE * free - for_values - for_blocks
         n_columns = min(n_active, int(for_columns // (dtype.itemsize * n_modes * (group + 1))))
         if n_columns >= min(n_active, _FEWEST_COLUMNS):
             return group, n_columns
     raise MemoryError(f"Projecting {n_active} vibrations does not fit into the {free / 1e9:.1f} GB left on {device}")
+
+
+def _parts(items, size):
+    """Cut a list or range into parts of at most ``size`` items."""
+    return [items[start:start + size] for start in range(0, len(items), size)]
 
 
 def _slices(whole, size):
@@ -336,16 +403,18 @@ def _contract_first(matrix, left):
     return torch.sparse.mm(matrix, left)
 
 
-def _contract_blocks(blocks, values, right, scratch):
-    """Return ``contracted[j, a, c] = sum_k values[jk, a] right[k, c]``, stored in ``scratch``."""
-    n_a, n_columns = values.shape[1], right.shape[1]
-    contracted = scratch[:len(right) * n_a * n_columns].view(len(right), n_a, n_columns)
-    for block in blocks:
-        n_rows = block.rows.stop - block.rows.start
-        dense = torch.zeros((n_rows, n_a, len(block.columns)), dtype=right.dtype, device=right.device)
-        dense[block.pair_row, :, block.pair_column] = values[block.pairs].to(right.dtype)
+def _dense_block(block, values, dtype):
+    """Return ``values[jk, a]`` of the :class:`AtomBlock` ``block`` as an array ``[j, a, k]`` with all its zeros."""
+    n_rows = block.rows.stop - block.rows.start
+    dense = torch.zeros((n_rows, values.shape[1], len(block.columns)), dtype=dtype, device=values.device)
+    dense[block.pair_row, :, block.pair_column] = values[block.pairs].to(dtype)
+    return dense
+
+
+def _contract_blocks(blocks, right, contracted):
+    """Write ``contracted[j, a, c] = sum_k values[jk, a] right[k, c]`` for ``blocks``, pairs of block and values."""
+    for block, dense in blocks:
         torch.mm(dense.flatten(0, 1), right.index_select(0, block.columns), out=contracted[block.rows].flatten(0, 1))
-    return contracted
 
 
 class Windows(NamedTuple):
@@ -380,20 +449,24 @@ def _split_windows(windows, a):
         yield Windows(*(bounds[start:start + n_blocks] for bounds in windows))
 
 
-def _couplings(eigenvectors, contracted, windows, left):
-    """Return ``V[a, block, b, c] = sum_j e[j, b] contracted[j, a, c]``; places outside a window stay zero.
+def _no_couplings(eigenvectors, n_a, windows):
+    """Return zeros for ``V[a, block, b, c]`` of all ``windows``; places outside a window stay zero."""
+    widest = int((windows.c_stop - windows.c_start).max())
+    return eigenvectors.new_zeros((n_a, len(windows.b_start), _ROWS, widest))
+
+
+def _write_couplings(couplings, blocks, eigenvectors, contracted, windows, left):
+    """Write ``V[a, block, b, c] = sum_j e[j, b] contracted[j, a, c]`` for the ``blocks`` of ``windows``.
 
     ``left`` is the vibration of the first column of ``contracted``.
     """
-    n_a, widest = contracted.shape[1], int((windows.c_stop - windows.c_start).max())
-    couplings = torch.zeros((n_a, len(windows.b_start), _ROWS, widest), dtype=eigenvectors.dtype,
-                            device=eigenvectors.device)
-    for block, (b_start, b_stop, c_start, c_stop) in enumerate(zip(*(bounds.tolist() for bounds in windows))):
+    for block in blocks:
+        b_start, b_stop, c_start, c_stop = (int(bounds[block]) for bounds in windows)
         rows = eigenvectors[:, b_start:b_stop].T
-        for a in range(n_a):
-            torch.mm(rows, contracted[:, a, c_start - left:c_stop - left],
-                     out=couplings[a, block, :b_stop - b_start, :c_stop - c_start])
-    return couplings
+        of_each_a = contracted[:, :, c_start - left:c_stop - left].unbind(1)
+        results = couplings[:, block, :b_stop - b_start, :c_stop - c_start].unbind(0)
+        for columns, result in zip(of_each_a, results):
+            torch.mm(rows, columns, out=result)
 
 
 class _ProcessSum:
@@ -402,6 +475,8 @@ class _ProcessSum:
     def __init__(self, omega, populations, broadening, this_pass, device):
         self.n_active, n_sets = populations.shape
         self.broadening, self.this_pass = broadening, this_pass
+        # Once on the card; the broadening functions would send a number each time.
+        self.width = torch.tensor(broadening.width, dtype=torch.float64, device=device)
         # One more place for "no vibration": infinitely fast, so that no process with it conserves energy.
         self.omega = torch.from_numpy(np.append(omega, np.inf)).to(device)
         self.populations = torch.from_numpy(np.vstack([populations, np.zeros(n_sets)])).to(device)
@@ -409,14 +484,14 @@ class _ProcessSum:
         self.gamma = torch.zeros_like(self.populations)
 
     def add(self, couplings, a, windows):
-        """Add the processes with ``couplings[a, block, b, c]``, see :func:`_couplings`.
+        """Add the processes with ``couplings[a, block, b, c]``, see :func:`_write_couplings`.
 
         In the sums below, ``w`` counts the blocks, each with its own energy window, and ``s`` the sets of populations.
         """
         n_a, _, n_b, n_c = couplings.shape
         a = torch.arange(a.start, a.stop, device=couplings.device)
-        b = self._places(windows.b_start, windows.b_stop, n_b)
-        c = self._places(windows.c_start, windows.c_stop, n_c)
+        b_start, b_stop, c_start, c_stop = _send(torch.from_numpy(np.stack(windows)), couplings.device)
+        b, c = self._places(b_start, b_stop, n_b), self._places(c_start, c_stop, n_c)
         omega_a = self.omega[a].view(n_a, 1, 1, 1)
         omega_b, omega_c = self.omega[b][None, :, :, None], self.omega[c][None, :, None, :]
         # a < b counts once, a = b half, a > b is the same process again
@@ -434,12 +509,12 @@ class _ProcessSum:
         """Return the broadening function, zero from its threshold on and for "no vibration"."""
         mismatch = mismatch.abs()
         inside = mismatch < self.broadening.threshold
-        return torch.where(inside, self.broadening.function(mismatch, self.broadening.width), 0.0)
+        return torch.where(inside, self.broadening.function(mismatch, self.width), 0.0)
 
     def _places(self, start, stop, length):
         """Return the ``(block, length)`` vibrations from ``start`` on, and "no vibration" from ``stop`` on."""
-        places = start[:, None] + np.arange(length)
-        return torch.from_numpy(np.where(places < stop[:, None], places, self.n_active)).to(self.omega.device)
+        places = start[:, None] + torch.arange(length, device=start.device)
+        return torch.where(places < stop[:, None], places, self.n_active)
 
     def _add_mergers(self, rate, a, b, c, total):
         """Give ``rate[a, block, b, c]`` to ``a`` with ``n_b - n_c`` and to ``b`` with ``n_a - n_c``."""

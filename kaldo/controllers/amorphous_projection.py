@@ -42,6 +42,7 @@ from kaldo.controllers.anharmonic import (
     build_csr_tensor,
     free_memory_bytes,
     get_torch_device,
+    glass_devices,
     population_delta,
 )
 from kaldo.controllers.dirac_kernel import (
@@ -328,7 +329,7 @@ def glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, populations, h
             population_sets[active],
             Broadening(function, width, threshold * width),
             LINEWIDTH_PRECISIONS[precision],
-            get_torch_device(),
+            glass_devices(omega.size),
             with_four_passes=len(populations) > 1 or precision != "fp64",
         )
         if processes is None:
