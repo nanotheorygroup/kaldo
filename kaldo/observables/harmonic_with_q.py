@@ -455,7 +455,6 @@ class HarmonicWithQ(Observable, Storable):
         is_nac=None,
         nac_bvk_supercell_matrix=None,
         nac_q_direction=(1, 0, 0),
-        frequency=None,
         *kargs,
         **kwargs,
     ):
@@ -480,9 +479,6 @@ class HarmonicWithQ(Observable, Storable):
         ``nac_q_direction`` is a reduced reciprocal direction used only for
         the directional Gamma limit. ``nac_bvk_supercell_matrix`` identifies
         the force-constant BvK grid; it is not a request to remesh IFCs.
-
-        ``frequency`` takes the ``(n_modes,)`` frequencies in THz if they are
-        known already, so that they are not calculated again.
         """
         super().__init__(folder=folder, *kargs, **kwargs)
         # Input arguments
@@ -524,7 +520,7 @@ class HarmonicWithQ(Observable, Storable):
             self.ifc_interpolation_resolved = resolve_ifc_interpolation(
                 self.second, self.ifc_interpolation
             )
-        self._given_frequency = frequency
+        self._given_frequency = None
         self._ifc_interpolation_plan = None
         self._ifc_interpolation_plan_key = None
         self._ifc_matrices = None
@@ -918,7 +914,10 @@ class HarmonicWithQ(Observable, Storable):
         retains their sign instead of discarding that stability information.
         """
         if self._given_frequency is not None:
-            return np.asarray(self._given_frequency)
+            freq = np.asarray(self._given_frequency, dtype=np.float64).reshape(-1)
+            if freq.shape != (self.n_modes,):
+                raise ValueError(f"cached frequency shape {freq.shape} != ({self.n_modes},)")
+            return freq
         return signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
 
     def _get_ifc_interpolation_plan(self):
