@@ -52,6 +52,11 @@ def _torch_device(n_modes):
     return torch.device("cpu")
 
 
+def signed_frequency(eigenvalues):
+    """Return the frequencies in THz of dynamical-matrix eigenvalues; those of negative ones are negative."""
+    return (np.abs(eigenvalues) ** 0.5 * np.sign(eigenvalues) / (np.pi * 2.0)).real
+
+
 def degenerate_groups(frequencies, tolerance=DEGENERACY_TOLERANCE):
     """Partition sorted mode frequencies into degenerate index slices.
 
@@ -431,6 +436,7 @@ class HarmonicWithQ(Observable, Storable):
         is_nac=None,
         nac_bvk_supercell_matrix=None,
         nac_q_direction=(1, 0, 0),
+        frequency=None,
         *kargs,
         **kwargs,
     ):
@@ -455,6 +461,9 @@ class HarmonicWithQ(Observable, Storable):
         ``nac_q_direction`` is a reduced reciprocal direction used only for
         the directional Gamma limit. ``nac_bvk_supercell_matrix`` identifies
         the force-constant BvK grid; it is not a request to remesh IFCs.
+
+        ``frequency`` takes the ``(n_modes,)`` frequencies in THz if they are
+        known already, so that they are not calculated again.
         """
         super().__init__(folder=folder, *kargs, **kwargs)
         # Input arguments
@@ -496,6 +505,7 @@ class HarmonicWithQ(Observable, Storable):
             self.ifc_interpolation_resolved = resolve_ifc_interpolation(
                 self.second, self.ifc_interpolation
             )
+        self._given_frequency = frequency
         self._ifc_interpolation_plan = None
         self._ifc_interpolation_plan_key = None
         self._ifc_matrices = None
@@ -888,9 +898,9 @@ class HarmonicWithQ(Observable, Storable):
         Negative dynamical-matrix eigenvalues represent imaginary modes.  kALDo
         retains their sign instead of discarding that stability information.
         """
-        eigenvals = self.calculate_eigensystem(only_eigenvals=True)
-        frequency = np.abs(eigenvals) ** 0.5 * np.sign(eigenvals) / (np.pi * 2.0)
-        return frequency.real
+        if self._given_frequency is not None:
+            return np.asarray(self._given_frequency)
+        return signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
 
     def _get_ifc_interpolation_plan(self):
         """Build or synchronize the q-independent ordinary-IFC Fourier plan.

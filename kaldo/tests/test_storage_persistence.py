@@ -684,3 +684,21 @@ def test_second_order_nac_short_range_respects_memory_storage(tmp_path, monkeypa
     np.testing.assert_array_equal(first, expected)
     np.testing.assert_array_equal(again, expected)
     assert not (tmp_path / "nac_mem").exists()
+
+
+@pytest.mark.parametrize("storage", ["numpy", "formatted"])
+def test_temperatures_within_one_kelvin_have_their_own_folders(storage, tmp_path):
+    """Results stored at 300.2 K are not read at 300.7 K; whole kelvins keep the folder name they always had."""
+    fc = ForceConstants.from_folder(
+        folder="kaldo/tests/si-crystal", supercell=[3, 3, 3], format="eskm", only_second=True)
+
+    def phonons(temperature, storage=storage):
+        return Phonons(
+            forceconstants=fc, kpts=[2, 2, 2], temperature=temperature, storage=storage, folder=str(tmp_path))
+
+    for temperature in (300.2, 300.7):
+        warm, expected = phonons(temperature), phonons(temperature, storage="memory")
+        np.testing.assert_allclose(warm.population, expected.population, rtol=1e-12)
+        np.testing.assert_allclose(warm.heat_capacity, expected.heat_capacity, rtol=1e-12)
+    labels = [phonons(t).get_folder_from_label("<temperature>") for t in (300, 300.0, 300.7)]
+    assert [os.path.basename(label) for label in labels] == ["300", "300", "300.7"]

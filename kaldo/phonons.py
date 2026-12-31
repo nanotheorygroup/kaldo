@@ -4,6 +4,7 @@ Anharmonic Lattice Dynamics
 
 """
 
+import copy
 import functools
 import os
 import warnings
@@ -28,12 +29,14 @@ from kaldo.observables.harmonic_with_q import (
     HarmonicWithQ,
     degenerate_groups,
     resolve_ifc_interpolation,
+    signed_frequency,
 )
-from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
+from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE, temperature_label
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
 from kaldo.controllers.amorphous_projection import (
     LINEWIDTH_PRECISIONS,
+    glass_ps_and_gamma,
     require_nonzero_occupations,
     stream_amorphous_ps_and_gamma,
     validate_amorphous_sigma,
@@ -56,6 +59,12 @@ _LINEWIDTHS_LABEL = (
     '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/'
     '<use_q_symmetry>/<linewidth_precision>'
 )
+# Lazy properties that Phonons.at_conditions shares between temperatures and statistics.
+_SAME_AT_ANY_CONDITION = (
+    'frequency', 'physical_mode', 'participation_ratio', 'velocity', '_eigensystem', 'eigenvalues',
+    'isotopic_bandwidth', 'zero_point_harmonic_energy', '_sparse_phase_and_potential'
+)
+
 # Constants
 GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
 THZ_TO_MEV = units.J * units._hbar * 2 * np.pi * 1e15
@@ -924,7 +933,7 @@ class Phonons(Storable):
         components = []
         
         if '<temperature>' in label and hasattr(self, 'temperature'):
-            components.append(str(int(self.temperature)))
+            components.append(temperature_label(self.temperature))
             
         if '<statistics>' in label:
             if self.is_classic:
@@ -1045,6 +1054,8 @@ class Phonons(Storable):
         frequency : np array(n_k_points, n_modes)
              frequency in THz
         """
+        if self._is_amorphous and self._has_eigensystem:
+            return signed_frequency(self._eigensystem[:, 0])
         q_points = self._reciprocal_grid.fractional_points
         frequency = np.zeros((self.n_k_points, self.n_modes))
 
@@ -1265,6 +1276,7 @@ class Phonons(Storable):
                 nac_q_direction=self.nac_q_direction,
                 min_frequency=self.min_frequency,
                 max_frequency=self.max_frequency,
+                frequency=self._known_frequency(ik),
             )
             c_v[ik] = phonon.heat_capacity
         mask = self.physical_mode.reshape(c_v.shape)
@@ -1347,6 +1359,7 @@ class Phonons(Storable):
                 nac_q_direction=self.nac_q_direction,
                 min_frequency=self.min_frequency,
                 max_frequency=self.max_frequency,
+                frequency=self._known_frequency(ik),
             )
 
             population[ik] = phonon.population
@@ -2007,6 +2020,81 @@ class Phonons(Storable):
                              "kpts=(1, 1, 1)) with is_balanced=False")
         return precision
 
+    def at_conditions(self, conditions):
+        """Return this object at several temperatures and statistics, one ``Phonons`` for each.
+
+        The vibrations are shared. For a glass the couplings, nearly all of the work, are calculated once for all
+        conditions; the results are the same as from separate objects, and are stored in the same folders. For
+        crystals and with ``is_balanced=True`` each object calculates its linewidths when they are asked for.
+
+        Parameters
+        ----------
+        conditions : list of (float, str)
+            Temperature in K, and ``'quantum'`` or ``'classical'``.
+
+        Returns
+        -------
+        list of Phonons
+            In the order of ``conditions``, for example for ``Conductivity(phonons=...)``.
+
+        Examples
+        --------
+        >>> for phonons in phonons.at_conditions([(300, 'quantum'), (300, 'classical')]):
+        ...     print(Conductivity(phonons=phonons, method='qhgk').conductivity.sum(axis=0))
+        """
+        self._solve_glass_vibrations()
+        others = [self._at_condition(float(temperature), statistics) for temperature, statistics in conditions]
+        storage_format = _get_storage_format(self, '_ps_and_gamma')
+        missing = [other for other in others
+                   if not is_calculated('_ps_and_gamma', other, _LINEWIDTHS_LABEL, format=storage_format)]
+        if missing and self._is_amorphous and not self.is_balanced and self._stored_glass_triplets() is None:
+            for other, ps_and_gamma in zip(missing, self._glass_ps_and_gamma(missing)):
+                setattr(other, LAZY_PREFIX + '_ps_and_gamma', ps_and_gamma)
+                if storage_format != 'memory':
+                    folder = other.get_folder_from_label(_LINEWIDTHS_LABEL)
+                    other._save_property('_ps_and_gamma', folder, ps_and_gamma, format=storage_format)
+        return others
+
+    def _glass_ps_and_gamma(self, conditions):
+        """Return the phase space and linewidths of a glass, one ``(n_modes, 2)`` array for each of ``conditions``.
+
+        ``conditions`` are ``Phonons`` that differ from this one in temperature and statistics only.
+        """
+        return glass_ps_and_gamma(
+            self.forceconstants.third, self._rescaled_eigenvectors[0], self.omega[0], self.physical_mode.reshape(-1),
+            [condition.population.reshape(-1) for condition in conditions],
+            [condition._hbar_factor for condition in conditions],
+            self.third_bandwidth, self.broadening_shape, self.linewidth_precision)
+
+    @property
+    def _hbar_factor(self):
+        """Cancels the 1/CLASSICAL_HBAR_SCALE that classical populations carry, see ``harmonic_with_q_temp``."""
+        return CLASSICAL_HBAR_SCALE if self.is_classic else 1
+
+    def _known_frequency(self, ik):
+        """Return the frequencies for a ``HarmonicWithQ`` of the same glass, where calculating them again is slow."""
+        return self.frequency[ik] if self._is_amorphous else None
+
+    def _solve_glass_vibrations(self):
+        """Solve for the vibrations of a glass, unless they are known; ``frequency`` then follows from the solution."""
+        if self._is_amorphous and not self._has_eigensystem:
+            self._eigensystem
+
+    @property
+    def _has_eigensystem(self):
+        return is_calculated('_eigensystem', self, format=_get_storage_format(self, '_eigensystem'))
+
+    def _at_condition(self, temperature, statistics):
+        """Return a copy at another temperature and statistics that keeps only what does not depend on them."""
+        if statistics not in ('quantum', 'classical'):
+            raise ValueError(f"statistics must be 'quantum' or 'classical', got {statistics!r}")
+        other = copy.copy(self)
+        for name in list(vars(other)):
+            if name.startswith(LAZY_PREFIX) and name[len(LAZY_PREFIX):] not in _SAME_AT_ANY_CONDITION:
+                delattr(other, name)
+        other.temperature, other.is_classic = temperature, statistics == 'classical'
+        return other
+
     def _stored_glass_triplets(self):
         """Return ``(sparse_phase, sparse_potential)`` of a glass if they exist already, else ``None``.
 
@@ -2032,16 +2120,14 @@ class Phonons(Storable):
         self.n_k_points = np.prod(self.kpts)
         self.n_phonons = self.n_k_points * self.n_modes
         self.is_gamma_tensor_enabled = is_gamma_tensor_enabled
+        self._solve_glass_vibrations()
         # Reshape population to 1D for unified indexing
         population_flat = self.population.flatten()
 
-        # Classical statistics: cancel the 1/CLASSICAL_HBAR_SCALE the
-        # population carries (see harmonic_with_q_temp.CLASSICAL_HBAR_SCALE)
-        # by scaling the potential with the matching factor.
-        hbar_factor = CLASSICAL_HBAR_SCALE if self.is_classic else 1
-
         if self._is_amorphous:
             triplets = self._stored_glass_triplets()
+            if triplets is None and not self.is_balanced and not is_gamma_tensor_enabled:
+                return self._glass_ps_and_gamma([self])[0]
             if triplets is None:
                 return stream_amorphous_ps_and_gamma(
                     third=self.forceconstants.third,
@@ -2052,7 +2138,7 @@ class Phonons(Storable):
                     sigma=self.third_bandwidth,
                     broadening_shape=self.broadening_shape,
                     is_balanced=self.is_balanced,
-                    hbar_factor=hbar_factor,
+                    hbar_factor=self._hbar_factor,
                     is_gamma_tensor_enabled=self.is_gamma_tensor_enabled,
                     precision=self.linewidth_precision,
                 )
@@ -2071,7 +2157,7 @@ class Phonons(Storable):
             self.n_phonons,
             self._is_amorphous,
             self.is_gamma_tensor_enabled,
-            hbar_factor
+            self._hbar_factor
         )
         if not self._is_amorphous:
             ps_and_gamma[:, 0] /= self.n_k_points
@@ -2120,6 +2206,7 @@ class Phonons(Storable):
             Energy-conservation entries and squared three-phonon potentials
             for each Gamma mode and absorption/emission channel.
         """
+        self._solve_glass_vibrations()
         frequency = self.frequency
         omega = 2 * np.pi * frequency
         rescaled_eigenvectors = self._rescaled_eigenvectors.astype(np.float64)
