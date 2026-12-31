@@ -1,6 +1,14 @@
-"""Streaming pair-first, energy-windowed Gamma-point three-phonon projection (PyTorch).
+"""Phase space and linewidths of amorphous systems at Gamma: the entrance, and the streaming loop.
 
-Computes ``V[mu, r, c] = sum_{i,j,k} Phi[i,j,k] e[i,mu] e[j,r] e[k,c]`` for
+Phase space and linewidths alone, with ``is_balanced=False``, come from
+:func:`glass_ps_and_gamma`, which prepares them for
+:mod:`kaldo.controllers.amorphous_processes`; the method is described there. The
+streaming loop described here calculates the rest: the full scattering tensor,
+``is_balanced=True``, and one set of populations when the IFC3 change with the
+exchange of their atoms. Four passes over the processes are not faster than the
+loop there.
+
+The loop computes ``V[mu, r, c] = sum_{i,j,k} Phi[i,j,k] e[i,mu] e[j,r] e[k,c]`` for
 amorphous (Gamma-only) systems without materializing the O(N_modes^3)
 per-mode sparse triplet lists:
 
@@ -27,6 +35,7 @@ import numbers
 import numpy as np
 import torch
 
+from kaldo.controllers.amorphous_processes import Broadening, Vibrations, project_processes
 from kaldo.controllers.anharmonic import (
     GAMMA_TO_THZ,
     HBAR,
@@ -139,10 +148,8 @@ def _extract_gamma_triplets(third, n_modes: int):
     return i_idx, j_idx, k_idx, data
 
 
-def _pack_gamma_pair_csr(third, n_modes: int, device):
+def _pack_gamma_pair_csr(i_idx, j_idx, k_idx, data, n_modes: int, device):
     """Fold Gamma IFC3 into unique ``(j, i)`` pair rows and a CSR tensor over ``k``."""
-    i_idx, j_idx, k_idx, data = _extract_gamma_triplets(third, n_modes)
-
     if data.size == 0:
         empty_i64 = np.empty(0, dtype=np.int64)
         return None, empty_i64, np.zeros(n_modes + 1, dtype=np.int64)
@@ -282,6 +289,52 @@ def _stage2_contract_i(
     return inter
 
 
+def glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, populations, hbar_factors, sigma, broadening_shape):
+    """Return the phase space and the linewidths of a glass for several sets of populations at once.
+
+    Parameters
+    ----------
+    third : ThirdOrder
+    eigenvectors : (n_modes, n_modes) float array, mass-scaled, one column per mode
+    omega : (n_modes,) float array, angular frequencies in rad/ps
+    physical_mode : (n_modes,) bool array
+    populations : list of (n_modes,) float arrays, for example one per temperature
+    hbar_factors : list of float, one factor of the linewidths per population
+    sigma : float, ``third_bandwidth`` in THz
+    broadening_shape : {'gauss', 'lorentz', 'triangle'}
+
+    Returns
+    -------
+    list of (n_modes, 2) float64 arrays, one per population
+    """
+    function, threshold = _resolve_broadening(broadening_shape)
+    width = 2.0 * np.pi * validate_amorphous_sigma(sigma)
+    omega = np.asarray(omega, dtype=np.float64)
+    population_sets = np.stack(populations, axis=1).astype(np.float64)
+    result = np.zeros((*population_sets.shape, 2), dtype=np.float64)
+    active = np.flatnonzero(np.asarray(physical_mode, dtype=bool) & np.isfinite(omega) & (omega > 0.0))
+    active = active[np.argsort(omega[active], kind="stable")]
+    if active.size:
+        first, last = active[0], active[-1]
+        is_one_range = np.array_equal(active, np.arange(first, last + 1))  # the usual order; a slice needs no copy
+        columns = slice(first, last + 1) if is_one_range else active
+        processes = project_processes(
+            _extract_gamma_triplets(third, omega.size),
+            Vibrations(omega[active], np.asarray(eigenvectors, dtype=np.float64)[:, columns]),
+            population_sets[active],
+            Broadening(function, width, threshold * width),
+            torch.float64,
+            get_torch_device(),
+            with_four_passes=len(populations) > 1,
+        )
+        if processes is None:
+            return [_streaming_loop(third, eigenvectors, omega, physical_mode, populations[0], sigma, broadening_shape,
+                                    is_balanced=False, hbar_factor=hbar_factors[0], is_gamma_tensor_enabled=False)]
+        result[active] = processes
+        result[..., 1] *= hbar_factors
+    return list(np.moveaxis(result, 1, 0))
+
+
 def require_nonzero_occupations(population):
     """Raise if a vibration is not occupied: ``is_balanced=True`` divides by the occupations."""
     if np.any(population <= 0.0):
@@ -301,7 +354,21 @@ def stream_amorphous_ps_and_gamma(
     hbar_factor: float = 1.0,
     is_gamma_tensor_enabled: bool = False,
 ) -> np.ndarray:
-    """Compute Gamma-only phase space, linewidths, and optional gamma tensor by streaming."""
+    """Compute Gamma-only phase space, linewidths, and optional gamma tensor.
+
+    Phase space and linewidths with ``is_balanced=False`` come from :func:`glass_ps_and_gamma`, the rest from
+    the streaming loop.
+    """
+    if not is_balanced and not is_gamma_tensor_enabled:
+        return glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, [population], [hbar_factor], sigma,
+                                  broadening_shape)[0]
+    return _streaming_loop(third, eigenvectors, omega, physical_mode, population, sigma, broadening_shape, is_balanced,
+                           hbar_factor, is_gamma_tensor_enabled)
+
+
+def _streaming_loop(third, eigenvectors, omega, physical_mode, population, sigma, broadening_shape, is_balanced,
+                    hbar_factor, is_gamma_tensor_enabled):
+    """Calculate :func:`stream_amorphous_ps_and_gamma` with the loop described at the top."""
     broadening_fn, delta_threshold = _resolve_broadening(broadening_shape)
     sigma_val = validate_amorphous_sigma(sigma)
 
@@ -339,7 +406,8 @@ def stream_amorphous_ps_and_gamma(
     first_active = n_modes - n_active
 
     device = get_torch_device()
-    csr_ji_k, pair_i_np, j_ptr = _pack_gamma_pair_csr(third, n_modes, device)
+    triplets = _extract_gamma_triplets(third, n_modes)
+    csr_ji_k, pair_i_np, j_ptr = _pack_gamma_pair_csr(*triplets, n_modes, device)
     n_pairs = pair_i_np.size
 
     if n_pairs > 0:

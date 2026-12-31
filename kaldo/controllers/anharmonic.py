@@ -86,13 +86,14 @@ def build_csr_tensor(rows, cols, data, shape, device):
     crow = torch.from_numpy(mat.indptr.astype(np.int64)).to(device)
     col = torch.from_numpy(mat.indices.astype(np.int64)).to(device)
     val = torch.from_numpy(mat.data.astype(np.float64)).to(device)
+    return csr_tensor(crow, col, val, shape)
+
+
+def csr_tensor(first_entry, columns, values, shape):
+    """Return the CSR tensor of these arrays, which are not checked, without PyTorch's notice about its beta state."""
     with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore", message="Sparse CSR tensor support is in beta state"
-        )
-        return torch.sparse_csr_tensor(
-            crow, col, val, size=shape, dtype=torch.float64, device=device
-        )
+        warnings.filterwarnings("ignore", message="Sparse CSR tensor support is in beta state")
+        return torch.sparse_csr_tensor(first_entry, columns, values, size=shape, check_invariants=False)
 
 
 def spmm_real_complex(csr_f64, mat_c128):
