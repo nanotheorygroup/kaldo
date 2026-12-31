@@ -606,7 +606,7 @@ class Conductivity(Storable):
         """
         phonons = self.phonons
         if phonons._is_amorphous:
-            phonons._solve_glass_vibrations()
+            phonons._ensure_amorphous_eigensystem()
         omega = phonons.omega.reshape((phonons.n_k_points, phonons.n_modes))
         volume = np.abs(np.linalg.det(phonons.atoms.cell))
         q_points = phonons._reciprocal_grid.fractional_points
@@ -657,8 +657,10 @@ class Conductivity(Storable):
                 max_frequency=getattr(phonons, "max_frequency", None),
             )
             if phonons._is_amorphous:
-                phonon._given_frequency = phonons._known_frequency(k_index)
-                conductivity, diffusivity = self._sum_over_glass_pairs(phonon, diffusivity_bandwidth[k_index], curve)
+                phonon._given_frequency = phonons.frequency[k_index]
+                conductivity, diffusivity = self._calculate_amorphous_qhgk(
+                    phonon, diffusivity_bandwidth[k_index], curve
+                )
                 conductivity_per_mode[k_index] = conductivity / volume
                 diffusivity_with_axis[k_index] = diffusivity
                 continue
@@ -719,8 +721,8 @@ class Conductivity(Storable):
         diffusivity = 1 / 3 * 1 / 100 * contract('knaa->kn', diffusivity_with_axis)
         return conductivity_per_mode.reshape((self.n_phonons, 3, 3)) * 1e22, diffusivity
 
-    def _sum_over_glass_pairs(self, phonon, bandwidth, curve):
-        """Return the conductivity times the volume, and the diffusivity, of each vibration of a glass."""
+    def _calculate_amorphous_qhgk(self, phonon, bandwidth, curve):
+        """Return ``(conductivity * volume, diffusivity)`` for an amorphous Gamma-only system."""
         temperature = self.temperature * units.kB / units.J / (2 * np.pi * phonon.hbar) * 1e-12  # k_B T / h in THz
         modes = PairModes(
             frequency=phonon.frequency.reshape(-1),
@@ -730,7 +732,7 @@ class Conductivity(Storable):
             is_physical=self.phonons.physical_mode.reshape(-1).astype(bool),
             is_thermal=hwqwt._active_thermal_modes(phonon).reshape(-1))
         device = get_torch_device()
-        flux = FluxOperators.build(*phonon.gamma_flux_derivatives(), self.phonons._eigensystem[0, 1:], device)
+        flux = FluxOperators.build(*phonon._gamma_flux_derivatives(), self.phonons._eigensystem[0, 1:], device)
         return sum_over_pairs(
             flux, modes, temperature, curve,
             threshold=self.diffusivity_threshold, with_antiresonant=self.is_diffusivity_including_antiresonant,

@@ -52,8 +52,8 @@ def _torch_device(n_modes):
     return torch.device("cpu")
 
 
-def signed_frequency(eigenvalues):
-    """Return the frequencies in THz of dynamical-matrix eigenvalues; those of negative ones are negative."""
+def _signed_frequency(eigenvalues):
+    """Return signed THz frequencies from dynamical-matrix eigenvalues (negative for imaginary modes)."""
     return (np.abs(eigenvalues) ** 0.5 * np.sign(eigenvalues) / (np.pi * 2.0)).real
 
 
@@ -918,7 +918,7 @@ class HarmonicWithQ(Observable, Storable):
             if freq.shape != (self.n_modes,):
                 raise ValueError(f"cached frequency shape {freq.shape} != ({self.n_modes},)")
             return freq
-        return signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
+        return _signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
 
     def _get_ifc_interpolation_plan(self):
         """Build or synchronize the q-independent ordinary-IFC Fourier plan.
@@ -1068,8 +1068,8 @@ class HarmonicWithQ(Observable, Storable):
                 "Pass is_nac=False for sij-based diffusivity."
             )
 
-    def gamma_flux_derivatives(self):
-        """Return the entries of the derivatives in :meth:`calculate_sij` for a glass, see ``gamma_derivatives``."""
+    def _gamma_flux_derivatives(self):
+        """Return sparse Gamma-point dynamical-matrix derivative entries for amorphous QHGK."""
         self._require_flux_operator()
         return self._get_ifc_interpolation_plan().gamma_derivatives(self.distance_threshold)
 
