@@ -33,6 +33,7 @@ from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
 from kaldo.controllers.amorphous_projection import (
+    require_nonzero_occupations,
     stream_amorphous_ps_and_gamma,
     validate_amorphous_sigma,
 )
@@ -2017,6 +2018,9 @@ class Phonons(Storable):
                         is_gamma_tensor_enabled=self.is_gamma_tensor_enabled,
                     )
                 sparse_phase, sparse_potential = self._sparse_phase_and_potential
+            if self.is_balanced:
+                active = self.physical_mode.reshape(-1).astype(bool) & (self.omega.reshape(-1) > 0)
+                require_nonzero_occupations(population_flat[active])
         else:
             sparse_phase, sparse_potential = self._sparse_phase_and_potential
 

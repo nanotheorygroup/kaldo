@@ -65,6 +65,12 @@ def get_torch_device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def free_memory_bytes(device):
+    """Return the memory of a CUDA device that new tensors can use."""
+    unused_by_torch = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return torch.cuda.mem_get_info(device)[0] + unused_by_torch
+
+
 def _resolve_device(*values):
     """Return the device of the first tensor argument, else ``get_torch_device()``."""
     for value in values:

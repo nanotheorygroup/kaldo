@@ -31,6 +31,7 @@ from kaldo.controllers.anharmonic import (
     GAMMA_TO_THZ,
     HBAR,
     build_csr_tensor,
+    free_memory_bytes,
     get_torch_device,
     population_delta,
 )
@@ -45,7 +46,8 @@ from kaldo.helpers.tools import timeit
 
 logging = get_logger()
 
-_TARGET_WORKSPACE_BYTES = 256 * 1024 ** 2
+_CPU_WORKSPACE_BYTES = 256 * 1024 ** 2
+_CUDA_WORKSPACE_SHARE = 0.7  # of the memory left beside the eigenvectors and the IFC3
 _STAGE3_SCRATCH_BYTES = 64 * 1024 ** 2
 _MAX_COL_BLOCK = 128
 _MAX_MODE_BLOCK = 64
@@ -118,6 +120,8 @@ def _extract_gamma_triplets(third, n_modes: int):
 
     gamma_third = third.gamma_contracted_value()
     if hasattr(gamma_third, "coords"):
+        if np.any(gamma_third.fill_value != 0):
+            raise ValueError(f"third-order force constants must have fill value 0, got {gamma_third.fill_value}")
         coords = gamma_third.coords
         i_idx = np.asarray(coords[0], dtype=np.int64)
         j_idx = np.asarray(coords[1], dtype=np.int64)
@@ -195,8 +199,9 @@ def _choose_block_sizes(
     total_padded_rows: int,
     max_chunk_padded: int,
     max_chunk_n: int,
+    workspace_bytes: float,
 ) -> tuple[int, int]:
-    """Choose ``(col_block, mode_block)`` keeping live Stage-1/2 buffers within budget."""
+    """Choose ``(col_block, mode_block)`` keeping live Stage-1/2 buffers within ``workspace_bytes``."""
     col_block = min(_MAX_COL_BLOCK, n_modes)
     mode_block = min(_MAX_MODE_BLOCK, n_modes)
 
@@ -209,7 +214,7 @@ def _choose_block_sizes(
             + max_chunk_padded * mb
         )
 
-    while live_bytes(col_block, mode_block) > _TARGET_WORKSPACE_BYTES:
+    while live_bytes(col_block, mode_block) > workspace_bytes:
         if mode_block > 16 and mode_block >= col_block:
             mode_block = max(1, mode_block // 2)
         elif col_block > 1:
@@ -277,6 +282,12 @@ def _stage2_contract_i(
     return inter
 
 
+def require_nonzero_occupations(population):
+    """Raise if a vibration is not occupied: ``is_balanced=True`` divides by the occupations."""
+    if np.any(population <= 0.0):
+        raise ValueError("is_balanced=True divides by the occupations, but some are zero at this temperature")
+
+
 @timeit
 def stream_amorphous_ps_and_gamma(
     third,
@@ -309,6 +320,8 @@ def stream_amorphous_ps_and_gamma(
     n_active = int(np.count_nonzero(active_np))
     if n_active == 0:
         return out_np
+    if is_balanced:
+        require_nonzero_occupations(pop_np[active_np])
 
     # Sort modes by frequency; all inactive modes map to 0.0 and sit in [0, first_active),
     # so active modes occupy one contiguous slice [first_active, n_modes).
@@ -334,8 +347,12 @@ def stream_amorphous_ps_and_gamma(
         total_padded_rows = sum(chunk_n * max_d for _, _, chunk_n, max_d, _, _, _ in j_chunks)
         max_chunk_padded = max((chunk_n * max_d for _, _, chunk_n, max_d, _, _, _ in j_chunks), default=0)
         max_chunk_n = max((chunk_n for _, _, chunk_n, _, _, _, _ in j_chunks), default=0)
+        workspace_bytes = _CPU_WORKSPACE_BYTES
+        if device.type == "cuda":
+            basis_bytes = 2 * evect_s.nbytes
+            workspace_bytes = _CUDA_WORKSPACE_SHARE * (free_memory_bytes(device) - basis_bytes)
         col_block, mode_block = _choose_block_sizes(
-            n_modes, n_pairs, total_padded_rows, max_chunk_padded, max_chunk_n
+            n_modes, n_pairs, total_padded_rows, max_chunk_padded, max_chunk_n, workspace_bytes
         )
     else:
         j_chunks = []
