@@ -34,7 +34,7 @@ def glass():
                            sigma=SIGMA)
 
 
-def _project(glass, population, shape="gauss", third=None):
+def _project(glass, population, shape="gauss", precision="fp64", third=None):
     ifc3 = sparse.COO.from_numpy(glass.ifc3)
     return stream_amorphous_ps_and_gamma(
         third=third or SimpleNamespace(gamma_contracted_value=lambda: ifc3),
@@ -45,6 +45,7 @@ def _project(glass, population, shape="gauss", third=None):
         sigma=glass.sigma,
         broadening_shape=shape,
         is_balanced=False,
+        precision=precision,
     )
 
 
@@ -96,6 +97,23 @@ def test_block_sizes_do_not_change_the_result(glass, monkeypatch):
     np.testing.assert_allclose(_project(glass, population), expected, rtol=1e-12)
 
 
+def test_single_precision_changes_the_linewidths_by_rounding_only(glass):
+    population = _populations(glass.omega, "quantum")
+    expected = _project(glass, population)
+    single = _project(glass, population, precision="fp32")
+    np.testing.assert_allclose(single[:, 0], expected[:, 0], rtol=1e-12)
+    np.testing.assert_allclose(single[:, 1], expected[:, 1], rtol=1e-5)
+    assert np.linalg.norm(single[:, 1] - expected[:, 1]) > 1e-12 * np.linalg.norm(expected[:, 1])
+
+
+def test_small_force_constants_still_add_up_in_single_precision(glass):
+    population = _populations(glass.omega, "quantum")
+    expected = _project(glass, population, precision="fp32")
+    glass.ifc3 = glass.ifc3 * 2.0**-40
+    small = _project(glass, population, precision="fp32")
+    np.testing.assert_allclose(small[:, 1] * 2.0**80, expected[:, 1], rtol=1e-12)
+
+
 @pytest.mark.parametrize("asymmetry", [0.0, 0.3])
 @pytest.mark.parametrize("shape", ["gauss", "lorentz"])
 def test_processes_on_the_edge_of_the_broadening_count_as_in_the_loop_over_pairs(glass, shape, asymmetry):
@@ -132,13 +150,15 @@ def test_an_asymmetric_ifc3_equals_the_sum_over_all_processes(glass, shape):
     np.testing.assert_allclose(_project(glass, population, shape), expected, rtol=1e-12)
 
 
-@pytest.mark.parametrize("asymmetry, n_sets, takes_loop", [(0.3, 1, True), (0.0, 1, False), (0.3, 2, False)])
-def test_one_asymmetric_condition_takes_the_loop(glass, asymmetry, n_sets, takes_loop, monkeypatch):
+@pytest.mark.parametrize("asymmetry, precision, n_sets, takes_loop", [
+    (0.3, "fp64", 1, True), (0.0, "fp64", 1, False), (0.3, "fp32", 1, False), (0.3, "fp64", 2, False)])
+def test_one_asymmetric_condition_in_double_precision_takes_the_loop(
+        glass, asymmetry, precision, n_sets, takes_loop, monkeypatch):
     glass.ifc3 *= 1 + np.random.default_rng(3).normal(scale=asymmetry, size=glass.ifc3.shape)
     loops, loop = [], projection._streaming_loop
     monkeypatch.setattr(projection, "_streaming_loop", lambda *a, **options: loops.append(1) or loop(*a, **options))
     population = _populations(glass.omega, "quantum")
-    _project_two_sets(glass, population) if n_sets == 2 else _project(glass, population)
+    _project_two_sets(glass, population) if n_sets == 2 else _project(glass, population, precision=precision)
     assert len(loops) == takes_loop
 
 
@@ -147,6 +167,15 @@ def test_a_small_asymmetry_is_noticed(glass):
     i, j, k = np.nonzero(glass.ifc3)
     packed = processes.pack_ifc3(i, j, k, glass.ifc3[i, j, k], N_MODES, torch.device("cpu"))
     assert packed.asymmetry > processes.SYMMETRY_TOLERANCES[torch.float64]
+
+
+def test_small_differences_in_very_many_small_entries_are_noticed(glass):
+    noise = np.random.default_rng(3).uniform(-0.5e-7, 0.5e-7, size=glass.ifc3.shape) * np.abs(glass.ifc3).max()
+    is_large = np.abs(glass.ifc3) > 0.99 * np.abs(glass.ifc3).max()
+    ifc3 = np.where(is_large, glass.ifc3, 1e-3 * glass.ifc3) + noise * (glass.ifc3 != 0)
+    i, j, k = np.nonzero(ifc3)
+    packed = processes.pack_ifc3(i, j, k, ifc3[i, j, k], N_MODES, torch.device("cpu"))
+    assert packed.asymmetry > processes.SYMMETRY_TOLERANCES[torch.float32]
 
 
 @pytest.mark.parametrize("with_stored_zeros", [False, True])
@@ -158,7 +187,18 @@ def test_asymmetry_equals_that_of_the_full_array(with_stored_zeros):
     packed = processes.pack_ifc3(i, j, k, ifc3[i, j, k], 6, torch.device("cpu"))
     expected = max(np.linalg.norm(ifc3 - ifc3.swapaxes(0, axis)) / np.linalg.norm(ifc3) for axis in (1, 2))
     np.testing.assert_allclose(packed.asymmetry, expected, rtol=1e-12)
-    assert packed.asymmetry > processes.SYMMETRY_TOLERANCES[torch.float64]
+    assert packed.asymmetry > processes.SYMMETRY_TOLERANCES[torch.float32]
+
+
+def test_asymmetry_within_single_precision_takes_one_pass(glass, monkeypatch):
+    noise = np.random.default_rng(3).uniform(-0.5e-8, 0.5e-8, size=glass.ifc3.shape)
+    glass.ifc3 += noise * np.abs(glass.ifc3).max() * (glass.ifc3 != 0)
+    passes, project = [], processes._project_pass
+    monkeypatch.setattr(processes, "_project_pass", lambda *args: passes.append(args[1]) or project(*args))
+    population = _populations(glass.omega, "quantum")
+    double, single = _project_two_sets(glass, population), _project(glass, population, precision="fp32")
+    assert len(passes) == 4 + 1
+    assert (np.linalg.norm(single - double, axis=0) < 1e-6 * np.linalg.norm(double, axis=0)).all()
 
 
 def test_ifc3_with_nonzero_fill_value_is_refused(glass):

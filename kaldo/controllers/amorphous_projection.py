@@ -4,9 +4,9 @@ Phase space and linewidths alone, with ``is_balanced=False``, come from
 :func:`glass_ps_and_gamma`, which prepares them for
 :mod:`kaldo.controllers.amorphous_processes`; the method is described there. The
 streaming loop described here calculates the rest: the full scattering tensor,
-``is_balanced=True``, and one set of populations when the IFC3 change with the
-exchange of their atoms. Four passes over the processes are not faster than the
-loop there.
+``is_balanced=True``, and one set of populations in double precision when the IFC3
+change with the exchange of their atoms. Four passes over the processes are not
+faster than the loop there.
 
 The loop computes ``V[mu, r, c] = sum_{i,j,k} Phi[i,j,k] e[i,mu] e[j,r] e[k,c]`` for
 amorphous (Gamma-only) systems without materializing the O(N_modes^3)
@@ -55,6 +55,7 @@ from kaldo.helpers.tools import timeit
 
 logging = get_logger()
 
+LINEWIDTH_PRECISIONS = {"fp64": torch.float64, "fp32": torch.float32}
 _CPU_WORKSPACE_BYTES = 256 * 1024 ** 2
 _CUDA_WORKSPACE_SHARE = 0.7  # of the memory left beside the eigenvectors and the IFC3
 _STAGE3_SCRATCH_BYTES = 64 * 1024 ** 2
@@ -289,7 +290,8 @@ def _stage2_contract_i(
     return inter
 
 
-def glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, populations, hbar_factors, sigma, broadening_shape):
+def glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, populations, hbar_factors, sigma, broadening_shape,
+                       precision="fp64"):
     """Return the phase space and the linewidths of a glass for several sets of populations at once.
 
     Parameters
@@ -302,6 +304,8 @@ def glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, populations, h
     hbar_factors : list of float, one factor of the linewidths per population
     sigma : float, ``third_bandwidth`` in THz
     broadening_shape : {'gauss', 'lorentz', 'triangle'}
+    precision : key of ``LINEWIDTH_PRECISIONS``
+        Number format of the matrix products; squares and sums are always double precision.
 
     Returns
     -------
@@ -323,9 +327,9 @@ def glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, populations, h
             Vibrations(omega[active], np.asarray(eigenvectors, dtype=np.float64)[:, columns]),
             population_sets[active],
             Broadening(function, width, threshold * width),
-            torch.float64,
+            LINEWIDTH_PRECISIONS[precision],
             get_torch_device(),
-            with_four_passes=len(populations) > 1,
+            with_four_passes=len(populations) > 1 or precision != "fp64",
         )
         if processes is None:
             return [_streaming_loop(third, eigenvectors, omega, physical_mode, populations[0], sigma, broadening_shape,
@@ -353,22 +357,25 @@ def stream_amorphous_ps_and_gamma(
     is_balanced: bool,
     hbar_factor: float = 1.0,
     is_gamma_tensor_enabled: bool = False,
+    precision: str = "fp64",
 ) -> np.ndarray:
     """Compute Gamma-only phase space, linewidths, and optional gamma tensor.
 
     Phase space and linewidths with ``is_balanced=False`` come from :func:`glass_ps_and_gamma`, the rest from
-    the streaming loop.
+    the streaming loop, which exists in double precision only.
     """
     if not is_balanced and not is_gamma_tensor_enabled:
         return glass_ps_and_gamma(third, eigenvectors, omega, physical_mode, [population], [hbar_factor], sigma,
-                                  broadening_shape)[0]
+                                  broadening_shape, precision)[0]
+    if precision != "fp64":
+        raise ValueError(f"precision={precision!r} exists only for is_balanced=False and without the gamma tensor")
     return _streaming_loop(third, eigenvectors, omega, physical_mode, population, sigma, broadening_shape, is_balanced,
                            hbar_factor, is_gamma_tensor_enabled)
 
 
 def _streaming_loop(third, eigenvectors, omega, physical_mode, population, sigma, broadening_shape, is_balanced,
                     hbar_factor, is_gamma_tensor_enabled):
-    """Calculate :func:`stream_amorphous_ps_and_gamma` with the loop described at the top."""
+    """Calculate :func:`stream_amorphous_ps_and_gamma` with the loop described at the top, in double precision."""
     broadening_fn, delta_threshold = _resolve_broadening(broadening_shape)
     sigma_val = validate_amorphous_sigma(sigma)
 

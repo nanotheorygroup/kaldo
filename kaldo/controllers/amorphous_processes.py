@@ -45,7 +45,7 @@ The steps, for a group of vibrations ``a`` at a time:
 Three sizes divide the work: ``_GROUP`` vibrations ``a`` share the first two products; ``_BATCH`` of them share the
 energy windows; and each window belongs to ``_ROWS`` neighbouring vibrations ``b``.
 
-The squares and sums are FP64, so small contributions still add up correctly.
+The last two steps may run in single precision. The rest is FP64, so small contributions still add up correctly.
 """
 
 from typing import Callable, NamedTuple
@@ -58,9 +58,11 @@ from kaldo.helpers.logger import get_logger
 
 logging = get_logger()
 
-# Largest asymmetry of the IFC3 (see _exchange_asymmetry) that takes one pass. That is rounding only: summing
-# translations or averaging over the six orders leaves some 1e-16.
-SYMMETRY_TOLERANCES = {torch.float64: 1e-13}
+# Largest asymmetry of the IFC3 (see _exchange_asymmetry) that takes one pass. In double precision that is rounding
+# only: summing translations or averaging over the six orders leaves some 1e-16. In single precision it is one unit of
+# rounding, 1.2e-7. There one pass is an approximation if the asymmetry is real. This limits the asymmetry, not the
+# error of a linewidth.
+SYMMETRY_TOLERANCES = {torch.float64: 1e-13, torch.float32: 2.0**-23}
 _ATOMS_PER_BLOCK = 16
 _GROUP = 64  # vibrations a that share the products with the force constants
 _BATCH = 8  # vibrations a that share the energy windows
@@ -261,6 +263,9 @@ def project_processes(triplets, vibrations, populations, broadening, dtype, devi
     n_modes = len(vibrations.eigenvectors)
     ifc3 = pack_ifc3(*indices, data, n_modes, device)
     if ifc3.asymmetry <= SYMMETRY_TOLERANCES[dtype]:
+        if ifc3.asymmetry > SYMMETRY_TOLERANCES[torch.float64]:
+            logging.info(f"The third-order force constants change by {ifc3.asymmetry:.1e} (relative) when their "
+                         "atoms are exchanged. As an approximation, 'fp32' neglects that; 'fp64' does not.")
         return _project_pass(ifc3, _ONE_PASS, vibrations, populations, broadening, dtype)
     logging.info(f"The third-order force constants change by {ifc3.asymmetry:.1e} (relative) when their atoms are "
                  f"exchanged, so {'four passes are' if with_four_passes else 'the streaming loop is'} used. "

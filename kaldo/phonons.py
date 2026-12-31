@@ -33,6 +33,7 @@ from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
 from kaldo.controllers.amorphous_projection import (
+    LINEWIDTH_PRECISIONS,
     require_nonzero_occupations,
     stream_amorphous_ps_and_gamma,
     validate_amorphous_sigma,
@@ -51,6 +52,10 @@ from kaldo.helpers.logger import get_logger
 
 logging = get_logger()
 
+_LINEWIDTHS_LABEL = (
+    '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/'
+    '<use_q_symmetry>/<linewidth_precision>'
+)
 # Constants
 GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
 THZ_TO_MEV = units.J * units._hbar * 2 * np.pi * 1e15
@@ -511,6 +516,19 @@ class Phonons(Storable):
         Enforce detailed balance when calculating anharmonic properties. Useful for
         simulations where it may be difficult to get a sufficiently dense k-point grid.
         Default: False
+    linewidth_precision : string
+        Number format of the matrix products that project the third-order force
+        constants of a glass onto its vibrations. ``'fp32'`` is several times
+        faster on most cards; squares and sums stay in double precision, so
+        only rounding changes. One exception: force constants that change
+        when their atoms are exchanged, by up to 1.2e-7 (relative), count as
+        symmetric. That is an approximation, and it is logged. The number
+        limits the asymmetry, not the error of a linewidth, which can be
+        larger for single vibrations. ``'fp64'`` always calculates exactly.
+        ``'fp32'`` exists for the phase space and the linewidths of
+        amorphous systems with ``is_balanced=False``.
+        Options: ``'fp64'``, ``'fp32'``
+        Default: ``'fp64'``
     ifc_interpolation : str or None, optional
         Selects how real-space force constants are interpolated to arbitrary
         q. ``"auto"`` lets each source keep its own convention: pair-dependent
@@ -658,6 +676,7 @@ class Phonons(Storable):
                  storage: str = "formatted",
                  grid_type: str = "C",
                  is_balanced: bool = False,
+                 linewidth_precision: str = "fp64",
                  is_unfolding: bool = False,
                  g_factor: ArrayLike = None,
                  is_symmetrizing_frequency: bool = False, 
@@ -789,6 +808,7 @@ class Phonons(Storable):
         self.n_atoms = self.forceconstants.n_atoms
         self.n_modes = self.forceconstants.n_modes
         self.n_phonons = self.n_k_points * self.n_modes
+        self.linewidth_precision = self._validate_linewidth_precision(linewidth_precision)
         self.g_factor = g_factor
         self.include_isotopes = include_isotopes
         self.iso_speed_up = iso_speed_up
@@ -944,6 +964,9 @@ class Phonons(Storable):
 
         if '<is_balanced>' in label and self.is_balanced:
             components.append('balanced')
+
+        if '<linewidth_precision>' in label and self.linewidth_precision != 'fp64':
+            components.append(self.linewidth_precision)
 
         return components
 
@@ -1470,7 +1493,7 @@ class Phonons(Storable):
         return zpe_cell / self.n_k_points
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>')
+    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<include_isotopes>/<use_q_symmetry>/<linewidth_precision>')
     def bandwidth(self):
         """
         Calculate the phonons bandwidth, the inverse of the lifetime, for each k point in k_points and each mode.
@@ -1513,7 +1536,7 @@ class Phonons(Storable):
             return isotopic_bw
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label=_LINEWIDTHS_LABEL)
     def anharmonic_bandwidth(self):
         """
         Calculate the phonons bandwidth, the inverse of the lifetime, for each k point in k_points and each mode.
@@ -1527,7 +1550,7 @@ class Phonons(Storable):
         return gamma
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label=_LINEWIDTHS_LABEL)
     def phase_space(self):
         """
         Calculate the 3-phonons-processes phase_space, for each k point in k_points and each mode.
@@ -1574,11 +1597,11 @@ class Phonons(Storable):
         return eigenvectors
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label=_LINEWIDTHS_LABEL)
     def _ps_and_gamma(self):
         store_format = self._store_formats.get('_ps_gamma_and_gamma_tensor', 'numpy') \
             if self.storage == 'formatted' else self.storage
-        if is_calculated('_ps_gamma_and_gamma_tensor', self, '<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>', \
+        if is_calculated('_ps_gamma_and_gamma_tensor', self, _LINEWIDTHS_LABEL, \
                          format=store_format):
             ps_and_gamma = self._ps_gamma_and_gamma_tensor[:, :2]
         else:
@@ -1586,7 +1609,7 @@ class Phonons(Storable):
         return ps_and_gamma
 
 
-    @lazy_property(label='<temperature>/<statistics>/<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<is_balanced>/<use_q_symmetry>')
+    @lazy_property(label=_LINEWIDTHS_LABEL)
     def _ps_gamma_and_gamma_tensor(self):
         ps_gamma_and_gamma_tensor = self._select_algorithm_for_phase_space_and_gamma(is_gamma_tensor_enabled=True)
         return ps_gamma_and_gamma_tensor
@@ -1975,7 +1998,37 @@ class Phonons(Storable):
             )
             return self.__ir_kgrid_data
 
+    def _validate_linewidth_precision(self, precision):
+        """Return ``precision`` if it exists for this system."""
+        if precision not in LINEWIDTH_PRECISIONS:
+            raise ValueError(f"linewidth_precision={precision!r} not in {tuple(LINEWIDTH_PRECISIONS)}")
+        if precision != 'fp64' and (self.is_balanced or not self._is_amorphous):
+            raise ValueError(f"linewidth_precision={precision!r} exists only for amorphous systems (one unit cell, "
+                             "kpts=(1, 1, 1)) with is_balanced=False")
+        return precision
+
+    def _stored_glass_triplets(self):
+        """Return ``(sparse_phase, sparse_potential)`` of a glass if they exist already, else ``None``.
+
+        They are double precision, so a calculation in single precision never uses them.
+        """
+        if self.linewidth_precision != 'fp64':
+            return None
+        name = '_sparse_phase_and_potential'
+        if hasattr(self, LAZY_PREFIX + name):
+            return self._sparse_phase_and_potential
+        if _get_storage_format(self, name) == 'memory':
+            return None
+        folder = self.get_folder_from_label(
+            '<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>')
+        if not os.path.isfile(os.path.join(folder, name + '_mu_list.npy')):
+            return None
+        return self._sparse_phase_and_potential
+
     def _select_algorithm_for_phase_space_and_gamma(self, is_gamma_tensor_enabled=True):
+        if is_gamma_tensor_enabled and self.linewidth_precision != 'fp64':
+            raise ValueError("linewidth_precision='fp32' gives phase space and linewidths only; the scattering "
+                             "tensor needs 'fp64'")
         self.n_k_points = np.prod(self.kpts)
         self.n_phonons = self.n_k_points * self.n_modes
         self.is_gamma_tensor_enabled = is_gamma_tensor_enabled
@@ -1988,39 +2041,25 @@ class Phonons(Storable):
         hbar_factor = CLASSICAL_HBAR_SCALE if self.is_classic else 1
 
         if self._is_amorphous:
-            sigma_val = validate_amorphous_sigma(self.third_bandwidth)
-            cached_sparse = getattr(self, LAZY_PREFIX + '_sparse_phase_and_potential', None)
-            if cached_sparse is not None:
-                sparse_phase, sparse_potential = cached_sparse
-            else:
-                sparse_label = '<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>'
-                sparse_fmt = _get_storage_format(self, '_sparse_phase_and_potential')
-                has_disk_cache = (
-                    sparse_fmt != 'memory'
-                    and os.path.isfile(
-                        os.path.join(
-                            self.get_folder_from_label(sparse_label),
-                            '_sparse_phase_and_potential_mu_list.npy',
-                        )
-                    )
+            triplets = self._stored_glass_triplets()
+            if triplets is None:
+                return stream_amorphous_ps_and_gamma(
+                    third=self.forceconstants.third,
+                    eigenvectors=self._rescaled_eigenvectors[0],
+                    omega=self.omega[0],
+                    physical_mode=self.physical_mode.reshape(-1),
+                    population=population_flat,
+                    sigma=self.third_bandwidth,
+                    broadening_shape=self.broadening_shape,
+                    is_balanced=self.is_balanced,
+                    hbar_factor=hbar_factor,
+                    is_gamma_tensor_enabled=self.is_gamma_tensor_enabled,
+                    precision=self.linewidth_precision,
                 )
-                if not has_disk_cache:
-                    return stream_amorphous_ps_and_gamma(
-                        third=self.forceconstants.third,
-                        eigenvectors=self._rescaled_eigenvectors[0],
-                        omega=self.omega[0],
-                        physical_mode=self.physical_mode.reshape(-1),
-                        population=population_flat,
-                        sigma=sigma_val,
-                        broadening_shape=self.broadening_shape,
-                        is_balanced=self.is_balanced,
-                        hbar_factor=hbar_factor,
-                        is_gamma_tensor_enabled=self.is_gamma_tensor_enabled,
-                    )
-                sparse_phase, sparse_potential = self._sparse_phase_and_potential
             if self.is_balanced:
                 active = self.physical_mode.reshape(-1).astype(bool) & (self.omega.reshape(-1) > 0)
                 require_nonzero_occupations(population_flat[active])
+            sparse_phase, sparse_potential = triplets
         else:
             sparse_phase, sparse_potential = self._sparse_phase_and_potential
 

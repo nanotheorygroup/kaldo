@@ -405,7 +405,7 @@ class Conductivity(Storable):
             '<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/'
             '<statistics>/<third_bandwidth>/<broadening_shape>/'
             '<broadening_kernel>/<is_balanced>/<include_isotopes>/'
-            '<use_q_symmetry>/<method>/<length>/<finite_length_method>'
+            '<use_q_symmetry>/<linewidth_precision>/<method>/<length>/<finite_length_method>'
         )
     )
     def conductivity(self):
@@ -510,7 +510,7 @@ class Conductivity(Storable):
             '<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/'
             '<statistics>/<third_bandwidth>/<broadening_shape>/'
             '<broadening_kernel>/<is_balanced>/<include_isotopes>/'
-            '<use_q_symmetry>/<method>/<length>/<finite_length_method>'
+            '<use_q_symmetry>/<linewidth_precision>/<method>/<length>/<finite_length_method>'
         )
     )
     def mean_free_path(self):
@@ -546,7 +546,7 @@ class Conductivity(Storable):
             '<diffusivity_bandwidth>/<diffusivity_threshold>/<temperature>/'
             '<statistics>/<third_bandwidth>/<broadening_shape>/'
             '<broadening_kernel>/<is_balanced>/<include_isotopes>/'
-            '<use_q_symmetry>/<method>/<length>/<finite_length_method>'
+            '<use_q_symmetry>/<linewidth_precision>/<method>/<length>/<finite_length_method>'
         )
     )
     def diffusivity(self):
@@ -898,7 +898,7 @@ class Conductivity(Storable):
             label = (
                 '<temperature>/<statistics>/<third_bandwidth>/'
                 '<broadening_shape>/<broadening_kernel>/<is_balanced>/'
-                '<include_isotopes>/<use_q_symmetry>'
+                '<include_isotopes>/<use_q_symmetry>/<linewidth_precision>'
             )
             folder = self.get_folder_from_label(label)
             try:
