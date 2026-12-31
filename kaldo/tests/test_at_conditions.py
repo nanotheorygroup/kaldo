@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import kaldo.controllers.amorphous_projection as amorphous_projection
+import kaldo.controllers.amorphous_qhgk as amorphous_qhgk
 from kaldo.conductivity import Conductivity
 from kaldo.forceconstants import ForceConstants
 from kaldo.observables import harmonic_with_q
@@ -53,6 +54,16 @@ def test_one_projection_gives_the_results_of_separate_objects(forceconstants, st
         np.testing.assert_allclose(width, alone.bandwidth, rtol=1e-11)
         expected = Conductivity(phonons=alone, method="qhgk", storage="memory").conductivity
         np.testing.assert_allclose(kappa, expected, rtol=2e-7, atol=1e-12)  # stored as float32
+
+
+def test_the_flux_is_calculated_once_for_all_conditions(forceconstants, monkeypatch):
+    calls, rows = [], amorphous_qhgk.FluxOperators.rows
+    monkeypatch.setattr(amorphous_qhgk.FluxOperators, "rows", lambda *args: calls.append(args[1:]) or rows(*args))
+    counts = []
+    for other in _phonons(forceconstants).at_conditions(CONDITIONS):
+        Conductivity(phonons=other, method="qhgk", storage="memory").conductivity
+        counts.append(len(calls))
+    assert counts[0] > 0 and counts == counts[:1] * len(CONDITIONS)
 
 
 def test_only_missing_conditions_are_calculated(forceconstants, tmp_path, projections):
@@ -113,7 +124,7 @@ def test_a_glass_solves_for_its_vibrations_once(forceconstants, storage, togethe
     monkeypatch.setattr(harmonic_with_q, "MIN_N_MODES_TO_STORE", 0)  # store as a large glass does
     phonons = _phonons(forceconstants, storage=storage, folder=str(tmp_path))
     for one in phonons.at_conditions(CONDITIONS) if together else [phonons]:
-        one.bandwidth
+        Conductivity(phonons=one, method="qhgk", storage=storage, folder=str(tmp_path)).conductivity
     assert solves == [False]
 
 

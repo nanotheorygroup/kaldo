@@ -41,6 +41,7 @@ from kaldo.controllers.amorphous_projection import (
     stream_amorphous_ps_and_gamma,
     validate_amorphous_sigma,
 )
+from kaldo.controllers.amorphous_qhgk import FluxStore
 import torch
 import kaldo.controllers.isotopic as isotopic
 from concurrent.futures import as_completed
@@ -818,6 +819,7 @@ class Phonons(Storable):
         self.n_modes = self.forceconstants.n_modes
         self.n_phonons = self.n_k_points * self.n_modes
         self.linewidth_precision = self._validate_linewidth_precision(linewidth_precision)
+        self._flux_store = None  # shared by the objects of at_conditions
         self.g_factor = g_factor
         self.include_isotopes = include_isotopes
         self.iso_speed_up = iso_speed_up
@@ -2027,6 +2029,9 @@ class Phonons(Storable):
         conditions; the results are the same as from separate objects, and are stored in the same folders. For
         crystals and with ``is_balanced=True`` each object calculates its linewidths when they are asked for.
 
+        The first QHGK conductivity of a glass keeps its flux operators in the host memory for the others. That takes
+        12 bytes times the number of vibrations squared, until these objects are deleted.
+
         Parameters
         ----------
         conditions : list of (float, str)
@@ -2044,6 +2049,9 @@ class Phonons(Storable):
         """
         self._solve_glass_vibrations()
         others = [self._at_condition(float(temperature), statistics) for temperature, statistics in conditions]
+        store = FluxStore() if self._is_amorphous and len(others) > 1 else None
+        for other in others:
+            other._flux_store = store
         storage_format = _get_storage_format(self, '_ps_and_gamma')
         missing = [other for other in others
                    if not is_calculated('_ps_and_gamma', other, _LINEWIDTHS_LABEL, format=storage_format)]

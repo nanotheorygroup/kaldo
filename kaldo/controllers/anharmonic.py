@@ -10,6 +10,7 @@ linearized collision operator from the projected matrix elements.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 import warnings
 
 import numpy as np
@@ -69,6 +70,38 @@ def free_memory_bytes(device):
     """Return the memory of a CUDA device that new tensors can use."""
     unused_by_torch = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
     return torch.cuda.mem_get_info(device)[0] + unused_by_torch
+
+
+def free_host_memory_bytes(system=Path("/")):
+    """Return the host memory that this process can still use, or 0 where that cannot be read, as on macOS.
+
+    A batch system or container may allow less than the machine has. Such a limit belongs to the control group of the
+    process or to one above it. File caches count as free, because they make way.
+    """
+    try:
+        meminfo = (system / "proc/meminfo").read_text().split()
+        free = [1024 * int(meminfo[meminfo.index("MemAvailable:") + 1])]
+        groups = [line.split(":", 2) for line in (system / "proc/self/cgroup").read_text().splitlines()]
+        paths = {controller: path for _, controllers, path in groups for controller in controllers.split(",")}
+        if "memory" in paths:  # version 1
+            root, path = system / "sys/fs/cgroup/memory", paths["memory"]
+            limit, usage, cache = "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"
+        else:  # version 2
+            root, path = system / "sys/fs/cgroup", paths[""]
+            limit, usage, cache = "memory.max", "memory.current", "inactive_file"
+        group = root / path.lstrip("/")
+        if not group.is_dir():
+            return 0
+        for folder in (group, *group.parents):
+            if folder == root.parent:
+                break
+            if (folder / limit).exists() and (folder / limit).read_text().strip() != "max":
+                statistics = (folder / "memory.stat").read_text().split()
+                used = int((folder / usage).read_text()) - int(statistics[statistics.index(cache) + 1])
+                free.append(int((folder / limit).read_text()) - used)
+    except (OSError, ValueError, IndexError, KeyError):
+        return 0
+    return max(0, min(free))
 
 
 def _resolve_device(*values):
