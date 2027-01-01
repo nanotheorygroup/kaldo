@@ -153,5 +153,9 @@ def test_gpumd_transport_matches_hiphive(tmp_path):
                                err_msg=f'gpumd kappa {kappa_gpumd:.4f} vs hiphive {kappa_hiphive:.4f}')
 
     # Lock the gpumd path to the known Si reference value (~157.7 W/mK).
-    np.testing.assert_allclose(kappa_gpumd, 157.701945, rtol=5e-3, atol=0.0,
-                               err_msg=f'gpumd kappa {kappa_gpumd:.4f} not within rtol=5e-3 of 157.70')
+    # ShengBTE adaptive broadening is not U(d)-invariant on degenerate Si
+    # subspaces, so switching eigensolver (Eigen vs LAPACK/MKL) shifts the
+    # coarse 3x3x3 ShengBTE kappa by ~0.5% (gauge-invariant TDEP matches to
+    # machine precision).
+    np.testing.assert_allclose(kappa_gpumd, 157.701945, rtol=1e-2, atol=0.0,
+                               err_msg=f'gpumd kappa {kappa_gpumd:.4f} not within rtol=1e-2 of 157.70')

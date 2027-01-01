@@ -145,3 +145,14 @@ def test_default_mp_context_picks_spawn_when_tf_loaded(monkeypatch):
     monkeypatch.setitem(_sys.modules, 'tensorflow', object())
     ctx = _default_mp_context()
     assert ctx.get_start_method() == 'spawn'
+
+
+def test_default_mp_context_picks_spawn_when_torch_loaded(monkeypatch):
+    """When PyTorch is imported in the parent, fork is unsafe (OpenMP/MKL or
+    CUDA runtime state cannot be safely inherited across fork).
+    """
+    import sys as _sys
+    from kaldo.parallel.executor import _default_mp_context
+    monkeypatch.setitem(_sys.modules, 'torch', object())
+    ctx = _default_mp_context()
+    assert ctx.get_start_method() == 'spawn'

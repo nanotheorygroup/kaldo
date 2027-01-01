@@ -4,7 +4,7 @@ import os
 import h5py
 import numpy as np
 import pytest
-import tensorflow as tf
+from kaldo.controllers.anharmonic import SparseTensor
 
 from kaldo.conductivity import Conductivity
 from kaldo.forceconstants import ForceConstants
@@ -426,8 +426,8 @@ def test_sparse_phase_and_potential_roundtrip_all_disk_formats(tmp_path, storage
     sparse_pot = [[None, None] for _ in range(n_ph)]
     idx = np.array([[0, 1], [2, 3]], dtype=np.int64)
     shape = [n_ph, n_ph]
-    sparse_phase[3][0] = tf.SparseTensor(indices=idx, values=np.array([1.25, 0.5]), dense_shape=shape)
-    sparse_pot[3][0] = tf.SparseTensor(indices=idx, values=np.array([2.5, -0.75]), dense_shape=shape)
+    sparse_phase[3][0] = SparseTensor(indices=idx, values=np.array([1.25, 0.5]), dense_shape=shape)
+    sparse_pot[3][0] = SparseTensor(indices=idx, values=np.array([2.5, -0.75]), dense_shape=shape)
 
     folder = ph.get_folder_from_label("<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>")
     ph._save_property("_sparse_phase_and_potential", folder, (sparse_phase, sparse_pot), format=storage_mode)

@@ -2,7 +2,7 @@ from kaldo.observables.forceconstant import ForceConstant, require_full_pbc_for_
 from ase import Atoms
 from hashlib import sha256
 import os
-import tensorflow as tf
+import torch
 import ase.io
 import numpy as np
 from numpy.typing import ArrayLike
@@ -959,6 +959,6 @@ class SecondOrder(ForceConstant, Storable):
         log_size(shape, float, name="dynmat")
         dynmat = self.value * 1 / np.sqrt(mass[np.newaxis, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis])
         dynmat /= np.sqrt(mass[np.newaxis, np.newaxis, np.newaxis, np.newaxis, :, np.newaxis])
-        return tf.convert_to_tensor(dynmat * evtotenjovermol)
+        return torch.as_tensor(dynmat * evtotenjovermol, dtype=torch.float64, device="cpu")
 
 

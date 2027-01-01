@@ -12,21 +12,18 @@ from concurrent.futures import Future, ProcessPoolExecutor
 
 
 def _default_mp_context():
-    """Return a multiprocessing context safe for TF and CUDA calculators.
+    """Return a multiprocessing context safe for PyTorch and CUDA calculators.
 
     Fork (Linux default) is unsafe in two situations kaldo regularly hits:
 
     1. CUDA initialized in the parent: torch refuses to re-initialize CUDA
        in a forked child (BrokenProcessPool /
        'Cannot re-initialize CUDA in forked subprocess').
-    2. TensorFlow imported in the parent: TF eagerly creates a thread pool
-       and grpc/cuda runtime state at import time. Forking duplicates the
-       file descriptors but not the threads, leaving the child's runtime
-       in a half-initialized state. Symptoms range from silent deadlocks
-       (TF op blocks waiting for a worker thread that never existed in
-       this process) to ``CUDA_ERROR_INVALID_HANDLE`` when the child
-       inherits a stale GPU context. xdist + parallel kaldo on Linux
-       reliably tickles this — see PR #231 CI hang.
+    2. Multithreaded native runtimes imported in the parent (PyTorch OpenMP/
+       thread pools, or third-party ML calculators): forking duplicates file
+       descriptors without duplicating background threads, leaving the child's
+       runtime in a half-initialized state that can deadlock or hit
+       ``CUDA_ERROR_INVALID_HANDLE``.
 
     Spawn avoids both because the worker starts from a clean Python
     interpreter and re-imports modules itself. Cold-start cost is ~0.5s
@@ -35,11 +32,10 @@ def _default_mp_context():
     We anticipate CUDA: ``torch.cuda.is_available()`` returns True even
     before any tensor touches the device. By the time the calculator runs
     in a worker it will initialize CUDA, so picking spawn up front is the
-    correct choice. Same logic for TF: if it's already imported, the
-    parent is tainted; even if it isn't, kaldo's own modules import TF on
-    demand inside ``Phonons``, so the worker will be tainted too.
+    correct choice. Similarly, because kaldo's core modules import PyTorch
+    in the parent, spawning avoids inheriting its thread-pool state.
     """
-    if 'tensorflow' in sys.modules:
+    if 'torch' in sys.modules or 'tensorflow' in sys.modules:
         return multiprocessing.get_context('spawn')
     try:
         import torch  # lazy: don't force-import torch for non-ML users
@@ -149,9 +145,13 @@ def get_executor(backend='process', n_workers=None, mp_context=None,
         Number of worker processes. ``None`` uses all available CPUs.
     mp_context : multiprocessing context or None
         Start method for worker processes. If ``None`` (default), picks
-        ``spawn`` when CUDA is active in this process (required for
-        torch/GPU calculators) and the platform default otherwise. Only
-        used by the ``'process'`` backend.
+        ``spawn`` when PyTorch/TensorFlow is imported or CUDA is available
+        (avoiding deadlocks and stale GPU/thread-pool state across ``fork``)
+        and the platform default otherwise. Because ``spawn`` re-imports the
+        entry-point module, interactive/``<stdin>`` sessions should either
+        use ``backend='serial'``, run from a file guarded by
+        ``if __name__ == '__main__':``, or pass an explicit ``mp_context``
+        for CPU-only workloads. Only used by the ``'process'`` backend.
     worker_threads : int or None
         Cap each worker's native OpenMP / MKL / OpenBLAS thread pool.
         Default ``1`` — the right choice for calculators that already

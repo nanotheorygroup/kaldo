@@ -9,10 +9,13 @@ contracted; the remaining routines form phase space, linewidths, and the
 linearized collision operator from the projected matrix elements.
 """
 
+from dataclasses import dataclass
+import warnings
+
 import numpy as np
+import scipy.sparse as sp
 import ase.units as units
-import tensorflow as tf
-from opt_einsum import contract
+import torch
 from kaldo.helpers.logger import get_logger, log_size
 from kaldo.helpers.tools import timeit
 from kaldo.controllers.dirac_kernel import gaussian_delta, triangular_delta, lorentz_delta
@@ -26,58 +29,132 @@ HBAR = units._hbar
 THZ_TO_MEV = units.J * HBAR * 2 * np.pi * 1e15
 
 
+@dataclass(frozen=True)
+class SparseTensor:
+    """Lightweight CPU coordinate-value container for sparse three-phonon channels.
+
+    Stores ``indices`` (``int64``, shape ``(nnz, 2)``), ``values`` (``float64``,
+    shape ``(nnz,)``), and ``dense_shape`` (``int64``, shape ``(2,)``) as CPU
+    PyTorch tensors so ``.numpy()`` and persistence payloads stay lightweight
+    and never pin GPU VRAM across modes.
+    """
+
+    indices: torch.Tensor
+    values: torch.Tensor
+    dense_shape: torch.Tensor
+
+    def __init__(self, indices, values, dense_shape):
+        object.__setattr__(
+            self, "indices", torch.as_tensor(indices, dtype=torch.int64, device="cpu")
+        )
+        object.__setattr__(
+            self, "values", torch.as_tensor(values, dtype=torch.float64, device="cpu")
+        )
+        object.__setattr__(
+            self,
+            "dense_shape",
+            torch.as_tensor(dense_shape, dtype=torch.int64, device="cpu"),
+        )
+
+
+def get_torch_device():
+    """Return CUDA device when available, otherwise CPU.
+
+    Apple MPS does not support float64/complex128, so only CUDA is selected.
+    """
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _resolve_device(*values):
+    """Return the device of the first tensor argument, else ``get_torch_device()``."""
+    for value in values:
+        if isinstance(value, torch.Tensor):
+            return value.device
+    return get_torch_device()
+
+
+def build_csr_tensor(rows, cols, data, shape, device):
+    """Build a canonical sorted float64 CSR tensor on ``device``."""
+    mat = sp.coo_matrix((data, (rows, cols)), shape=shape, dtype=np.float64).tocsr()
+    mat.sort_indices()
+    crow = torch.from_numpy(mat.indptr.astype(np.int64)).to(device)
+    col = torch.from_numpy(mat.indices.astype(np.int64)).to(device)
+    val = torch.from_numpy(mat.data.astype(np.float64)).to(device)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message="Sparse CSR tensor support is in beta state"
+        )
+        return torch.sparse_csr_tensor(
+            crow, col, val, size=shape, dtype=torch.float64, device=device
+        )
+
+
+def spmm_real_complex(csr_f64, mat_c128):
+    """Multiply real float64 CSR matrix by complex128 dense 2D matrix."""
+    re = torch.sparse.mm(csr_f64, mat_c128.real.contiguous())
+    im = torch.sparse.mm(csr_f64, mat_c128.imag.contiguous())
+    return torch.complex(re, im)
+
+
 def calculate_ps_and_gamma(sparse_phase, sparse_potential, population, is_balanced, n_phonons, is_amorphous,
                            is_gamma_tensor_enabled=False, hbar_factor=1):
     # Set up the output array
     if is_gamma_tensor_enabled:
         shape = (n_phonons, 2 + n_phonons)
         log_size(shape, name="scattering_tensor")
-        ps_and_gamma = np.zeros((n_phonons, 2 + n_phonons))
+        ps_and_gamma = np.zeros((n_phonons, 2 + n_phonons), dtype=np.float64)
     else:
-        ps_and_gamma = np.zeros((n_phonons, 2))
+        ps_and_gamma = np.zeros((n_phonons, 2), dtype=np.float64)
+
+    pop = np.asarray(population, dtype=np.float64)
 
     for nu_single in range(n_phonons):
-        population_0 = population[nu_single]
+        population_0 = pop[nu_single]
 
         for is_plus in (0, 1):
-            if sparse_phase[nu_single][is_plus] is None:
+            phase_entry = sparse_phase[nu_single][is_plus]
+            if phase_entry is None:
                 continue
 
-            # Extract indices - both cases use the same 2D format now
-            nup_vec, nupp_vec = tf.unstack(sparse_phase[nu_single][is_plus].indices, axis=1)
-            sparse_phase_nu = sparse_phase[nu_single][is_plus].values
+            indices = np.asarray(phase_entry.indices, dtype=np.int64)
+            nup_vec = indices[:, 0]
+            nupp_vec = indices[:, 1]
+            sparse_phase_nu = np.asarray(phase_entry.values, dtype=np.float64)
             # Apply hbar_factor to potential values for classical/quantum
-            sparse_pot_nu = sparse_potential[nu_single][is_plus].values * hbar_factor
-            
-            # Use direct indexing for both cases
-            population_1 = tf.gather(population, nup_vec)
-            population_2 = tf.gather(population, nupp_vec)
-                
-            single_pop_delta = population_delta(is_plus, population_1, population_2, population_0, is_balanced)
+            sparse_pot_nu = (
+                np.asarray(sparse_potential[nu_single][is_plus].values, dtype=np.float64)
+                * hbar_factor
+            )
+
+            population_1 = pop[nup_vec]
+            population_2 = pop[nupp_vec]
+
+            single_pop_delta = population_delta(
+                is_plus, population_1, population_2, population_0, is_balanced
+            )
 
             # Accumulate phase space and gamma
-            ps_and_gamma[nu_single, 0] += tf.reduce_sum(sparse_phase_nu * single_pop_delta)
+            ps_and_gamma[nu_single, 0] += float(np.dot(sparse_phase_nu, single_pop_delta))
             contrib = sparse_pot_nu * sparse_phase_nu * single_pop_delta
-            ps_and_gamma[nu_single, 1] += tf.reduce_sum(contrib)
+            ps_and_gamma[nu_single, 1] += float(np.sum(contrib))
 
             # Handle gamma tensor for crystal case
             if is_gamma_tensor_enabled:
-                nup = tf.cast(nup_vec, tf.int32)
-                nupp = tf.cast(nupp_vec, tf.int32)
-                result_nup = tf.math.bincount(nup, contrib, n_phonons)
-                result_nupp = tf.math.bincount(nupp, contrib, n_phonons)
+                result_nup = np.bincount(nup_vec, weights=contrib, minlength=n_phonons)
+                result_nupp = np.bincount(nupp_vec, weights=contrib, minlength=n_phonons)
                 if is_plus:
                     ps_and_gamma[nu_single, 2:] -= result_nup
                 else:
                     ps_and_gamma[nu_single, 2:] += result_nup
                 ps_and_gamma[nu_single, 2:] += result_nupp
-                    
+
     return ps_and_gamma
 
 
 def sparse_potential_mu(
     nu_single, evect_tf, sparse_phase, index_k, mu, n_k_points, n_modes, is_plus, is_sparse,
-    index_kpp_full, _chi_k, second_minus, second_minus_chi, third_tf, n_translations, omega, hbar
+    index_kpp_full, _chi_k, second_minus, second_minus_chi, third_tf, n_translations, omega, hbar,
+    third_nu=None, chi_prod=None, second_T=None, third_ev=None,
 ):
     """Project IFC3 onto one initial phonon and all allowed partner modes.
 
@@ -97,16 +174,19 @@ def sparse_potential_mu(
     ----------
     nu_single, index_k, mu : int
         Flattened and ``(q, branch)`` ids of the initial phonon.
-    evect_tf : Tensor
+    evect_tf : torch.Tensor
         Mass-rescaled eigenvectors with shape ``(n_q, n_modes, n_modes)``.
     sparse_phase : SparseTensor
         Allowed partner indices for one decay or absorption channel.
     is_plus : bool
         Select absorption when true and decay when false.
-    third_tf : Tensor or SparseTensor
-        IFC3 reshaped so its two translation axes each have length
-        ``n_translations``.
-    _chi_k : Tensor
+    third_tf : torch.Tensor
+        Third-order force constants reshaped for ``n_translations``: a real
+        ``float64`` CSR tensor with rows pre-permuted to ``(t1, t2, m1, m2)``
+        when ``is_sparse=True``, or a dense rank-3 tensor with shape
+        ``(n_modes, n_translations * n_modes, n_translations * n_modes)`` when
+        ``is_sparse=False``.
+    _chi_k : torch.Tensor
         Fourier phases ``exp(2*pi*i*q.R)`` with shape
         ``(n_q, n_translations)``.
     n_translations : int
@@ -116,57 +196,73 @@ def sparse_potential_mu(
 
     Returns
     -------
-    tensorflow.SparseTensor
+    SparseTensor
         Frequency-normalized squared matrix elements on exactly the indices
         supplied by ``sparse_phase``.
     """
-    nup_vec, nupp_vec = tf.unstack(sparse_phase.indices, axis=1)
+    with torch.inference_mode():
+        device = _resolve_device(evect_tf)
+        evect_t = torch.as_tensor(evect_tf, dtype=torch.complex128, device=device)
 
-    index_kp_vec, mup_vec = tf.unravel_index(nup_vec, (n_k_points, n_modes))
-    index_kpp_vec, mupp_vec = tf.unravel_index(nupp_vec, (n_k_points, n_modes))
+        idx_t = torch.as_tensor(sparse_phase.indices, dtype=torch.long, device=device)
+        nup_vec = idx_t[:, 0]
+        nupp_vec = idx_t[:, 1]
 
-    second, second_chi = (evect_tf, _chi_k) if is_plus else (second_minus, second_minus_chi)
-    third = tf.math.conj(tf.gather(evect_tf, index_kpp_full))
-    third_chi = tf.math.conj(tf.gather(_chi_k, index_kpp_full))
+        index_kp_vec = torch.div(nup_vec, n_modes, rounding_mode="floor")
+        mup_vec = nup_vec % n_modes
+        mupp_vec = nupp_vec % n_modes
 
-    chi_prod = tf.einsum("kt,kl->ktl", second_chi, third_chi)
-    chi_prod = tf.reshape(chi_prod, (n_k_points, n_translations**2))
+        if chi_prod is None or second_T is None or third_ev is None:
+            kpp_t = torch.as_tensor(index_kpp_full, dtype=torch.long, device=device)
+            chi_k_t = torch.as_tensor(_chi_k, dtype=torch.complex128, device=device)
+            second_minus_t = torch.as_tensor(second_minus, dtype=torch.complex128, device=device)
+            second_minus_chi_t = torch.as_tensor(second_minus_chi, dtype=torch.complex128, device=device)
+            second, second_chi = (evect_t, chi_k_t) if is_plus else (second_minus_t, second_minus_chi_t)
+            second_T = second.transpose(1, 2).contiguous()
+            third_ev = evect_t[kpp_t].conj()
+            third_chi = chi_k_t[kpp_t].conj()
+            chi_prod = (second_chi.unsqueeze(2) * third_chi.unsqueeze(1)).reshape(
+                n_k_points, n_translations * n_translations
+            )
 
-    if is_sparse:
-        third_nu_tf = tf.sparse.sparse_dense_matmul(third_tf, evect_tf[index_k, :, mu, tf.newaxis])
-    else:
-        third_nu_tf = contract("ijk,i->jk", third_tf, evect_tf[index_k, :, mu], backend="tensorflow")
-        third_nu_tf = tf.reshape(third_nu_tf, (n_translations * n_translations, n_modes, n_modes))
+        if third_nu is None:
+            if is_sparse:
+                third_nu_t = spmm_real_complex(
+                    third_tf, evect_t[index_k, :, mu:mu + 1]
+                ).reshape(n_translations * n_translations, n_modes * n_modes)
+            else:
+                third_dense = torch.as_tensor(third_tf, dtype=torch.complex128, device=device)
+                third_nu_t = torch.tensordot(evect_t[index_k, :, mu], third_dense, dims=([0], [0]))
+                third_nu_t = (
+                    third_nu_t.reshape(n_translations, n_modes, n_translations, n_modes)
+                    .permute(0, 2, 1, 3)
+                    .reshape(n_translations * n_translations, n_modes * n_modes)
+                )
+        else:
+            third_nu_t = third_nu
 
-    third_nu_tf = tf.cast(tf.reshape(third_nu_tf, (n_translations, n_modes, n_translations, n_modes)), dtype=tf.complex128)
-    third_nu_tf = tf.transpose(third_nu_tf, (0, 2, 1, 3))
-    third_nu_tf = tf.reshape(third_nu_tf, (n_translations * n_translations, n_modes, n_modes))
+        scaled_potential = (chi_prod @ third_nu_t).reshape(n_k_points, n_modes, n_modes)
+        scaled_potential = torch.bmm(torch.bmm(second_T, scaled_potential), third_ev)
+        pot_sel = scaled_potential[index_kp_vec, mup_vec, mupp_vec]
 
-    scaled_potential = tf.tensordot(chi_prod, third_nu_tf, (1, 0))
-    scaled_potential = tf.einsum("kij,kim->kjm", scaled_potential, second)
-    scaled_potential = tf.einsum("kjm,kjn->kmn", scaled_potential, third)
-    scaled_potential = tf.gather_nd(scaled_potential, tf.stack([index_kp_vec, mup_vec, mupp_vec], axis=-1))
+        pot_sq = pot_sel.real * pot_sel.real + pot_sel.imag * pot_sel.imag
+        omega_flat = torch.as_tensor(omega, dtype=torch.float64, device=device).reshape(-1)
+        w0 = omega_flat[nu_single]
+        w1 = omega_flat[nup_vec]
+        w2 = omega_flat[nupp_vec]
+        valid_w = (w0 > 0) & (w1 > 0) & (w2 > 0)
+        denom_w = torch.where(valid_w, w0 * w1 * w2, torch.ones_like(w1))
+        pot_times_dirac = torch.where(
+            valid_w,
+            pot_sq * (np.pi * hbar / 4.0 * GAMMA_TO_THZ / n_k_points) / denom_w,
+            torch.zeros_like(w1),
+        )
 
-    pot_times_dirac = tf.cast(tf.abs(scaled_potential) ** 2, dtype=tf.float64)
-    omega_flat = tf.cast(tf.reshape(omega, (-1,)), dtype=tf.float64)
-    w0 = omega_flat[nu_single]
-    w1 = tf.gather(omega_flat, nup_vec)
-    w2 = tf.gather(omega_flat, nupp_vec)
-    valid_w = (w0 > 0) & (w1 > 0) & (w2 > 0)
-    denom_w = tf.where(valid_w, w0 * w1 * w2, tf.ones_like(w1))
-    pot_times_dirac = tf.where(
-        valid_w,
-        pot_times_dirac * (np.pi * hbar / 4 * GAMMA_TO_THZ / n_k_points) / denom_w,
-        tf.zeros_like(w1),
-    )
-
-    # Return as sparse tensor using the same indices as sparse_phase
-    sparse_potential_tensor = tf.SparseTensor(
+    return SparseTensor(
         indices=sparse_phase.indices,
-        values=pot_times_dirac,
-        dense_shape=sparse_phase.dense_shape
+        values=pot_times_dirac.cpu(),
+        dense_shape=sparse_phase.dense_shape,
     )
-    return sparse_potential_tensor
 
 
 
@@ -206,7 +302,8 @@ def calculate_dirac_delta_crystal(
     Returns:
         tuple: Dirac delta function and related indices
     """
-    active_mode = np.asarray(physical_mode, dtype=bool) & (np.asarray(omega) > 0)
+    omega_np = omega.detach().cpu().numpy() if isinstance(omega, torch.Tensor) else np.asarray(omega)
+    active_mode = np.asarray(physical_mode, dtype=bool) & (omega_np > 0)
     if not active_mode[index_k, mu]:
         return None
 
@@ -219,47 +316,48 @@ def calculate_dirac_delta_crystal(
     else:
         raise ValueError("Broadening function not implemented")
 
-    second_sign = int(is_plus) * 2 - 1
-    omegas_difference = tf.abs(
-        omega[index_k, mu] + second_sign * omega[:, :, tf.newaxis] - tf.gather(omega, index_kpp_full)[:, tf.newaxis, :]
+    with torch.inference_mode():
+        device = _resolve_device(sigma_tf, omega)
+        sigma_t = torch.as_tensor(sigma_tf, dtype=torch.float64, device=device)
+        omega_t = torch.as_tensor(omega, dtype=torch.float64, device=device)
+        active_t = torch.as_tensor(active_mode, dtype=torch.bool, device=device)
+        kpp_t = torch.as_tensor(index_kpp_full, dtype=torch.long, device=device)
+
+        second_sign = int(is_plus) * 2 - 1
+        omegas_difference_signed = (
+            omega_t[index_k, mu]
+            + second_sign * omega_t.unsqueeze(2)
+            - omega_t[kpp_t].unsqueeze(1)
+        )
+        condition = (
+            (omegas_difference_signed.abs() < default_delta_threshold * 2.0 * np.pi * sigma_t)
+            & active_t.unsqueeze(2)
+            & active_t[kpp_t].unsqueeze(1)
+        )
+        interactions = torch.nonzero(condition, as_tuple=False)
+
+        if interactions.shape[0] <= 0:
+            return None
+
+        index_kp_vec = interactions[:, 0]
+        index_kpp_vec = kpp_t[index_kp_vec]
+        mup_vec = interactions[:, 1]
+        mupp_vec = interactions[:, 2]
+        omegas_difference_sel = omegas_difference_signed[index_kp_vec, mup_vec, mupp_vec]
+
+        sigma_sel = sigma_t[index_kp_vec, mup_vec, mupp_vec] if sigma_t.ndim != 0 else sigma_t
+        dirac_delta_vals = broadening_function(omegas_difference_sel, 2.0 * np.pi * sigma_sel)
+
+        # Convert to flattened indices to match amorphous format (n_phonons, n_phonons)
+        nup_indices = index_kp_vec * n_modes + mup_vec
+        nupp_indices = index_kpp_vec * n_modes + mupp_vec
+        indices = torch.stack((nup_indices, nupp_indices), dim=-1)
+
+    return SparseTensor(
+        indices=indices.cpu(),
+        values=dirac_delta_vals.cpu(),
+        dense_shape=[n_k_points * n_modes, n_k_points * n_modes],
     )
-
-    condition = (
-        (omegas_difference < default_delta_threshold * 2 * np.pi * sigma_tf)
-        & (active_mode[:, :, np.newaxis])
-        & (active_mode[index_kpp_full, np.newaxis, :])
-    )
-    interactions = tf.where(condition)
-
-    if interactions.shape[0] <= 0:
-        return None
-
-    index_kp_vec = tf.cast(interactions[:, 0], dtype=tf.int32)
-    index_kpp_vec = tf.gather(index_kpp_full, index_kp_vec)
-    mup_vec = tf.cast(interactions[:, 1], dtype=tf.int32)
-    mupp_vec = tf.cast(interactions[:, 2], dtype=tf.int32)
-    coords_1 = tf.stack((index_kp_vec, mup_vec), axis=-1)
-    coords_2 = tf.stack((index_kpp_vec, mupp_vec), axis=-1)
-    omegas_difference_tf = (
-        omega[index_k, mu] + second_sign * tf.gather_nd(omega, coords_1) - tf.gather_nd(omega, coords_2)
-    )
-
-    if sigma_tf.shape != []:
-        coords_3 = tf.stack((index_kp_vec, mup_vec, mupp_vec), axis=-1)
-        sigma_tf = tf.gather_nd(sigma_tf, coords_3)
-    dirac_delta_tf = broadening_function(omegas_difference_tf, 2 * np.pi * sigma_tf)
-    
-    # Convert to flattened indices to match amorphous format (n_phonons, n_phonons)
-    nup_indices = tf.cast(index_kp_vec * n_modes + mup_vec, tf.int64)
-    nupp_indices = tf.cast(index_kpp_vec * n_modes + mupp_vec, tf.int64)
-    
-    sparse_phase = tf.sparse.SparseTensor(tf.stack([
-        nup_indices,
-        nupp_indices,
-    ], axis=-1), dirac_delta_tf,
-        [n_k_points * n_modes, n_k_points * n_modes])
-
-    return sparse_phase
 
 
 def calculate_dirac_delta_amorphous(
@@ -280,7 +378,8 @@ def calculate_dirac_delta_amorphous(
     Returns:
         tuple: Dirac delta function and related indices
     """
-    active_mode = np.asarray(physical_mode, dtype=bool)[0] & (np.asarray(omega)[0] > 0)
+    omega_np = omega.detach().cpu().numpy() if isinstance(omega, torch.Tensor) else np.asarray(omega)
+    active_mode = np.asarray(physical_mode, dtype=bool)[0] & (omega_np[0] > 0)
     if not active_mode[mu]:
         return None
 
@@ -299,31 +398,36 @@ def calculate_dirac_delta_amorphous(
         raise ValueError("Broadening function not implemented")
 
 
-    second_sign = int(is_plus) * 2 - 1
-    omegas_difference = np.abs(omega[0, mu] + second_sign * omega[0, :, np.newaxis] - omega[0, np.newaxis, :])
-    condition = (
-        (omegas_difference < delta_threshold * 2 * np.pi * sigma_tf)
-        & (active_mode[:, np.newaxis])
-        & (active_mode[np.newaxis, :])
+    with torch.inference_mode():
+        device = _resolve_device(sigma_tf, omega)
+        sigma_t = torch.as_tensor(sigma_tf, dtype=torch.float64, device=device)
+        omega_0 = torch.as_tensor(omega[0], dtype=torch.float64, device=device)
+        active_t = torch.as_tensor(active_mode, dtype=torch.bool, device=device)
+
+        second_sign = int(is_plus) * 2 - 1
+        omegas_difference = torch.abs(
+            omega_0[mu] + second_sign * omega_0.unsqueeze(1) - omega_0.unsqueeze(0)
+        )
+        condition = (
+            (omegas_difference < delta_threshold * 2.0 * np.pi * sigma_t)
+            & active_t.unsqueeze(1)
+            & active_t.unsqueeze(0)
+        )
+        interactions = torch.nonzero(condition, as_tuple=False)
+
+        if interactions.shape[0] <= 0:
+            return None
+
+        mup_vec = interactions[:, 0]
+        mupp_vec = interactions[:, 1]
+        omegas_difference_sel = omegas_difference[mup_vec, mupp_vec]
+        sparse_phase_vals = broadening_function(omegas_difference_sel, 2.0 * np.pi * sigma_t)
+
+    return SparseTensor(
+        indices=interactions.cpu(),
+        values=sparse_phase_vals.cpu(),
+        dense_shape=[n_phonons, n_phonons],
     )
-    interactions = tf.where(condition)
-
-    if interactions.shape[0] <= 0:
-        return None
-
-    mup_vec = interactions[:, 0]
-    mupp_vec = interactions[:, 1]
-
-    omegas_difference_tf = tf.abs(omega[0, mu] + second_sign * omega[0, mup_vec] - omega[0, mupp_vec])
-    sparse_phase = broadening_function(omegas_difference_tf, 2 * np.pi * sigma_tf)
-
-    sparse_phase = tf.sparse.SparseTensor(tf.stack([
-        tf.cast(mup_vec, tf.int64),
-        tf.cast(mupp_vec, tf.int64),
-    ], axis=-1), sparse_phase,
-        [n_phonons, n_phonons])
-
-    return sparse_phase
 
 
 # ---------------------------------------------------------------------------
@@ -348,15 +452,15 @@ def calculate_broadening_shengbte(velocity_tf, cell_inv, k_size, index_kpp_vec):
           sigma = scalebroad * base_sigma(vel_j - velocity(:, k, ss_p))
 
     Args:
-        velocity_tf (tf.Tensor):   shape (n_k, n_m, 3), mode velocities
-        cell_inv    (np.ndarray):  shape (3, 3), inverse unit cell; rows are the
-                                   reciprocal basis vectors (no 2π)
-        k_size      (array-like):  shape (3,), mesh dimensions
-        index_kpp_vec (tf.Tensor): shape (n_k,) int — for each q' index,
-                                   the corresponding q'' = q ± q' index
+        velocity_tf (torch.Tensor):   shape (n_k, n_m, 3), mode velocities
+        cell_inv    (np.ndarray):     shape (3, 3), inverse unit cell; rows are the
+                                      reciprocal basis vectors (no 2π)
+        k_size      (array-like):     shape (3,), mesh dimensions
+        index_kpp_vec (torch.Tensor): shape (n_k,) int — for each q' index,
+                                      the corresponding q'' = q ± q' index
 
     Returns:
-        tf.Tensor, shape (n_k, n_m, n_m): per-pair σ
+        torch.Tensor, shape (n_k, n_m, n_m): per-pair σ
 
     Notes
     -----
@@ -374,10 +478,14 @@ def calculate_broadening_shengbte(velocity_tf, cell_inv, k_size, index_kpp_vec):
     the Boltzmann transport equation for phonons.* Comput. Phys. Commun.
     **185**, 1747-1758 (2014). doi:10.1016/j.cpc.2014.02.015
     """
-    velocity_difference = velocity_tf[:, :, tf.newaxis, :] - tf.gather(velocity_tf, index_kpp_vec)[:, tf.newaxis, :, :]
-    delta_k = cell_inv / k_size
-    base_sigma = tf.reduce_sum((tf.tensordot(velocity_difference, delta_k, [-1, 1])) ** 2, axis=-1)
-    base_sigma = tf.sqrt(base_sigma / 6.0)
+    with torch.inference_mode():
+        device = _resolve_device(velocity_tf)
+        vel_t = torch.as_tensor(velocity_tf, dtype=torch.float64, device=device)
+        kpp_t = torch.as_tensor(index_kpp_vec, dtype=torch.long, device=device)
+        delta_k_t = torch.as_tensor(np.asarray(cell_inv) / np.asarray(k_size), dtype=torch.float64, device=device)
+        v_proj = torch.matmul(vel_t, delta_k_t.T)
+        v_diff = v_proj.unsqueeze(2) - v_proj[kpp_t].unsqueeze(1)
+        base_sigma = torch.sqrt((v_diff * v_diff).sum(dim=-1) / 6.0)
     return base_sigma
 
 
@@ -598,15 +706,19 @@ def combine_sigma_triplet_tdep(sigma_mode, index_k, mu, index_kpp_full):
     coming from `adaptive_sigma(radius, vel_i, default_smearing[b_i], scale)`.
 
     Args:
-        sigma_mode     (tf.Tensor): shape (n_k, n_m), per-mode σ
-        index_k        (int):       q-point index of the "central" mode
-        mu             (int):       mode index of the "central" mode
-        index_kpp_full (tf.Tensor): shape (n_k,) int — q''(q') partner index
+        sigma_mode     (torch.Tensor): shape (n_k, n_m), per-mode σ
+        index_k        (int):          q-point index of the "central" mode
+        mu             (int):          mode index of the "central" mode
+        index_kpp_full (torch.Tensor): shape (n_k,) int — q''(q') partner index
 
     Returns:
-        tf.Tensor, shape (n_k, n_m, n_m): triplet σ indexed by (q', μ', μ'').
+        torch.Tensor, shape (n_k, n_m, n_m): triplet σ indexed by (q', μ', μ'').
     """
-    sig1_sq = sigma_mode[index_k, mu] ** 2                               # scalar
-    sig2_sq = sigma_mode[:, :, tf.newaxis] ** 2                          # (n_k, n_m, 1)
-    sig3_sq = tf.gather(sigma_mode, index_kpp_full)[:, tf.newaxis, :] ** 2  # (n_k, 1, n_m)
-    return tf.sqrt(sig1_sq + sig2_sq + sig3_sq)
+    with torch.inference_mode():
+        device = _resolve_device(sigma_mode)
+        sigma_t = torch.as_tensor(sigma_mode, dtype=torch.float64, device=device)
+        kpp_t = torch.as_tensor(index_kpp_full, dtype=torch.long, device=device)
+        sig1_sq = sigma_t[index_k, mu].square()
+        sig2_sq = sigma_t.square().unsqueeze(2)
+        sig3_sq = sigma_t[kpp_t].square().unsqueeze(1)
+        return torch.sqrt(sig1_sq + sig2_sq + sig3_sq)

@@ -240,7 +240,7 @@ def test_phonons_mesh_thermal_window_and_gamma_exclusions(is_nw):
 
 def test_transport_zero_and_negative_frequencies_masked_before_division():
     """Velocity, diffusivity, Dirac-delta selection, and sparse_potential mask omega <= 0 before division (#343)."""
-    import tensorflow as tf
+    import torch
     from kaldo.conductivity import calculate_diffusivity
     from kaldo.controllers import anharmonic as aha
     from kaldo.controllers.dirac_kernel import lorentz_delta
@@ -273,8 +273,8 @@ def test_transport_zero_and_negative_frequencies_masked_before_division():
     # 3. calculate_dirac_delta_crystal / amorphous & sparse_potential_mu guard omega <= 0.
     omega_2d = np.array([[0.0, -2.0, 2.0, 4.0]], dtype=np.float64)
     phys_2d = np.ones((1, 4), dtype=bool)
-    sigma_tf = tf.constant(1.0, dtype=tf.float64)
-    index_kpp = tf.constant([0], dtype=tf.int32)
+    sigma_tf = torch.tensor(1.0, dtype=torch.float64)
+    index_kpp = torch.tensor([0], dtype=torch.long)
     assert (
         aha.calculate_dirac_delta_crystal(
             omega_2d, phys_2d, sigma_tf, "gauss", index_kpp, 0, 0, 1, 1, 4
@@ -304,14 +304,14 @@ def test_transport_zero_and_negative_frequencies_masked_before_division():
     )
 
     # Direct sparse_potential_mu call with a synthetic index hitting omega == 0 masks before division.
-    fake_phase = tf.SparseTensor(
-        indices=tf.constant([[0, 2], [2, 3]], dtype=tf.int64),
-        values=tf.constant([1.0, 1.0], dtype=tf.float64),
+    fake_phase = aha.SparseTensor(
+        indices=torch.tensor([[0, 2], [2, 3]], dtype=torch.int64),
+        values=torch.tensor([1.0, 1.0], dtype=torch.float64),
         dense_shape=[4, 4],
     )
-    eye_evec = tf.cast(tf.eye(4)[tf.newaxis, :, :], tf.complex128)
-    chi = tf.ones((1, 1), dtype=tf.complex128)
-    third_dense = tf.ones((4, 4, 4), dtype=tf.complex128)
+    eye_evec = torch.eye(4, dtype=torch.complex128).unsqueeze(0)
+    chi = torch.ones((1, 1), dtype=torch.complex128)
+    third_dense = torch.ones((4, 4, 4), dtype=torch.complex128)
     sp_pot = aha.sparse_potential_mu(
         nu_single=2,
         evect_tf=eye_evec,
@@ -335,6 +335,46 @@ def test_transport_zero_and_negative_frequencies_masked_before_division():
     assert np.all(np.isfinite(vals))
     assert vals[0] == 0.0
     assert vals[1] > 0.0
+
+    # Sparse fallback (third_nu=None) must match cached third_nu and dense layout for n_t > 1.
+    rng = np.random.default_rng(0)
+    n_m, n_t = 3, 2
+    third_arr = rng.normal(size=(n_m, n_t * n_m, n_t * n_m))
+    # Build CSR with production (t1, t2, m1, m2) pre-permuted row ordering.
+    flat = third_arr.reshape(n_m, n_t, n_m, n_t, n_m).transpose(1, 3, 2, 4, 0).reshape(-1, n_m)
+    rows, cols = np.nonzero(flat)
+    third_csr = aha.build_csr_tensor(rows, cols, flat[rows, cols], flat.shape, torch.device("cpu"))
+    ev2 = torch.as_tensor(
+        rng.normal(size=(1, n_m, n_m)) + 1j * rng.normal(size=(1, n_m, n_m)),
+        dtype=torch.complex128,
+        device="cpu",
+    )
+    chi2 = torch.as_tensor(
+        np.exp(2j * np.pi * rng.uniform(size=(1, n_t))), dtype=torch.complex128, device="cpu"
+    )
+    phase2 = aha.SparseTensor(
+        indices=torch.tensor([[0, 1], [1, 2]], dtype=torch.int64),
+        values=torch.tensor([1.0, 1.0], dtype=torch.float64),
+        dense_shape=[n_m, n_m],
+    )
+    omega2 = torch.tensor([[1.0, 2.0, 3.0]], dtype=torch.float64)
+    kpp2 = torch.tensor([0], dtype=torch.long)
+    cached_third_nu = aha.spmm_real_complex(third_csr, ev2[0, :, 1:2]).reshape(n_t * n_t, n_m * n_m)
+    pot_cached = aha.sparse_potential_mu(
+        1, ev2, phase2, 0, 1, 1, n_m, 1, True, kpp2, chi2, ev2, chi2,
+        third_csr, n_t, omega2, units._hbar, third_nu=cached_third_nu,
+    )
+    pot_fallback = aha.sparse_potential_mu(
+        1, ev2, phase2, 0, 1, 1, n_m, 1, True, kpp2, chi2, ev2, chi2,
+        third_csr, n_t, omega2, units._hbar, third_nu=None,
+    )
+    pot_dense = aha.sparse_potential_mu(
+        1, ev2, phase2, 0, 1, 1, n_m, 1, False, kpp2, chi2, ev2, chi2,
+        torch.as_tensor(third_arr, dtype=torch.complex128, device="cpu"),
+        n_t, omega2, units._hbar, third_nu=None,
+    )
+    np.testing.assert_allclose(pot_fallback.values.numpy(), pot_cached.values.numpy(), rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(pot_fallback.values.numpy(), pot_dense.values.numpy(), rtol=1e-12, atol=1e-14)
 
 
 def test_free_energy_warning_distinguishes_gamma_acoustic_roundoff_from_unstable_modes(caplog):
