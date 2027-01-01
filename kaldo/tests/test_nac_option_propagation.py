@@ -11,6 +11,7 @@ import kaldo.phonons as phonons_module
 from kaldo.conductivity import Conductivity
 from kaldo.forceconstants import ForceConstants
 from kaldo.phonons import Phonons
+from kaldo.tests.test_amorphous_streaming_projection import _make_synthetic_amorphous_fc
 
 
 @pytest.fixture
@@ -136,3 +137,17 @@ def test_qhgk_propagates_nac_bvk_matrix(monkeypatch) -> None:
 
     with pytest.raises(ExpectedConstruction):
         conductivity.calculate_conductivity_and_diffusivity_qhgk()
+
+
+@pytest.mark.parametrize("is_nac", [True, None])
+def test_qhgk_of_a_polar_glass_is_refused(is_nac):
+    """Born charges in the input switch the correction on by themselves; the flux operator does not include it."""
+    forceconstants = _make_synthetic_amorphous_fc()
+    second = forceconstants.second
+    second.value = second.value[None]
+    second.atoms.info["dielectric"] = 5 * np.eye(3)
+    second.atoms.set_array("charges", np.array([np.eye(3), -np.eye(3)] * (len(second.atoms) // 2)))
+    phonons = Phonons(
+        forceconstants=forceconstants, temperature=300, third_bandwidth=0.25, storage="memory", is_nac=is_nac)
+    with pytest.raises(NotImplementedError, match="heat-flux operator"):
+        Conductivity(phonons=phonons, method="qhgk", storage="memory", diffusivity_bandwidth=0.1).conductivity

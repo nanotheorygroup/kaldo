@@ -52,6 +52,11 @@ def _torch_device(n_modes):
     return torch.device("cpu")
 
 
+def signed_frequency(eigenvalues):
+    """Return the frequencies in THz of dynamical-matrix eigenvalues; those of negative ones are negative."""
+    return (np.abs(eigenvalues) ** 0.5 * np.sign(eigenvalues) / (np.pi * 2.0)).real
+
+
 def degenerate_groups(frequencies, tolerance=DEGENERACY_TOLERANCE):
     """Partition sorted mode frequencies into degenerate index slices.
 
@@ -246,17 +251,7 @@ class _HarmonicIFCInterpolation:
         """
         q_point = np.asarray(q_point, dtype=float)
         n_atoms = len(self.positions)
-        atom_is, atom_js, blocks, translations, displacements, weights = (
-            self._assembly
-        )
-        if distance_threshold is not None:
-            kept = np.linalg.norm(displacements, axis=1) < distance_threshold
-            atom_is, atom_js, blocks = atom_is[kept], atom_js[kept], blocks[kept]
-            translations, displacements, weights = (
-                translations[kept],
-                displacements[kept],
-                weights[kept],
-            )
+        atom_is, atom_js, blocks, translations, displacements, weights = self._rows_within(distance_threshold)
         phases = np.exp(2j * np.pi * (translations @ q_point))
         contributions = (weights * phases)[:, None, None] * blocks
         # Unbuffered scatter adds apply strictly in row order, keeping the
@@ -275,6 +270,35 @@ class _HarmonicIFCInterpolation:
             dynamical.transpose(0, 2, 1, 3).reshape(n_modes, n_modes),
             derivatives.transpose(0, 1, 3, 2, 4).reshape(3, n_modes, n_modes),
         )
+
+    def gamma_matrix(self, distance_threshold=None):
+        """Return the real dynamical matrix at Gamma, equal to that of :meth:`matrices`, without the derivatives."""
+        atom_is, atom_js, blocks, _, _, weights = self._rows_within(distance_threshold)
+        n_atoms = len(self.positions)
+        dynamical = np.zeros((n_atoms, n_atoms, 3, 3), dtype=np.float64)
+        np.add.at(dynamical, (atom_is, atom_js), weights[:, None, None] * blocks)
+        return dynamical.transpose(0, 2, 1, 3).reshape(3 * n_atoms, 3 * n_atoms)
+
+    def gamma_derivatives(self, distance_threshold=None):
+        """Return the entries of the real derivatives along x, y and z at Gamma, those of :meth:`matrices`.
+
+        Returns
+        -------
+        rows, columns, values : arrays (n_entries,), (n_entries,), (n_entries, 3)
+            Entries of the same place, from several images of an atom, are to be summed.
+        """
+        atom_is, atom_js, blocks, _, displacements, weights = self._rows_within(distance_threshold)
+        rows, columns = np.broadcast_arrays(
+            3 * atom_is[:, None, None] + np.arange(3)[:, None], 3 * atom_js[:, None, None] + np.arange(3))
+        values = -(displacements * weights[:, None])[:, None, None, :] * np.asarray(blocks)[..., None]
+        return rows.reshape(-1), columns.reshape(-1), values.reshape(-1, 3)
+
+    def _rows_within(self, distance_threshold):
+        """Return the rows of ``_assembly`` with atoms closer than ``distance_threshold``, or all."""
+        if distance_threshold is None:
+            return self._assembly
+        kept = np.linalg.norm(self._assembly[4], axis=1) < distance_threshold
+        return tuple(rows[kept] for rows in self._assembly)
 
     def real_space_moments(self, distance_threshold=None):
         """Return first and second Cartesian moments of the ordinary IFCs.
@@ -431,6 +455,7 @@ class HarmonicWithQ(Observable, Storable):
         is_nac=None,
         nac_bvk_supercell_matrix=None,
         nac_q_direction=(1, 0, 0),
+        frequency=None,
         *kargs,
         **kwargs,
     ):
@@ -455,6 +480,9 @@ class HarmonicWithQ(Observable, Storable):
         ``nac_q_direction`` is a reduced reciprocal direction used only for
         the directional Gamma limit. ``nac_bvk_supercell_matrix`` identifies
         the force-constant BvK grid; it is not a request to remesh IFCs.
+
+        ``frequency`` takes the ``(n_modes,)`` frequencies in THz if they are
+        known already, so that they are not calculated again.
         """
         super().__init__(folder=folder, *kargs, **kwargs)
         # Input arguments
@@ -496,6 +524,7 @@ class HarmonicWithQ(Observable, Storable):
             self.ifc_interpolation_resolved = resolve_ifc_interpolation(
                 self.second, self.ifc_interpolation
             )
+        self._given_frequency = frequency
         self._ifc_interpolation_plan = None
         self._ifc_interpolation_plan_key = None
         self._ifc_matrices = None
@@ -888,9 +917,9 @@ class HarmonicWithQ(Observable, Storable):
         Negative dynamical-matrix eigenvalues represent imaginary modes.  kALDo
         retains their sign instead of discarding that stability information.
         """
-        eigenvals = self.calculate_eigensystem(only_eigenvals=True)
-        frequency = np.abs(eigenvals) ** 0.5 * np.sign(eigenvals) / (np.pi * 2.0)
-        return frequency.real
+        if self._given_frequency is not None:
+            return np.asarray(self._given_frequency)
+        return signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
 
     def _get_ifc_interpolation_plan(self):
         """Build or synchronize the q-independent ordinary-IFC Fourier plan.
@@ -1030,6 +1059,21 @@ class HarmonicWithQ(Observable, Storable):
             derivative = derivative.real
         return derivative
 
+    def _require_flux_operator(self):
+        if self.is_nac:
+            raise NotImplementedError(
+                "the heat-flux operator is not defined on the non-analytic "
+                "path yet: the NAC derivative is a Hermitian finite "
+                "difference while the flux projection consumes the ordinary "
+                "kernel's imaginary parts. Group velocities are unaffected. "
+                "Pass is_nac=False for sij-based diffusivity."
+            )
+
+    def gamma_flux_derivatives(self):
+        """Return the entries of the derivatives in :meth:`calculate_sij` for a glass, see ``gamma_derivatives``."""
+        self._require_flux_operator()
+        return self._get_ifc_interpolation_plan().gamma_derivatives(self.distance_threshold)
+
     def calculate_sij(self, direction):
         """Project a dynamical-matrix derivative into the phonon eigenbasis.
 
@@ -1043,14 +1087,7 @@ class HarmonicWithQ(Observable, Storable):
         direction : int
             Cartesian derivative direction: 0, 1, or 2.
         """
-        if self.is_nac:
-            raise NotImplementedError(
-                "the heat-flux operator is not defined on the non-analytic "
-                "path yet: the NAC derivative is a Hermitian finite "
-                "difference while the flux projection consumes the ordinary "
-                "kernel's imaginary parts. Group velocities are unaffected. "
-                "Pass is_nac=False for sij-based diffusivity."
-            )
+        self._require_flux_operator()
         q_point = self.q_point
         shape = (3 * self.atoms.positions.shape[0], 3 * self.atoms.positions.shape[0])
         if self.is_amorphous and (self.q_point == np.array([0, 0, 0])).all():
@@ -1160,6 +1197,9 @@ class HarmonicWithQ(Observable, Storable):
 
     def calculate_dynmat_fourier(self):
         """Fourier transform IFCs using the selected translation convention."""
+        if self.is_amorphous and (self.q_point == np.array([0, 0, 0])).all():
+            log_size((self.n_modes, self.n_modes), float, name='dynmat_fourier')
+            return self._get_ifc_interpolation_plan().gamma_matrix(self.distance_threshold)
         log_size((self.n_modes, self.n_modes), complex, name='dynmat_fourier')
         dynamical, _ = self._get_ifc_matrices()
         if (self.q_point == np.array([0, 0, 0])).all():

@@ -22,6 +22,14 @@ from kaldo.storable import lazy_property, Storable
 #     and phase_space arrays a user reads therefore carry this internal
 #     convention factor; bandwidth, heat capacity, and conductivity do not.
 CLASSICAL_HBAR_SCALE = 1e-6
+# Relative difference of two frequencies below which the heat capacity of the pair takes its limit.
+EQUAL_FREQUENCY_TOLERANCE = 1e-6
+
+
+def temperature_label(temperature):
+    """Return the folder name of a temperature: ``300`` for whole kelvins, else all digits, such as ``300.2``."""
+    temperature = float(temperature)
+    return str(int(temperature)) if temperature.is_integer() else repr(temperature)
 
 
 def _active_thermal_modes(owner):
@@ -61,7 +69,7 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
     def _get_folder_path_components(self, label):
         components = []
         if '<temperature>' in label:
-            components.append(str(int(self.temperature)))
+            components.append(temperature_label(self.temperature))
         if '<statistics>' in label:
             components.append('classic' if self.is_classic else 'quantum')
         return components
@@ -109,7 +117,7 @@ class HarmonicWithQTemp(hwq.HarmonicWithQ):
             np.maximum(np.abs(frequencies[:, np.newaxis]), np.abs(frequencies[np.newaxis, :])),
             1.0,
         )
-        mask_degeneracy = np.abs(diff_omega) <= 1e-6 * freq_scale
+        mask_degeneracy = np.abs(diff_omega) <= EQUAL_FREQUENCY_TOLERANCE * freq_scale
 
         # Mask degenerate and excluded pairs before division.
         diff_omega_safe = np.where(mask_degeneracy | ~active_2d, 1.0, diff_omega)
