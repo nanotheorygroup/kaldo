@@ -336,6 +336,46 @@ def test_transport_zero_and_negative_frequencies_masked_before_division():
     assert vals[0] == 0.0
     assert vals[1] > 0.0
 
+    # Sparse fallback (third_nu=None) must match cached third_nu and dense layout for n_t > 1.
+    rng = np.random.default_rng(0)
+    n_m, n_t = 3, 2
+    third_arr = rng.normal(size=(n_m, n_t * n_m, n_t * n_m))
+    # Build CSR with production (t1, t2, m1, m2) pre-permuted row ordering.
+    flat = third_arr.reshape(n_m, n_t, n_m, n_t, n_m).transpose(1, 3, 2, 4, 0).reshape(-1, n_m)
+    rows, cols = np.nonzero(flat)
+    third_csr = aha.build_csr_tensor(rows, cols, flat[rows, cols], flat.shape, torch.device("cpu"))
+    ev2 = torch.as_tensor(
+        rng.normal(size=(1, n_m, n_m)) + 1j * rng.normal(size=(1, n_m, n_m)),
+        dtype=torch.complex128,
+        device="cpu",
+    )
+    chi2 = torch.as_tensor(
+        np.exp(2j * np.pi * rng.uniform(size=(1, n_t))), dtype=torch.complex128, device="cpu"
+    )
+    phase2 = aha.SparseTensor(
+        indices=torch.tensor([[0, 1], [1, 2]], dtype=torch.int64),
+        values=torch.tensor([1.0, 1.0], dtype=torch.float64),
+        dense_shape=[n_m, n_m],
+    )
+    omega2 = torch.tensor([[1.0, 2.0, 3.0]], dtype=torch.float64)
+    kpp2 = torch.tensor([0], dtype=torch.long)
+    cached_third_nu = aha.spmm_real_complex(third_csr, ev2[0, :, 1:2]).reshape(n_t * n_t, n_m * n_m)
+    pot_cached = aha.sparse_potential_mu(
+        1, ev2, phase2, 0, 1, 1, n_m, 1, True, kpp2, chi2, ev2, chi2,
+        third_csr, n_t, omega2, units._hbar, third_nu=cached_third_nu,
+    )
+    pot_fallback = aha.sparse_potential_mu(
+        1, ev2, phase2, 0, 1, 1, n_m, 1, True, kpp2, chi2, ev2, chi2,
+        third_csr, n_t, omega2, units._hbar, third_nu=None,
+    )
+    pot_dense = aha.sparse_potential_mu(
+        1, ev2, phase2, 0, 1, 1, n_m, 1, False, kpp2, chi2, ev2, chi2,
+        torch.as_tensor(third_arr, dtype=torch.complex128, device="cpu"),
+        n_t, omega2, units._hbar, third_nu=None,
+    )
+    np.testing.assert_allclose(pot_fallback.values.numpy(), pot_cached.values.numpy(), rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(pot_fallback.values.numpy(), pot_dense.values.numpy(), rtol=1e-12, atol=1e-14)
+
 
 def test_free_energy_warning_distinguishes_gamma_acoustic_roundoff_from_unstable_modes(caplog):
     """Tiny negative Gamma acoustic roundoff does not warn as structural instability; real unstable modes do (#343)."""

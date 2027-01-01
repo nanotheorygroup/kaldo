@@ -145,9 +145,13 @@ def get_executor(backend='process', n_workers=None, mp_context=None,
         Number of worker processes. ``None`` uses all available CPUs.
     mp_context : multiprocessing context or None
         Start method for worker processes. If ``None`` (default), picks
-        ``spawn`` when CUDA is active in this process (required for
-        torch/GPU calculators) and the platform default otherwise. Only
-        used by the ``'process'`` backend.
+        ``spawn`` when PyTorch/TensorFlow is imported or CUDA is available
+        (avoiding deadlocks and stale GPU/thread-pool state across ``fork``)
+        and the platform default otherwise. Because ``spawn`` re-imports the
+        entry-point module, interactive/``<stdin>`` sessions should either
+        use ``backend='serial'``, run from a file guarded by
+        ``if __name__ == '__main__':``, or pass an explicit ``mp_context``
+        for CPU-only workloads. Only used by the ``'process'`` backend.
     worker_threads : int or None
         Cap each worker's native OpenMP / MKL / OpenBLAS thread pool.
         Default ``1`` — the right choice for calculators that already

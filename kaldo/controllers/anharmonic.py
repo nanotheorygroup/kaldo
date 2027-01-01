@@ -181,9 +181,11 @@ def sparse_potential_mu(
     is_plus : bool
         Select absorption when true and decay when false.
     third_tf : torch.Tensor
-        IFC3 reshaped so its two translation axes each have length
-        ``n_translations`` (real ``float64`` CSR when ``is_sparse=True`` or
-        dense rank-3 tensor when ``is_sparse=False``).
+        Third-order force constants reshaped for ``n_translations``: a real
+        ``float64`` CSR tensor with rows pre-permuted to ``(t1, t2, m1, m2)``
+        when ``is_sparse=True``, or a dense rank-3 tensor with shape
+        ``(n_modes, n_translations * n_modes, n_translations * n_modes)`` when
+        ``is_sparse=False``.
     _chi_k : torch.Tensor
         Fourier phases ``exp(2*pi*i*q.R)`` with shape
         ``(n_q, n_translations)``.
@@ -225,12 +227,9 @@ def sparse_potential_mu(
 
         if third_nu is None:
             if is_sparse:
-                third_nu_t = spmm_real_complex(third_tf, evect_t[index_k, :, mu:mu + 1])
-                third_nu_t = (
-                    third_nu_t.reshape(n_translations, n_modes, n_translations, n_modes)
-                    .permute(0, 2, 1, 3)
-                    .reshape(n_translations * n_translations, n_modes * n_modes)
-                )
+                third_nu_t = spmm_real_complex(
+                    third_tf, evect_t[index_k, :, mu:mu + 1]
+                ).reshape(n_translations * n_translations, n_modes * n_modes)
             else:
                 third_dense = torch.as_tensor(third_tf, dtype=torch.complex128, device=device)
                 third_nu_t = torch.tensordot(evect_t[index_k, :, mu], third_dense, dims=([0], [0]))
