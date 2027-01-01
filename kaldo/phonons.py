@@ -10,6 +10,7 @@ import warnings
 
 from kaldo.storable import (
     FOLDER_NAME,
+    LAZY_PREFIX,
     Storable,
     _get_storage_format,
     frequency_filter_components,
@@ -31,6 +32,10 @@ from kaldo.observables.harmonic_with_q import (
 from kaldo.observables.harmonic_with_q_temp import HarmonicWithQTemp, CLASSICAL_HBAR_SCALE
 from kaldo.forceconstants import ForceConstants
 import kaldo.controllers.anharmonic as aha
+from kaldo.controllers.amorphous_projection import (
+    stream_amorphous_ps_and_gamma,
+    validate_amorphous_sigma,
+)
 import torch
 import kaldo.controllers.isotopic as isotopic
 from concurrent.futures import as_completed
@@ -1981,9 +1986,43 @@ class Phonons(Storable):
         # by scaling the potential with the matching factor.
         hbar_factor = CLASSICAL_HBAR_SCALE if self.is_classic else 1
 
+        if self._is_amorphous:
+            sigma_val = validate_amorphous_sigma(self.third_bandwidth)
+            cached_sparse = getattr(self, LAZY_PREFIX + '_sparse_phase_and_potential', None)
+            if cached_sparse is not None:
+                sparse_phase, sparse_potential = cached_sparse
+            else:
+                sparse_label = '<third_bandwidth>/<broadening_shape>/<broadening_kernel>/<use_q_symmetry>'
+                sparse_fmt = _get_storage_format(self, '_sparse_phase_and_potential')
+                has_disk_cache = (
+                    sparse_fmt != 'memory'
+                    and os.path.isfile(
+                        os.path.join(
+                            self.get_folder_from_label(sparse_label),
+                            '_sparse_phase_and_potential_mu_list.npy',
+                        )
+                    )
+                )
+                if not has_disk_cache:
+                    return stream_amorphous_ps_and_gamma(
+                        third=self.forceconstants.third,
+                        eigenvectors=self._rescaled_eigenvectors[0],
+                        omega=self.omega[0],
+                        physical_mode=self.physical_mode.reshape(-1),
+                        population=population_flat,
+                        sigma=sigma_val,
+                        broadening_shape=self.broadening_shape,
+                        is_balanced=self.is_balanced,
+                        hbar_factor=hbar_factor,
+                        is_gamma_tensor_enabled=self.is_gamma_tensor_enabled,
+                    )
+                sparse_phase, sparse_potential = self._sparse_phase_and_potential
+        else:
+            sparse_phase, sparse_potential = self._sparse_phase_and_potential
+
         ps_and_gamma = aha.calculate_ps_and_gamma(
-            self.sparse_phase,
-            self.sparse_potential,
+            sparse_phase,
+            sparse_potential,
             population_flat,
             self.is_balanced,
             self.n_phonons,
@@ -2074,12 +2113,13 @@ class Phonons(Storable):
         # Cap block scratch (third_blk + scaled_blk) at ~256 MB.
         block_size = max(1, min(32, int((256 * 1024 ** 2) // max(1, 2 * n_modes * n_modes * 8))))
 
+        sigma_val = validate_amorphous_sigma(self.third_bandwidth)
         with torch.inference_mode():
             evect_t = torch.as_tensor(rescaled_eigenvectors[0], dtype=torch.float64, device=device)
             evect_T = evect_t.T.contiguous()
             omega_t = torch.as_tensor(omega, dtype=torch.float64, device=device)
             omega_0 = omega_t[0]
-            sigma_t = torch.tensor(self.third_bandwidth, dtype=torch.float64, device=device)
+            sigma_t = torch.tensor(sigma_val, dtype=torch.float64, device=device)
             third_csr = aha.build_csr_tensor(
                 third_rows, third_cols, third_data, (n_modes * n_modes, n_modes), device
             )
