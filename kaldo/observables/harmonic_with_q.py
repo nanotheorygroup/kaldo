@@ -52,8 +52,8 @@ def _torch_device(n_modes):
     return torch.device("cpu")
 
 
-def signed_frequency(eigenvalues):
-    """Return the frequencies in THz of dynamical-matrix eigenvalues; those of negative ones are negative."""
+def _signed_frequency(eigenvalues):
+    """Return signed THz frequencies from dynamical-matrix eigenvalues (negative for imaginary modes)."""
     return (np.abs(eigenvalues) ** 0.5 * np.sign(eigenvalues) / (np.pi * 2.0)).real
 
 
@@ -455,7 +455,6 @@ class HarmonicWithQ(Observable, Storable):
         is_nac=None,
         nac_bvk_supercell_matrix=None,
         nac_q_direction=(1, 0, 0),
-        frequency=None,
         *kargs,
         **kwargs,
     ):
@@ -480,9 +479,6 @@ class HarmonicWithQ(Observable, Storable):
         ``nac_q_direction`` is a reduced reciprocal direction used only for
         the directional Gamma limit. ``nac_bvk_supercell_matrix`` identifies
         the force-constant BvK grid; it is not a request to remesh IFCs.
-
-        ``frequency`` takes the ``(n_modes,)`` frequencies in THz if they are
-        known already, so that they are not calculated again.
         """
         super().__init__(folder=folder, *kargs, **kwargs)
         # Input arguments
@@ -524,7 +520,7 @@ class HarmonicWithQ(Observable, Storable):
             self.ifc_interpolation_resolved = resolve_ifc_interpolation(
                 self.second, self.ifc_interpolation
             )
-        self._given_frequency = frequency
+        self._given_frequency = None
         self._ifc_interpolation_plan = None
         self._ifc_interpolation_plan_key = None
         self._ifc_matrices = None
@@ -918,8 +914,11 @@ class HarmonicWithQ(Observable, Storable):
         retains their sign instead of discarding that stability information.
         """
         if self._given_frequency is not None:
-            return np.asarray(self._given_frequency)
-        return signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
+            freq = np.asarray(self._given_frequency, dtype=np.float64).reshape(-1)
+            if freq.shape != (self.n_modes,):
+                raise ValueError(f"cached frequency shape {freq.shape} != ({self.n_modes},)")
+            return freq
+        return _signed_frequency(self.calculate_eigensystem(only_eigenvals=True))
 
     def _get_ifc_interpolation_plan(self):
         """Build or synchronize the q-independent ordinary-IFC Fourier plan.
@@ -1069,8 +1068,8 @@ class HarmonicWithQ(Observable, Storable):
                 "Pass is_nac=False for sij-based diffusivity."
             )
 
-    def gamma_flux_derivatives(self):
-        """Return the entries of the derivatives in :meth:`calculate_sij` for a glass, see ``gamma_derivatives``."""
+    def _gamma_flux_derivatives(self):
+        """Return sparse Gamma-point dynamical-matrix derivative entries for amorphous QHGK."""
         self._require_flux_operator()
         return self._get_ifc_interpolation_plan().gamma_derivatives(self.distance_threshold)
 

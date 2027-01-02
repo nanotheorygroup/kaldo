@@ -144,6 +144,7 @@ def test_qhgk_of_a_polar_glass_is_refused(is_nac):
     """Born charges in the input switch the correction on by themselves; the flux operator does not include it."""
     forceconstants = _make_synthetic_amorphous_fc()
     second = forceconstants.second
+    second.storage = "memory"
     second.value = second.value[None]
     second.atoms.info["dielectric"] = 5 * np.eye(3)
     second.atoms.set_array("charges", np.array([np.eye(3), -np.eye(3)] * (len(second.atoms) // 2)))

@@ -10,7 +10,6 @@ linearized collision operator from the projected matrix elements.
 """
 
 from dataclasses import dataclass
-from pathlib import Path
 import warnings
 
 import numpy as np
@@ -28,8 +27,6 @@ logging = get_logger()
 GAMMA_TO_THZ = 1e11 * units.mol * (units.mol / (10 * units.J)) ** 2
 HBAR = units._hbar
 THZ_TO_MEV = units.J * HBAR * 2 * np.pi * 1e15
-_MODES_PER_CARD = 2048  # vibrations of a glass for each card that takes part
-_LEAST_FREE_SHARE = 0.8  # of the largest free memory of all cards
 
 
 @dataclass(frozen=True)
@@ -68,69 +65,10 @@ def get_torch_device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def glass_devices(n_modes):
-    """Return the devices that share the work on a glass with ``n_modes`` vibrations.
-
-    That is the usual one, or several CUDA cards when each gets at least ``_MODES_PER_CARD`` vibrations. Only cards of
-    the same model as the usual one take part, and only with nearly as much free memory as the emptiest.
-    """
-    usual = get_torch_device()
-    if usual.type != "cuda":
-        return [usual]
-    n_wanted = n_modes // _MODES_PER_CARD
-    if n_wanted < 2 or torch.cuda.device_count() < 2:
-        logging.info(f"1 of {torch.cuda.device_count()} cards works on {n_modes} vibrations")
-        return [usual]
-    current = torch.cuda.current_device()
-    cards = [current] + [card for card in range(torch.cuda.device_count()) if card != current]
-    same_model = [card for card in cards if torch.cuda.get_device_name(card) == torch.cuda.get_device_name(current)]
-    free = {card: free_memory_bytes(torch.device("cuda", card)) for card in same_model}
-    fit = [card for card in same_model if free[card] >= _LEAST_FREE_SHARE * max(free.values())]
-    for card in cards:
-        if card not in fit:
-            reason = f"only {free[card] / 1e9:.1f} GB are free" if card in free else "it is another model"
-            logging.info(f"Card {card} is left out: {reason}")
-    used = fit[:n_wanted]
-    logging.info(f"{len(used)} of {len(cards)} cards share the work on {n_modes} vibrations: {used}")
-    return [torch.device("cuda", card) for card in used]
-
-
 def free_memory_bytes(device):
     """Return the memory of a CUDA device that new tensors can use."""
     unused_by_torch = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
     return torch.cuda.mem_get_info(device)[0] + unused_by_torch
-
-
-def free_host_memory_bytes(system=Path("/")):
-    """Return the host memory that this process can still use, or 0 where that cannot be read, as on macOS.
-
-    A batch system or container may allow less than the machine has. Such a limit belongs to the control group of the
-    process or to one above it. File caches count as free, because they make way.
-    """
-    try:
-        meminfo = (system / "proc/meminfo").read_text().split()
-        free = [1024 * int(meminfo[meminfo.index("MemAvailable:") + 1])]
-        groups = [line.split(":", 2) for line in (system / "proc/self/cgroup").read_text().splitlines()]
-        paths = {controller: path for _, controllers, path in groups for controller in controllers.split(",")}
-        if "memory" in paths:  # version 1
-            root, path = system / "sys/fs/cgroup/memory", paths["memory"]
-            limit, usage, cache = "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"
-        else:  # version 2
-            root, path = system / "sys/fs/cgroup", paths[""]
-            limit, usage, cache = "memory.max", "memory.current", "inactive_file"
-        group = root / path.lstrip("/")
-        if not group.is_dir():
-            return 0
-        for folder in (group, *group.parents):
-            if folder == root.parent:
-                break
-            if (folder / limit).exists() and (folder / limit).read_text().strip() != "max":
-                statistics = (folder / "memory.stat").read_text().split()
-                used = int((folder / usage).read_text()) - int(statistics[statistics.index(cache) + 1])
-                free.append(int((folder / limit).read_text()) - used)
-    except (OSError, ValueError, IndexError, KeyError):
-        return 0
-    return max(0, min(free))
 
 
 def _resolve_device(*values):
